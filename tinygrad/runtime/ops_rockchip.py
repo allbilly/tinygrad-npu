@@ -1,5 +1,5 @@
 from __future__ import annotations
-import collections, ctypes, mmap, os, time, weakref
+import collections, ctypes, glob, mmap, os, time, weakref
 from dataclasses import replace
 import numpy as np
 from tinygrad.device import BufferSpec, Compiled, LRUAllocator, Program, TinyELF
@@ -12,12 +12,10 @@ from tinygrad.runtime.support.hcq import FileIOInterface, HCQBuffer
 _PC_TAIL, _CMD_BUF_MIN, _TASK_BUF_MIN = 4, 65536, 16384
 _CMD_PREFETCH_GUARD = mmap.PAGESIZE
 _PC_DATA_AMOUNT_MAX = (1 << 16) - 1
-_SUBMIT_TIMEOUT_MS = max(1, int(os.getenv("ROCKCHIP_SUBMIT_TIMEOUT_MS", "6000")))
 _SUBMIT_RETRIES = max(0, int(os.getenv("ROCKCHIP_SUBMIT_RETRIES", "4")))
 _MAX_EW_GROUP_OPS = 48
 _MAX_FP32_EW_GROUP_OPS = 16
 _TASK_DESC_BYTES = ctypes.sizeof(rk.struct_rknpu_task)
-_BO_FLAGS = rk.RKNPU_MEM_NON_CONTIGUOUS|rk.RKNPU_MEM_CACHEABLE|rk.RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT
 
 def _pc(target:int, reg:int, value:int=0) -> int: return (target << 48) | ((value & 0xffffffff) << 16) | reg
 def _align_up(value:int, alignment:int) -> int: return (value + alignment - 1) & ~(alignment - 1)
@@ -30,6 +28,7 @@ def _pcchain_sizes(body_qwords:list[int]) -> tuple[int, int]:
 class RockchipAllocator(LRUAllocator['RockchipDevice']):
   def _alloc(self, size:int, options:BufferSpec) -> HCQBuffer: return self.dev._gpu_alloc(size)
   def _copyin(self, dest:HCQBuffer, src:memoryview):
+    self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     ctypes.memmove(int(dest.va_addr), from_mv(src), src.nbytes)
     self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_TO_DEVICE)
   def _copyout(self, dest:memoryview, src:HCQBuffer):
@@ -92,16 +91,28 @@ class RockchipProgram(Program['RockchipDevice']):
       return new
     return buf
 
+  def _job_bufs(self, cmd:HCQBuffer) -> tuple[list[HCQBuffer], list[HCQBuffer]]:
+    """Match kernel_6_18/simple_add.py: in=regcmd+inputs, out=output."""
+    call = list(getattr(self, "_call_bufs", ()))
+    seen, data = set(), []
+    for buf in (getattr(self, "_scratch_arena", None), *call[1:]):
+      if buf is None or (handle:=buf.meta.handle) in seen: continue
+      seen.add(handle)
+      data.append(buf)
+    out = [call[0]] if call else [cmd]
+    return [cmd, *data], out
+
   def _submit(self, cmd:HCQBuffer, task:HCQBuffer, n:int, standalone:bool=False) -> None:
-    subcores = ((0, n),) if standalone else ((0, n), (n, 0), (n, 0))
+    del standalone
     def submit() -> None:
-      self.dev._sync_buffer(cmd, rk.RKNPU_MEM_SYNC_TO_DEVICE)
-      self.dev._sync_buffer(task, rk.RKNPU_MEM_SYNC_TO_DEVICE)
-      rk.DRM_IOCTL_RKNPU_SUBMIT(self.dev.fd_ctl,
-        flags=rk.RKNPU_JOB_PC|rk.RKNPU_JOB_BLOCK|rk.RKNPU_JOB_PINGPONG, timeout=_SUBMIT_TIMEOUT_MS,
-        task_start=0, task_number=n, task_counter=0, priority=0, task_obj_addr=task.meta.obj_addr,
-        regcfg_obj_addr=0, task_base_addr=0, user_data=0, core_mask=1, fence_fd=-1,
-        subcore_task=(rk.struct_rknpu_subcore_task*5)(*(rk.struct_rknpu_subcore_task(*x) for x in subcores)))
+      in_bufs, out_bufs = self._job_bufs(cmd)
+      seen = set()
+      for buf in (*in_bufs, *out_bufs):
+        if buf.meta.handle in seen: continue
+        seen.add(buf.meta.handle)
+        self.dev._sync_buffer(buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+      rk.submit(self.dev.fd_ctl, task, n, in_bos=[buf.meta for buf in in_bufs], out_bos=[buf.meta for buf in out_bufs])
+      for buf in out_bufs: self.dev._sync_buffer(buf, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     for attempt in range(_SUBMIT_RETRIES+1):
       try:
         submit()
@@ -130,6 +141,8 @@ class RockchipProgram(Program['RockchipDevice']):
     assert cmd_size == need+_CMD_PREFETCH_GUARD
     cmd = self._ensure_buffer("_cmd_buf", cmd_size, _CMD_BUF_MIN)
     task = self._ensure_buffer("_task_buf", task_need, _TASK_BUF_MIN, rk.RKNPU_MEM_KERNEL_MAPPING)
+    self.dev._sync_buffer(cmd, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    self.dev._sync_buffer(task, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     ctypes.memset(int(cmd.va_addr), 0, cmd_size)
     base_dma = self._dma(cmd)
     for i, body in enumerate(bodies):
@@ -154,6 +167,8 @@ class RockchipProgram(Program['RockchipDevice']):
     cmd_size, task_need = len(commands)*8+_CMD_PREFETCH_GUARD, _TASK_DESC_BYTES
     cmd = self._ensure_buffer("_standalone_cmd_buf", cmd_size, _CMD_BUF_MIN)
     task = self._ensure_buffer("_standalone_task_buf", task_need, _TASK_BUF_MIN, rk.RKNPU_MEM_KERNEL_MAPPING)
+    self.dev._sync_buffer(cmd, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    self.dev._sync_buffer(task, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     ctypes.memset(int(cmd.va_addr), 0, cmd_size)
     ctypes.memmove(int(cmd.va_addr), (ctypes.c_uint64 * len(commands))(*commands), len(commands)*8)
     desc = rk.struct_rknpu_task(0, 4, 0x18, 0x300, 0x1ffff, 0, len(commands), 0, self._dma(cmd))
@@ -176,6 +191,7 @@ class RockchipProgram(Program['RockchipDevice']):
                          f"slots lhs={op.lhs.index} rhs={op.rhs.index} dst={op.dst.index}, "
                          f"scratch={tuple(spec.size for spec in self.image.scratch)}")
     self.dev._sync_buffer(source, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    self.dev._sync_buffer(tiles, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     ctypes.memset(int(tiles.va_addr), 0, tiles.size)
     for tile,start in enumerate(range(0, op.count, 4)):
       ctypes.memmove(int(tiles.va_addr)+op.rhs.addend+tile*64, int(source.va_addr)+op.lhs.addend+start*src_itemsize,
@@ -198,6 +214,7 @@ class RockchipProgram(Program['RockchipDevice']):
       command_bytes += _task_command_bytes(len(body))
     if bodies: self._submit_pcchain(bodies)
     self.dev._sync_buffer(tiles, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     for tile,start in enumerate(range(0, op.count, 4)):
       lanes = min(4, op.count-start)
       if op.bool_output:
@@ -357,13 +374,14 @@ class RockchipProgram(Program['RockchipDevice']):
     del global_size, local_size, vals, kwargs
     self.dev._touch_program(self)
     self._ensure_scratch()
+    self._call_bufs = bufs
     def buffer(kind:RKBufferKind, index:int) -> HCQBuffer:
       if kind is RKBufferKind.ARG:
         if index >= len(bufs): raise RuntimeError(f"RKImage argument slot {index} is not bound")
         return bufs[index]
       if index >= len(self.scratch): raise RuntimeError(f"RKImage scratch slot {index} is not declared")
       return self.scratch[index]
-    self.dev._sync_buffers(bufs, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    self.dev._sync_buffers((*bufs, *((self._scratch_arena,) if self._scratch_arena is not None else ())), rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     for i in range(len(self.image.constants)//2):
       if i >= len(self.scratch): break
       lane = self.image.constants[i*2:i*2+2]
@@ -462,13 +480,23 @@ class RockchipProgram(Program['RockchipDevice']):
     if (fill:=self.image.fill) is not None:
       bits = self.image.constants[:fill.itemsize] * fill.count
       dest = bufs[fill.dst.index] if fill.dst.kind is RKBufferKind.ARG else self.scratch[fill.dst.index]
+      self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
       ctypes.memmove(int(dest.va_addr), bits, len(bits))
       self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_TO_DEVICE)
     return time.perf_counter()-start if wait else None
 
 class RockchipDevice(Compiled):
   def __init__(self, device:str):
-    self.fd_ctl = FileIOInterface(os.getenv("ROCKCHIP_DRM", "/dev/dri/card1"), os.O_RDWR)
+    if (path:=os.getenv("ROCKCHIP_DRM") or os.getenv("ROCKET_DEVICE")): self.fd_ctl = FileIOInterface(path, os.O_RDWR)
+    else:
+      last_error:OSError|None = None
+      for candidate in (*sorted(glob.glob("/dev/accel/accel*")), *sorted(glob.glob("/dev/dri/renderD*")),
+                        *sorted(glob.glob("/dev/dri/card*"))):
+        try:
+          self.fd_ctl = FileIOInterface(candidate, os.O_RDWR)
+          break
+        except OSError as exc: last_error = exc
+      else: raise last_error or FileNotFoundError("No Rocket device found")
     self.submit_count = self.task_count = self.timeout_retries = 0
     self._native_int16 = False
     self.reset_npu()
@@ -483,16 +511,15 @@ class RockchipDevice(Compiled):
       if (old:=reference()) is not None: old._release_resources()
   def _forget_program(self, program:RockchipProgram) -> None: self._program_resources.pop(id(program), None)
   def _gpu_alloc(self, size:int, flags:int=0) -> HCQBuffer:
+    del flags
     alloc = max(4096, (size+4095)&-4096)
-    try: meta = rk.DRM_IOCTL_RKNPU_MEM_CREATE(self.fd_ctl, size=alloc, flags=flags|_BO_FLAGS)
-    except OSError as exc: raise MemoryError(f"RKNPU GEM allocation failed for {alloc} bytes") from exc
-    try:
-      mapping = rk.DRM_IOCTL_RKNPU_MEM_MAP(self.fd_ctl, handle=meta.handle, reserved=0, offset=0)
-      mapped = self.fd_ctl.mmap(0, alloc, mmap.PROT_READ|mmap.PROT_WRITE, mmap.MAP_SHARED, mapping.offset)
+    try: meta = rk.DRM_IOCTL_ROCKET_CREATE_BO(self.fd_ctl, size=alloc)
+    except OSError as exc: raise MemoryError(f"Rocket GEM allocation failed for {alloc} bytes") from exc
+    try: mapped = self.fd_ctl.mmap(0, alloc, mmap.PROT_READ|mmap.PROT_WRITE, mmap.MAP_SHARED, meta.offset)
     except Exception as exc:
       try: rk.DRM_IOCTL_RKNPU_MEM_DESTROY(self.fd_ctl, handle=meta.handle, reserved=0, obj_addr=meta.obj_addr)
       except (OSError, RuntimeError): pass
-      raise MemoryError(f"RKNPU GEM mapping failed for {alloc} bytes") from exc
+      raise MemoryError(f"Rocket GEM mapping failed for {alloc} bytes") from exc
     return HCQBuffer(mapped, size, meta=meta)
   def _sync_buffer(self, buf:HCQBuffer, flags:int):
     rk.DRM_IOCTL_RKNPU_MEM_SYNC(self.fd_ctl, flags=flags, reserved=0, obj_addr=buf.meta.obj_addr, offset=0, size=buf.meta.size)

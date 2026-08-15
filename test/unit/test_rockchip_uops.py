@@ -135,13 +135,13 @@ def test_submit_retries_once_after_driver_timeout(monkeypatch):
     def _gpu_free(self, _buffer): pass
   program = object.__new__(rockchip_runtime.RockchipProgram)
   program.dev, program.submit_count = FakeDevice(), 0
-  buffer = SimpleNamespace(meta=SimpleNamespace(obj_addr=1))
+  buffer = SimpleNamespace(meta=SimpleNamespace(obj_addr=1, handle=1))
   calls = 0
-  def submit(_fd, **_kwargs):
+  def submit(_fd, _tasks, _n, **_kwargs):
     nonlocal calls
     calls += 1
     if calls == 1: raise TimeoutError
-  monkeypatch.setattr(rockchip_runtime.rk, "DRM_IOCTL_RKNPU_SUBMIT", submit)
+  monkeypatch.setattr(rockchip_runtime.rk, "submit", submit)
   program._submit(buffer, buffer, 1)
   assert calls == 2 and program.dev.resets == program.dev.timeout_retries == 1
   assert program.submit_count == program.dev.submit_count == 1 and program.dev.task_count == 1

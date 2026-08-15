@@ -1,54 +1,86 @@
-# generated from RK3588 rknpu_register.h; minimal register subset used by the clean backend
-import ctypes, functools
+# generated from RK3588 rknpu_register.h + Linux 6.18 rocket_accel.h
+import ctypes, errno, os, time
+from tinygrad.runtime.support import c
+_PREP_TIMEOUT_NS = max(1, int(os.getenv("ROCKCHIP_SUBMIT_TIMEOUT_MS", "6000"))) * 1_000_000
 
-def _ioctl(nr, payload_type, fd, payload=None, **kwargs):
-  made = payload or payload_type(**kwargs)
-  ret = fd.ioctl((3 << 30) | (ctypes.sizeof(made) << 16) | (ord('d') << 8) | nr, made)
-  if ret != 0: raise RuntimeError(f"ioctl returned {ret}")
-  return made
-
-class struct_rknpu_mem_create(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('handle', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('size', ctypes.c_uint64), ('obj_addr', ctypes.c_uint64),
-              ('dma_addr', ctypes.c_uint64), ('sram_size', ctypes.c_uint64)]
-class struct_rknpu_mem_map(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32), ('offset', ctypes.c_uint64)]
-class struct_rknpu_mem_destroy(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32), ('obj_addr', ctypes.c_uint64)]
-class struct_rknpu_mem_sync(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('flags', ctypes.c_uint32), ('reserved', ctypes.c_uint32), ('obj_addr', ctypes.c_uint64),
-              ('offset', ctypes.c_uint64), ('size', ctypes.c_uint64)]
 class struct_rknpu_task(ctypes.Structure):
   _pack_ = 1
   _fields_ = [('flags', ctypes.c_uint32), ('op_idx', ctypes.c_uint32), ('enable_mask', ctypes.c_uint32), ('int_mask', ctypes.c_uint32),
               ('int_clear', ctypes.c_uint32), ('int_status', ctypes.c_uint32), ('regcfg_amount', ctypes.c_uint32),
               ('regcfg_offset', ctypes.c_uint32), ('regcmd_addr', ctypes.c_uint64)]
-class struct_rknpu_subcore_task(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('task_start', ctypes.c_uint32), ('task_number', ctypes.c_uint32)]
-class struct_rknpu_submit(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('flags', ctypes.c_uint32), ('timeout', ctypes.c_uint32), ('task_start', ctypes.c_uint32), ('task_number', ctypes.c_uint32),
-              ('task_counter', ctypes.c_uint32), ('priority', ctypes.c_int32), ('task_obj_addr', ctypes.c_uint64),
-              ('regcfg_obj_addr', ctypes.c_uint64), ('task_base_addr', ctypes.c_uint64), ('user_data', ctypes.c_uint64),
-              ('core_mask', ctypes.c_uint32), ('fence_fd', ctypes.c_int32), ('subcore_task', struct_rknpu_subcore_task * 5)]
-class struct_rknpu_action(ctypes.Structure):
-  _pack_ = 1
-  _fields_ = [('flags', ctypes.c_uint32), ('value', ctypes.c_uint32)]
+class struct_drm_rocket_create_bo(ctypes.Structure):
+  _fields_ = [('size', ctypes.c_uint32), ('handle', ctypes.c_uint32), ('dma_address', ctypes.c_uint64), ('offset', ctypes.c_uint64)]
+  @property
+  def dma_addr(self) -> int: return int(self.dma_address)
+  @property
+  def obj_addr(self) -> int: return int(self.handle)
+class struct_drm_rocket_prep_bo(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32), ('timeout_ns', ctypes.c_int64)]
+class struct_drm_rocket_fini_bo(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32)]
+class struct_drm_rocket_task(ctypes.Structure):
+  _fields_ = [('regcmd', ctypes.c_uint32), ('regcmd_count', ctypes.c_uint32)]
+class struct_drm_rocket_job(ctypes.Structure):
+  _fields_ = [('tasks', ctypes.c_uint64), ('in_bo_handles', ctypes.c_uint64), ('out_bo_handles', ctypes.c_uint64),
+              ('task_count', ctypes.c_uint32), ('task_struct_size', ctypes.c_uint32),
+              ('in_bo_handle_count', ctypes.c_uint32), ('out_bo_handle_count', ctypes.c_uint32)]
+class struct_drm_rocket_submit(ctypes.Structure):
+  _fields_ = [('jobs', ctypes.c_uint64), ('job_count', ctypes.c_uint32), ('job_struct_size', ctypes.c_uint32), ('reserved', ctypes.c_uint64)]
+class struct_drm_gem_close(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('pad', ctypes.c_uint32)]
 
-DRM_IOCTL_RKNPU_ACTION = functools.partial(_ioctl, 0x40, struct_rknpu_action)
-DRM_IOCTL_RKNPU_SUBMIT = functools.partial(_ioctl, 0x41, struct_rknpu_submit)
-DRM_IOCTL_RKNPU_MEM_CREATE = functools.partial(_ioctl, 0x42, struct_rknpu_mem_create)
-DRM_IOCTL_RKNPU_MEM_MAP = functools.partial(_ioctl, 0x43, struct_rknpu_mem_map)
-DRM_IOCTL_RKNPU_MEM_DESTROY = functools.partial(_ioctl, 0x44, struct_rknpu_mem_destroy)
-DRM_IOCTL_RKNPU_MEM_SYNC = functools.partial(_ioctl, 0x45, struct_rknpu_mem_sync)
+def _ioctl(idir:int, nr:int, payload_type, fd, **kwargs):
+  # Rocket PREP_BO can return a positive leftover-timeout code; only OSError is failure.
+  made = payload_type(**kwargs)
+  try: fd.ioctl((idir << 30) | (ctypes.sizeof(made) << 16) | (ord('d') << 8) | nr, made)
+  except OSError as exc: _timeout(exc)
+  return made
+DRM_IOCTL_ROCKET_CREATE_BO = lambda fd, **kwargs: _ioctl(3, 0x40, struct_drm_rocket_create_bo, fd, **kwargs)
+DRM_IOCTL_ROCKET_PREP_BO = lambda fd, **kwargs: _ioctl(1, 0x42, struct_drm_rocket_prep_bo, fd, **kwargs)
+DRM_IOCTL_ROCKET_FINI_BO = lambda fd, **kwargs: _ioctl(1, 0x43, struct_drm_rocket_fini_bo, fd, **kwargs)
+DRM_IOCTL_GEM_CLOSE = c._IOW('d', 0x09, struct_drm_gem_close)
 RKNPU_MEM_NON_CACHEABLE, RKNPU_MEM_NON_CONTIGUOUS, RKNPU_MEM_CACHEABLE = 0, 1, 2
 RKNPU_MEM_KERNEL_MAPPING, RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT = 8, 1024
 RKNPU_MEM_SYNC_TO_DEVICE, RKNPU_MEM_SYNC_FROM_DEVICE = 1, 2
 RKNPU_JOB_PC, RKNPU_JOB_BLOCK, RKNPU_JOB_PINGPONG, RKNPU_ACT_RESET = 1, 0, 4, 6
+
+def _timeout(exc:OSError) -> None:
+  if exc.errno in (errno.ETIMEDOUT, errno.ETIME): raise TimeoutError(str(exc)) from exc
+  raise exc
+
+def DRM_IOCTL_RKNPU_ACTION(fd, flags=0, value=0, **kwargs): return None
+def DRM_IOCTL_RKNPU_MEM_DESTROY(fd, handle=0, reserved=0, obj_addr=0, **kwargs):
+  DRM_IOCTL_GEM_CLOSE(fd, handle=handle)
+def DRM_IOCTL_RKNPU_MEM_SYNC(fd, flags=0, reserved=0, obj_addr=0, offset=0, size=0, **kwargs):
+  try:
+    if flags == RKNPU_MEM_SYNC_TO_DEVICE: DRM_IOCTL_ROCKET_FINI_BO(fd, handle=obj_addr)
+    elif flags == RKNPU_MEM_SYNC_FROM_DEVICE:
+      DRM_IOCTL_ROCKET_PREP_BO(fd, handle=obj_addr, timeout_ns=time.monotonic_ns()+_PREP_TIMEOUT_NS)
+  except OSError as exc: _timeout(exc)
+
+def submit(fd, vendor_tasks, task_count=1, in_bos=(), out_bos=()):
+  from fcntl import ioctl
+  raw = fd.fd if hasattr(fd, "fd") else fd
+  tasks = (struct_rknpu_task * task_count).from_address(int(vendor_tasks.va_addr)) if hasattr(vendor_tasks, "va_addr") else vendor_tasks
+  rocket_tasks = (struct_drm_rocket_task * task_count)()
+  for i in range(task_count):
+    rocket_tasks[i].regcmd = int(tasks[i].regcmd_addr) & 0xffffffff
+    rocket_tasks[i].regcmd_count = int(tasks[i].regcfg_amount)
+  in_handles = (ctypes.c_uint32 * len(in_bos))(*(int(bo.handle) for bo in in_bos)) if in_bos else None
+  out_handles = (ctypes.c_uint32 * len(out_bos))(*(int(bo.handle) for bo in out_bos)) if out_bos else None
+  job = struct_drm_rocket_job(
+    tasks=ctypes.addressof(rocket_tasks),
+    in_bo_handles=ctypes.addressof(in_handles) if in_handles is not None else 0,
+    out_bo_handles=ctypes.addressof(out_handles) if out_handles is not None else 0,
+    task_count=task_count, task_struct_size=ctypes.sizeof(struct_drm_rocket_task),
+    in_bo_handle_count=len(in_bos), out_bo_handle_count=len(out_bos))
+  jobs = (struct_drm_rocket_job * 1)(job)
+  submit_struct = struct_drm_rocket_submit(jobs=ctypes.addressof(jobs), job_count=1,
+                                           job_struct_size=ctypes.sizeof(struct_drm_rocket_job), reserved=0)
+  try: return ioctl(raw, (1 << 30) | (ctypes.sizeof(submit_struct) << 16) | (ord('d') << 8) | 0x41, submit_struct)
+  except OSError as exc:
+    _timeout(exc)
+    raise
 
 REG_PC_OPERATION_ENABLE = 0x00000008
 REG_PC_BASE_ADDRESS = 0x00000010

@@ -1,4 +1,4 @@
-"""Rockchip NPU census: passing ops and explicit backend-contract skips, with DRM_IOCTL_RKNPU_SUBMIT counts.
+"""Rockchip NPU census: passing ops and explicit backend-contract skips, with Rocket submit counts.
 
 Run: FORWARD_ONLY=1 DEFAULT_FLOAT=HALF DEV=ROCKCHIP python -m pytest test/backend/test_rockchip.py -q -n0
 
