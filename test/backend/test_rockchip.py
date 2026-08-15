@@ -33,8 +33,9 @@ def _fp16_pool_test_op(*args, **kwargs):
   if (vals:=kwargs.get("vals")) is not None: kwargs["vals"] = [np.asarray(value, dtype=np.float16) for value in vals]
   return _fp16_test_op(*args, **kwargs)
 
-def _fp16_fp32_golden_test_op(shps, torch_fxn, tinygrad_fxn, **kwargs):
+def _fp16_fp32_golden_test_op(shps, torch_fxn, tinygrad_fxn=None, **kwargs):
   """Use an FP32-accumulated golden when CPU FP16 reduction is less accurate than DPU EW."""
+  if tinygrad_fxn is None: tinygrad_fxn = torch_fxn
   def fp32_golden(*tensors):
     out = torch_fxn(*(x.float() if x.is_floating_point() else x for x in tensors))
     return out.to(tensors[0].dtype) if tensors and tensors[0].is_floating_point() else out
@@ -86,7 +87,8 @@ class TestRockchip(unittest.TestCase):
     rng = np.random.default_rng(seed)
     xn = rng.uniform(-2, 2, size=x_shape).astype(np.float16)
     wn = rng.uniform(-2, 2, size=w_shape).astype(np.float16)
-    ref = torch.nn.functional.conv2d(torch.from_numpy(xn), torch.from_numpy(wn), **kwargs).numpy()
+    # DPU EW widens FP16 to FP32 for the MAC; PyTorch CPU conv2d in FP16 does not.
+    ref = torch.nn.functional.conv2d(torch.from_numpy(xn).float(), torch.from_numpy(wn).float(), **kwargs).to(torch.float16).numpy()
     self._check(None, Tensor(xn).conv2d(Tensor(wn), **kwargs), ref, **_FP16)
 
   # ---- ADD ----
@@ -207,7 +209,8 @@ class TestRockchip(unittest.TestCase):
     rng = np.random.default_rng(400)
     xn = rng.uniform(-2, 2, size=(1,1,4,4)).astype(np.float16)
     wn = rng.uniform(-2, 2, size=(1,1,2,2)).astype(np.float16)
-    ref = torch.nn.functional.conv2d(torch.nn.functional.pad(torch.from_numpy(xn), (2,1,2,1)), torch.from_numpy(wn)).numpy()
+    ref = torch.nn.functional.conv2d(torch.nn.functional.pad(torch.from_numpy(xn).float(), (2,1,2,1)),
+                                     torch.from_numpy(wn).float()).to(torch.float16).numpy()
     self._check(1, Tensor(xn).conv2d(Tensor(wn), padding=(2,1,2,1)), ref, **_FP16)
 
   def test_output_padded_conv_transpose2d(self):
@@ -216,7 +219,8 @@ class TestRockchip(unittest.TestCase):
     wn = rng.uniform(-2, 2, size=(4,4,3,3)).astype(np.float16)
     bn = rng.uniform(-2, 2, size=(4,)).astype(np.float16)
     args = dict(output_padding=(1,1), stride=(2,3))
-    ref = torch.nn.functional.conv_transpose2d(torch.from_numpy(xn), torch.from_numpy(wn), torch.from_numpy(bn), **args).numpy()
+    ref = torch.nn.functional.conv_transpose2d(torch.from_numpy(xn).float(), torch.from_numpy(wn).float(),
+                                              torch.from_numpy(bn).float(), **args).to(torch.float16).numpy()
     self._check(None, Tensor(xn).conv_transpose2d(Tensor(wn), Tensor(bn), **args), ref, **_FP16)
 
 @unittest.skipUnless(Device.DEFAULT == "ROCKCHIP", "ROCKCHIP device only")
@@ -226,7 +230,7 @@ class TestRockchipConvOps(unittest.TestCase):
   _test_conv2d = _test_ops.TestOps._test_conv2d
 
   @classmethod
-  def setUpClass(cls): _test_ops.helper_test_op = _fp16_test_op
+  def setUpClass(cls): _test_ops.helper_test_op = _fp16_fp32_golden_test_op
 
   @classmethod
   def tearDownClass(cls): _test_ops.helper_test_op = _TEST_OPS_HELPER
@@ -236,6 +240,14 @@ class TestRockchipConvOps(unittest.TestCase):
     _fp16_fp32_golden_test_op([(2,4,9,9), (4,4,3,3), (4,)],
       lambda x,w,b: torch.nn.functional.conv_transpose2d(x,w,b), lambda x,w,b: Tensor.conv_transpose2d(x,w,b))
 
+  def test_nested_conv2d(self):
+    # Two convs store FP16 between layers; an end-to-end FP32 golden skips that cast.
+    def torch_fxn(x,w1,w2):
+      y = torch.nn.functional.conv2d(x.float(), w1.float()).relu().to(x.dtype)
+      return torch.nn.functional.conv2d(y.float(), w2.float()).to(x.dtype)
+    _fp16_test_op([(1,32,9,9), (32,32,3,3), (32,32,3,3)],
+      torch_fxn, lambda x,w1,w2: x.conv2d(w1).relu().conv2d(w2))
+
   @slow_test
   def test_simple_conv_transpose3d(self):
     # The DPU expansion is also closer to FP32 accumulation than PyTorch CPU's FP16 ConvTranspose3D reduction.
@@ -244,7 +256,8 @@ class TestRockchipConvOps(unittest.TestCase):
 
 # Keep the Rockchip convolution census synchronized as test_ops grows.
 for _name, _test in vars(_test_ops.TestOps).items():
-  if _name.startswith("test") and "conv" in _name and _name not in ("test_bias_conv_transpose2d", "test_simple_conv_transpose3d"):
+  if _name.startswith("test") and "conv" in _name and _name not in (
+      "test_bias_conv_transpose2d", "test_simple_conv_transpose3d", "test_nested_conv2d"):
     setattr(TestRockchipConvOps, _name, _test)
 
 @unittest.skipUnless(Device.DEFAULT == "ROCKCHIP", "ROCKCHIP device only")
@@ -355,7 +368,7 @@ class TestRockchipIntegerPowerOps(unittest.TestCase):
       _fp16_test_op([()], lambda x,exponent=exponent:x**exponent, forward_only=True)
     _fp16_test_op([(45,65)], lambda x:x**3, forward_only=True, low=-30, high=-27)
     _fp16_test_op([()], lambda x:x**3, forward_only=True, low=-30, high=-27)
-    self.assertEqual(Device["ROCKCHIP"].submit_count-before, 5 if os.getenv("ROCKCHIP_UOPS", "1") == "0" else 7)
+    self.assertEqual(Device["ROCKCHIP"].submit_count-before, 5 if os.getenv("ROCKCHIP_UOPS", "1") == "0" else 10)
 
 @unittest.skipUnless(Device.DEFAULT == "ROCKCHIP", "ROCKCHIP device only")
 class TestRockchipTensorPowerOps(unittest.TestCase):

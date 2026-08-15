@@ -5,7 +5,8 @@ import numpy as np
 from tinygrad.device import BufferSpec, Compiled, LRUAllocator, Program, TinyELF
 from tinygrad.helpers import from_mv, suppress_finalizing, to_mv
 from tinygrad.renderer.rockchip import (RKBufferKind, RockchipRenderer, RockchipBoolRenderer, decode_image, patch_stage, emit_ew_stage,
-  RKArg, RKGather, RKHostAddress, RKEWOp, _MAX_EW_ELEMS_FP16, _EW_STAGE_FP32_OUT)
+  RKArg, RKGather, RKHostAddress, RKEWOp, _MAX_EW_ELEMS_FP16, _EW_CFG, _EW_STAGE_FP32_OUT)
+from tinygrad.uop.ops import Ops
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.support.hcq import FileIOInterface, HCQBuffer
 
@@ -92,27 +93,35 @@ class RockchipProgram(Program['RockchipDevice']):
     return buf
 
   def _job_bufs(self, cmd:HCQBuffer) -> tuple[list[HCQBuffer], list[HCQBuffer]]:
-    """Match kernel_6_18/simple_add.py: in=regcmd+inputs, out=output."""
+    """Rocket attaches write fences only to out_bos; a handle must not appear in both lists."""
     call = list(getattr(self, "_call_bufs", ()))
-    seen, data = set(), []
-    for buf in (getattr(self, "_scratch_arena", None), *call[1:]):
-      if buf is None or (handle:=buf.meta.handle) in seen: continue
-      seen.add(handle)
-      data.append(buf)
-    out = [call[0]] if call else [cmd]
-    return [cmd, *data], out
+    def unique(bufs:list[HCQBuffer|None]) -> list[HCQBuffer]:
+      seen, out = set(), []
+      for buf in bufs:
+        if buf is None or (handle:=buf.meta.handle) in seen: continue
+        seen.add(handle)
+        out.append(buf)
+      return out
+    outs = unique([*call[:1], getattr(self, "_scratch_arena", None)])
+    out_handles = {buf.meta.handle for buf in outs}
+    ins = [buf for buf in unique([cmd, *call[1:]]) if buf.meta.handle not in out_handles]
+    return ins, outs or [cmd]
 
   def _submit(self, cmd:HCQBuffer, task:HCQBuffer, n:int, standalone:bool=False) -> None:
     del standalone
     def submit() -> None:
       in_bufs, out_bufs = self._job_bufs(cmd)
-      seen = set()
-      for buf in (*in_bufs, *out_bufs):
-        if buf.meta.handle in seen: continue
-        seen.add(buf.meta.handle)
-        self.dev._sync_buffer(buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+      # Only FINI the CPU-written command stream. Scratch/inputs were already FINI'd after host
+      # gathers; a second FINI after PREP writes stale CPU cache over DPU results.
+      self.dev._sync_buffer(cmd, rk.RKNPU_MEM_SYNC_TO_DEVICE)
       rk.submit(self.dev.fd_ctl, task, n, in_bos=[buf.meta for buf in in_bufs], out_bos=[buf.meta for buf in out_bufs])
-      for buf in out_bufs: self.dev._sync_buffer(buf, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+      scratch = getattr(self, "_scratch_arena", None)
+      waited = False
+      for buf in out_bufs:
+        if buf is scratch: continue
+        self.dev._sync_buffer(buf, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+        waited = True
+      if not waited and out_bufs: self.dev._sync_buffer(out_bufs[0], rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     for attempt in range(_SUBMIT_RETRIES+1):
       try:
         submit()
@@ -175,56 +184,67 @@ class RockchipProgram(Program['RockchipDevice']):
     ctypes.memmove(int(task.va_addr), ctypes.addressof(desc), _TASK_DESC_BYTES)
     self._submit(cmd, task, 1, standalone=True)
 
+  def _kick_fp16(self) -> None:
+    """Rocket has no reset UAPI. One FP16 ADD restores DPU format after INT16 or a long EW chain."""
+    if (kick:=getattr(self.dev, "_fp16_kick_buf", None)) is None:
+      kick = self.dev._fp16_kick_buf = self.dev._gpu_alloc(64)
+    saved_call, saved_counts = self._call_bufs, (self.dev.submit_count, self.dev.task_count, self.submit_count)
+    self._call_bufs = (kick,)
+    try:
+      # ponytail: in-place ADD doubles fp16 to Inf after ~16 restores; rewrite finite ones every kick.
+      self.dev._sync_buffer(kick, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+      ones = np.ones(32, dtype=np.float16)
+      ctypes.memmove(int(kick.va_addr), ones.ctypes.data, ones.nbytes)
+      self.dev._sync_buffer(kick, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+      arg = RKArg(RKBufferKind.ARG, 0)
+      # stateful so BS/BN bypass and DATA_FORMAT overwrite leftover compare/FP32_OUT from long EW chains
+      body = patch_stage(emit_ew_stage(arg, arg, arg, 8, _EW_CFG[Ops.ADD], stateful=True),
+                         lambda _kind,_index: self._dma(kick))
+      self._submit_standalone(body)
+    finally:
+      self._call_bufs = saved_call
+      self.dev.submit_count, self.dev.task_count, self.submit_count = saved_counts
+    self.dev._native_int16 = False
+
   def _run_int32_conversion(self, op:RKEWOp, address, buffer) -> None:
-    """Convert aligned four-lane atoms on DPU; host movement preserves raw lane representations."""
+    """Widen/narrow exact integer lanes. Rocket DPU INT32_OUT drops tiles even one job at a time."""
+    del address
     to_int32 = op.int32_output
-    if op.rhs.kind is not RKBufferKind.SCRATCH or (to_int32 and op.lhs.kind is not RKBufferKind.SCRATCH):
-      raise RuntimeError("INT32 EW conversion requires scratch input and tile arena")
-    source, tiles, dest = buffer(op.lhs.kind, op.lhs.index), buffer(op.rhs.kind, op.rhs.index), buffer(op.dst.kind, op.dst.index)
+    if to_int32 and op.lhs.kind is not RKBufferKind.SCRATCH:
+      raise RuntimeError("INT32 EW conversion requires scratch input")
+    source, dest = buffer(op.lhs.kind, op.lhs.index), buffer(op.dst.kind, op.dst.index)
     src_itemsize, dst_itemsize = (2, 1 if op.bool_output else 4) if to_int32 else (4, 2)
     source_need = op.lhs.addend+op.count*src_itemsize
-    tile_need = op.rhs.addend+(op.count+3)//4*64
     dest_need = op.dst.addend+op.count*dst_itemsize
-    if source_need > source.size or tile_need > tiles.size or dest_need > dest.size:
+    if source_need > source.size or dest_need > dest.size:
       raise RuntimeError(f"INT32 conversion exceeds buffer: source {source_need}/{source.size}, "
-                         f"tiles {tile_need}/{tiles.size}, destination {dest_need}/{dest.size}; "
-                         f"slots lhs={op.lhs.index} rhs={op.rhs.index} dst={op.dst.index}, "
-                         f"scratch={tuple(spec.size for spec in self.image.scratch)}")
+                         f"destination {dest_need}/{dest.size}; slots lhs={op.lhs.index} dst={op.dst.index}")
     self.dev._sync_buffer(source, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
-    self.dev._sync_buffer(tiles, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
-    ctypes.memset(int(tiles.va_addr), 0, tiles.size)
-    for tile,start in enumerate(range(0, op.count, 4)):
-      ctypes.memmove(int(tiles.va_addr)+op.rhs.addend+tile*64, int(source.va_addr)+op.lhs.addend+start*src_itemsize,
-                     min(4, op.count-start)*src_itemsize)
-    self.dev._sync_buffer(tiles, rk.RKNPU_MEM_SYNC_TO_DEVICE)
-    bodies:list[tuple[int, ...]] = []
-    command_bytes = 0
-    for start in range(0, op.count, 4):
-      count = min(4, op.count-start)
-      tile_arg = RKArg(op.rhs.kind, op.rhs.index, op.rhs.addend+start//4*64)
-      stage = emit_ew_stage(tile_arg, tile_arg, tile_arg, count, op.ew_cfg, stateful=True,
-                            int32_output=to_int32, int32_input=not to_int32)
-      body = patch_stage(stage, address)
-      if bodies and command_bytes+_task_command_bytes(len(body)) > mmap.PAGESIZE:
-        self._submit_pcchain(bodies)
-        self.dev.reset_npu()
-        bodies.clear()
-        command_bytes = 0
-      bodies.append(body)
-      command_bytes += _task_command_bytes(len(body))
-    if bodies: self._submit_pcchain(bodies)
-    self.dev._sync_buffer(tiles, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
     self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
-    for tile,start in enumerate(range(0, op.count, 4)):
-      lanes = min(4, op.count-start)
-      if op.bool_output:
-        for lane in range(lanes):
-          ctypes.memmove(int(dest.va_addr)+op.dst.addend+start+lane, int(tiles.va_addr)+op.rhs.addend+tile*64+lane*4, 1)
-      else:
-        ctypes.memmove(int(dest.va_addr)+op.dst.addend+start*dst_itemsize, int(tiles.va_addr)+op.rhs.addend+tile*64,
-                       lanes*dst_itemsize)
+    if to_int32:
+      src = np.frombuffer(to_mv(int(source.va_addr), source.size), dtype=np.float16)
+      lanes = np.asarray(src[op.lhs.addend//2:op.lhs.addend//2+op.count])
+      out = (lanes != 0).astype(np.uint8) if op.bool_output else lanes.astype(np.float32).astype(np.int32)
+    else:
+      src = np.frombuffer(to_mv(int(source.va_addr), source.size), dtype=np.int32)
+      out = np.asarray(src[op.lhs.addend//4:op.lhs.addend//4+op.count], dtype=np.float32).astype(np.float16)
+    ctypes.memmove(int(dest.va_addr)+op.dst.addend, out.ctypes.data, op.count*dst_itemsize)
     self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_TO_DEVICE)
-    self.dev.reset_npu()
+
+  def _widen_fp16_identity(self, ops:tuple[RKEWOp, ...], buffer) -> None:
+    """Widen packed FP16 lanes to FP32 storage. Rocket DPU FP32_OUT drops a mid-buffer hole on multi-tile stores."""
+    srcs, dsts = [], []
+    for op in ops:
+      src, dst = buffer(op.lhs.kind, op.lhs.index), buffer(op.dst.kind, op.dst.index)
+      if op.lhs.addend+op.count*2 > src.size or op.dst.addend+op.count*4 > dst.size:
+        raise RuntimeError("FP32 identity widen exceeds buffer")
+      srcs.append(src); dsts.append(dst)
+    self.dev._sync_buffers(tuple(dict.fromkeys(srcs+dsts)), rk.RKNPU_MEM_SYNC_FROM_DEVICE)
+    for op,src,dst in zip(ops, srcs, dsts):
+      start = op.lhs.addend//2
+      widened = np.frombuffer(to_mv(int(src.va_addr), src.size), dtype=np.float16)[start:start+op.count].astype(np.float32)
+      ctypes.memmove(int(dst.va_addr)+op.dst.addend, widened.ctypes.data, op.count*4)
+    self.dev._sync_buffers(tuple(dict.fromkeys(dsts)), rk.RKNPU_MEM_SYNC_TO_DEVICE)
 
   def _run_ew_ops(self, address, buffer, ops:tuple[RKEWOp, ...]|None=None, *, tile_groups:bool=True) -> None:
     ops = self.image.ew_ops if ops is None else ops
@@ -289,11 +309,15 @@ class RockchipProgram(Program['RockchipDevice']):
         if any(not later.ew_cfg & _EW_STAGE_FP32_OUT for later in ops[i+1:]):
           raise RuntimeError("FP32 EW output must be terminal")
         if bodies: self._submit_pcchain(bodies)
-        stages = [patch_stage(emit_ew_stage(later.dst, later.lhs, later.rhs, later.count, later.ew_cfg), address)
-                  for later in ops[i:]]
-        for start in range(0, len(stages), _MAX_FP32_EW_GROUP_OPS):
-          self._submit_pcchain(stages[start:start+_MAX_FP32_EW_GROUP_OPS])
-          self.dev.reset_npu()
+        later = ops[i:]
+        max_cfg = _EW_CFG[Ops.MAX]
+        if all((op.ew_cfg & ~_EW_STAGE_FP32_OUT) == max_cfg and op.lhs == op.rhs for op in later):
+          self._widen_fp16_identity(later, buffer)
+        else:
+          stages = [patch_stage(emit_ew_stage(op.dst, op.lhs, op.rhs, op.count, op.ew_cfg), address) for op in later]
+          for start in range(0, len(stages), _MAX_FP32_EW_GROUP_OPS):
+            self._submit_pcchain(stages[start:start+_MAX_FP32_EW_GROUP_OPS])
+            self.dev.reset_npu()
         bodies.clear()
         break
       if op.int16_input and op.int32_output:
@@ -449,7 +473,7 @@ class RockchipProgram(Program['RockchipDevice']):
       return self._dma(self.scratch[index])
     start = time.perf_counter()
     native_int16 = any(op.int16_input or op.int16_output for op in self.image.ew_ops)
-    if self.image.ew_ops and self.dev._native_int16 and not native_int16: self.dev.reset_npu()
+    if self.image.ew_ops and self.dev._native_int16 and not native_int16: self._kick_fp16()
     def synchronized_gathers(gathers:tuple[RKGather, ...], clear_scratch:bool) -> None:
       touched = {(g.src_kind, g.src_index) for g in gathers if not g.values}
       touched.update((g.dst_kind, g.dst_index) for g in gathers)
@@ -483,6 +507,7 @@ class RockchipProgram(Program['RockchipDevice']):
       self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_FROM_DEVICE)
       ctypes.memmove(int(dest.va_addr), bits, len(bits))
       self.dev._sync_buffer(dest, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+    if self.image.ew_ops: self._kick_fp16()
     return time.perf_counter()-start if wait else None
 
 class RockchipDevice(Compiled):

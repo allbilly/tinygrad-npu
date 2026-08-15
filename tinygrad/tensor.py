@@ -461,7 +461,8 @@ class Tensor(RandMixin):
       from tinygrad.engine.jit import JitError
       raise JitError("cannot access tensor data during JIT capture, the value will be baked in")
     x = self.contiguous()
-    if self.uop.device is None or isinstance(self.device, tuple): x = x.clone("CPU")
+    if isinstance(self.device, tuple): x = x.clone("CPU")
+    elif self.uop.device is None: x = x.clone(canonicalize_device(None))
     return cast(Buffer, x.realize().uop.buffer).ensure_allocated()
 
   def _data(self) -> memoryview: return self._buffer().as_memoryview()
@@ -483,6 +484,19 @@ class Tensor(RandMixin):
     assert fmt is not None, f"no fmt dtype for {buf.dtype}"
     assert fmt != "e" or sys.version_info >= (3, 12)
     return buf.as_memoryview().cast(fmt, self.shape)  # type: ignore[arg-type,return-value]
+
+  def item(self) -> PyConst:
+    """
+    Returns the value of this tensor as a standard Python number.
+
+    ```python exec="true" source="above" session="tensor" result="python"
+    t = Tensor(42)
+    print(t.item())
+    ```
+    """
+    assert self.numel() == 1, "must have one element for item"
+    # Python <3.12 cannot memoryview-cast float16; numpy() already unpacks it.
+    return self.numpy().reshape(()).item()
 
   # NOTE: list[Any] because return type is recursive (list[list[...]] for higher dimensions)
   def tolist(self) -> PyConst|list[Any]:

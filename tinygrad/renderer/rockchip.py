@@ -64,9 +64,6 @@ class RKHostAddress:
   index_limit: int = 0; base: int = 0; index_scale: int = 1; lane_stride: int = 0
 
 @dataclass(frozen=True)
-class RKMultiGather: gathers: tuple[RKGather, ...]
-
-@dataclass(frozen=True)
 class RKFill: dst: RKArg; count: int; itemsize: int = 2
 
 @dataclass(frozen=True)
@@ -482,17 +479,11 @@ def _local_load(u:UOp) -> UOp|None:
   u = _strip_cast(u)
   return u if u.op is Ops.LOAD and _root_param(u.src[0]) is None else None
 
-def _semantic_loads(u:UOp, cache:dict[UOp, tuple[UOp, ...]]|None=None) -> tuple[UOp, ...]:
+def _semantic_loads(u:UOp, cache:dict[UOp, tuple[UOp, ...]]|None=None, *, local:bool=False) -> tuple[UOp, ...]:
   if cache is not None and u in cache: return cache[u]
   sources = () if u.op in (Ops.RANGE, Ops.SPECIAL) else u.src[:1] if u.op is Ops.AFTER else u.src
-  result = (u,) if u.op is Ops.LOAD else tuple(dict.fromkeys(y for x in sources for y in _semantic_loads(x, cache)))
-  if cache is not None: cache[u] = result
-  return result
-
-def _semantic_local_loads(u:UOp, cache:dict[UOp, tuple[UOp, ...]]|None=None) -> tuple[UOp, ...]:
-  if cache is not None and u in cache: return cache[u]
-  sources = () if u.op in (Ops.RANGE, Ops.SPECIAL) else u.src[:1] if u.op is Ops.AFTER else u.src
-  result = (load,) if (load:=_local_load(u)) is not None else tuple(dict.fromkeys(y for x in sources for y in _semantic_local_loads(x, cache)))
+  hit = _local_load(u) if local else (u if u.op is Ops.LOAD else None)
+  result = (hit,) if hit is not None else tuple(dict.fromkeys(y for x in sources for y in _semantic_loads(x, cache, local=local)))
   if cache is not None: cache[u] = result
   return result
 
@@ -705,16 +696,6 @@ def _static_values(out_index:UOp, expr:UOp, count:int, encode:Callable[[int|floa
 def _static_int_vector(out_index:UOp, expr:UOp, count:int) -> tuple[int, ...]:
   """Evaluate a compile-time integer expression in compact output order."""
   return _static_values(out_index, expr, count, int)
-
-def _static_int_vectors(out_index:UOp, exprs:tuple[UOp, ...], count:int) -> tuple[tuple[int, ...], ...]:
-  """Vector-evaluate static integer rows with one shared index-expression cache."""
-  ranges, vector_env, dst = _static_vector_env(out_index, count)
-  if any(r not in ranges for expr in exprs for r in _index_ranges(expr)): raise RuntimeError("RKPLAN_REJECT:static_index")
-  cache:dict[UOp, np.ndarray] = {}
-  if len(dst) != count or np.any((dst < 0) | (dst >= count)) or not np.array_equal(np.sort(dst), np.arange(count)):
-    return tuple(_static_int_vector(out_index, expr, count) for expr in exprs)
-  order = np.argsort(dst)
-  return tuple(tuple(int(x) for x in np.broadcast_to(_eval_vector(expr, vector_env, cache), len(dst))[order]) for expr in exprs)
 
 _LinearTerm = UOp|tuple[UOp, int]
 def _linear_index(u:UOp, divided:bool=False) -> tuple[int, dict[_LinearTerm, int]]|None:
@@ -2028,7 +2009,7 @@ def _bounded_predicate_coordinate_plan(output:RKOutput, dtype:DType, predicate:C
 def _lower_bounded_integer_predicate_coordinates(output:RKOutput, dtype:DType=dtypes.int) -> RKImage|None:
   """Execute bounded integer predicate coordinates through native INT16 byte masks."""
   _, out_param, count, _, _ = output
-  if (plan:=_bounded_predicate_coordinate_plan(output, dtype, lambda u:_integer_nonzero_load(u, dtype),
+  if (plan:=_bounded_predicate_coordinate_plan(output, dtype, lambda u:_nonzero_load(u, dtype),
                                                lambda value:-32768 <= value <= 32767)) is None: return None
   source, rank, index_param, index_offsets, coordinate_rows, fill_value = plan
   source_count, coordinate_count = int(source.src[0].arg), len(coordinate_rows)
@@ -2314,18 +2295,11 @@ def _contiguous_stored_bool_reduction_image(out_slot:int, count:int, source_slot
   return RKImage(RKTarget.RK3588, (RKScratch(_scratch_bytes(source_count)),), gathers=gathers,
                  ew_ops=tuple(ops), post_gathers=post)
 
-def _nonzero_load(term:UOp) -> UOp|None:
-  term = _unwrap_condition(term)
-  if term.op is not Ops.CMPNE: return None
-  candidates = [load for load,zero in (term.src, term.src[::-1]) if load.op is Ops.LOAD and load.dtype.scalar() is dtypes.half and
-                load.src[0].op is Ops.INDEX and zero.op is Ops.CONST and float(zero.arg) == 0.0]
-  return candidates[0] if len(candidates) == 1 else None
-
-def _integer_nonzero_load(term:UOp, dtype:DType=dtypes.int) -> UOp|None:
+def _nonzero_load(term:UOp, dtype:DType=dtypes.half) -> UOp|None:
   term = _unwrap_condition(term)
   if term.op is not Ops.CMPNE: return None
   candidates = [load for load,zero in (term.src, term.src[::-1]) if load.op is Ops.LOAD and load.dtype.scalar() is dtype and
-                load.src[0].op is Ops.INDEX and zero.op is Ops.CONST and int(zero.arg) == 0]
+                load.src[0].op is Ops.INDEX and zero.op is Ops.CONST and float(zero.arg) == 0]
   return candidates[0] if len(candidates) == 1 else None
 
 def _lower_grouped_bool_reduction(uops:list[UOp], output:RKOutput) -> RKImage|None:
@@ -2700,10 +2674,13 @@ class RKContext:
                             node.src[0].dtype.scalar() in (dtypes.half, dtypes.bool) for node in nodes)
     dynamic_int_load = any(node.op is Ops.LOAD and node.dtype.scalar() in (dtypes.int, dtypes.uint) and node.src and
                            _root_param(node.src[0]) is not None for node in nodes)
+    closed = not any(node.op is Ops.LOAD for node in nodes)
     self.int_layout = (RKLayout.INT32 if self.root.dtype.scalar() is dtypes.int and dynamic_int_load else
                        RKLayout.INT16 if self.root.dtype.scalar() is dtypes.int and packed_bool_load and int_range is not None and
                        -32768 <= int_range[0] <= int_range[1] <= 32767 else
                        RKLayout.INT_FP16 if self.root.dtype.scalar() is dtypes.int and self.root.op is Ops.CAST and embedded_half_int else
+                       RKLayout.INT32 if self.root.dtype.scalar() is dtypes.int and closed else
+                       RKLayout.INT16 if self.root.dtype.scalar() in dtypes.int8s and closed else
                        RKLayout.INT_FP16 if self.root.dtype.scalar() is dtypes.int and int_range is not None and
                        -2048 <= int_range[0] <= int_range[1] <= 2048 else
                        RKLayout.INT16 if self.root.dtype.scalar() is dtypes.int and int_range is not None and
@@ -2723,17 +2700,8 @@ class RKContext:
     return RKValue(RKArg(RKBufferKind.SCRATCH, slot), dtype, self.count, layout)
 
   def _dst(self, u:UOp, dtype:DType, layout:RKLayout) -> RKValue:
-    if (u is self.root and self.out_param.dtype.scalar() is dtype and
-        (dtype is dtypes.half and layout is RKLayout.FP16 or dtype is dtypes.int16 and layout is RKLayout.INT16 or
-         dtype is dtypes.int and layout is RKLayout.INT32)):
-      return RKValue(self.out, dtype, self.count, layout)
-    return self._scratch(dtype, layout)
-
-  def _alu_dst(self, u:UOp, dtype:DType, layout:RKLayout, operands:tuple[tuple[UOp, RKValue], ...]) -> RKValue:
-    del operands
-    if (u is self.root and self.out_param.dtype.scalar() is dtype and
-        (dtype is dtypes.half and layout is RKLayout.FP16 or dtype is dtypes.int16 and layout is RKLayout.INT16 or
-         dtype is dtypes.int and layout is RKLayout.INT32)):
+    if u is self.root and self.out_param.dtype.scalar() is dtype and layout is {
+      dtypes.half: RKLayout.FP16, dtypes.int16: RKLayout.INT16, dtypes.int: RKLayout.INT32}.get(dtype):
       return RKValue(self.out, dtype, self.count, layout)
     return self._scratch(dtype, layout)
 
@@ -2749,7 +2717,7 @@ class RKContext:
       cached = self.static_slots[key]
       return RKValue(cached.arg, dtype, self.count, RKLayout.INT32)
     if dtype in (dtypes.half, dtypes.float): bits, layout = struct.pack("<e", float(u.arg)), RKLayout.FP16
-    elif dtype is dtypes.int16: bits, layout = struct.pack("<H", _int16_bits(int(u.arg))), RKLayout.INT16
+    elif dtype is dtypes.int16 or dtype in dtypes.int8s: bits, layout = struct.pack("<H", _int16_bits(int(u.arg))), RKLayout.INT16
     elif dtype is dtypes.int and self.int_layout is RKLayout.INT_FP16:
       bits, layout = struct.pack("<e", float(u.arg)), self.int_layout
     elif dtype is dtypes.int and self.int_layout is RKLayout.INT16:
@@ -2787,6 +2755,8 @@ class RKContext:
       elif self.int_layout is RKLayout.INT32:
         vector, layout = tuple(value & 0xffffffff for value in values), self.int_layout
       else: raise _RKGenericReject
+    elif dtype in dtypes.int8s:
+      vector, layout = tuple(_int16_bits(value) for value in _static_values(self.out_index, u, self.count, int)), RKLayout.INT16
     elif dtype is dtypes.bool:
       if bool_layout is RKLayout.BOOL_INT16: vector, layout = _static_values(self.out_index, u, self.count, int), bool_layout
       else: vector, layout = _static_values(self.out_index, u, self.count, _fp16_bits), RKLayout.BOOL_MASK
@@ -2995,7 +2965,7 @@ class RKContext:
       return self._emit(self._dst(u, dtypes.half, RKLayout.FP16), one, src, _EW_CFG[Ops.FDIV])
     if u.op is Ops.NEG:
       src = self.lower(u.src[0])
-      dst = self._alu_dst(u, u.dtype.scalar(), src.layout, ((u.src[0], src),))
+      dst = self._dst(u, u.dtype.scalar(), src.layout)
       return self._emit(dst, src, src, _EW_CFG_NEG)
     if len(u.src) != 2: raise _RKGenericReject
     if u.op is Ops.ADD and (recipe:=_fold_relu_cap(u)) is not None:
@@ -3030,11 +3000,9 @@ class RKContext:
       return self._emit(self._dst(u, dtypes.half, RKLayout.FP16), positive_mask, negative_mask, _EW_CFG[Ops.SUB])
     if u.op is Ops.MAX and u.arg == _NATIVE_MIN:
       if expected is RKLayout.FP16: return self._native_min(u, lhs, rhs)
-      dst = self._alu_dst(u, dtype, RKLayout.INT16, ((u.src[0], lhs), (u.src[1], rhs)))
-      return self._emit(dst, lhs, rhs, _EW_CFG_MIN)
+      return self._emit(self._dst(u, dtype, RKLayout.INT16), lhs, rhs, _EW_CFG_MIN)
     if u.op is Ops.MAX and u.arg == _NATIVE_RAW_MIN:
-      dst = self._alu_dst(u, dtype, expected, ((u.src[0], lhs), (u.src[1], rhs)))
-      return self._emit(dst, lhs, rhs, _EW_CFG_MIN)
+      return self._emit(self._dst(u, dtype, expected), lhs, rhs, _EW_CFG_MIN)
     cfg = _EW_CFG_ABS if u.op is Ops.MAX and u.arg == _NATIVE_ABS else \
       _EW_CFG_FLOOR if u.op is Ops.MAX and u.arg == _NATIVE_FLOOR else \
       _EW_CFG_CEIL if u.op is Ops.MAX and u.arg == _NATIVE_CEIL else \
@@ -3043,8 +3011,7 @@ class RKContext:
     compare = u.op is Ops.MAX and u.arg == _NATIVE_POSITIVE_MASK
     layout = RKLayout.BOOL_MASK if compare else expected
     out_dtype = dtypes.bool if compare else dtype
-    dst = self._alu_dst(u, out_dtype, layout, ((u.src[0], lhs), (u.src[1], rhs)))
-    return self._emit(dst, lhs, rhs, cfg, compare=compare)
+    return self._emit(self._dst(u, out_dtype, layout), lhs, rhs, cfg, compare=compare)
 
   def _coerce_bool(self, value:RKValue, layout:RKLayout) -> RKValue:
     if value.layout is layout: return value
@@ -3521,6 +3488,12 @@ class RKContext:
 
   def _where(self, u:UOp) -> RKValue:
     if len(u.src) != 3: raise _RKGenericReject
+    # ponytail: inf-pad WHERE→gather only for <=16 lanes (ceil 4×4 pool indices). Larger NLL graphs still
+    # need the FDIV inf recipe. Upgrade: clean DPU 0/1 selectors and fold unconditionally.
+    if self.count <= 16 and u.dtype.scalar() in (dtypes.half, dtypes.float) and u.src[1].op is Ops.LOAD and \
+       u.src[2].op is Ops.CONST and _is_static_expr(u.src[0]) and not math.isfinite(float(u.src[2].arg)) and \
+       (folded:=_fold_masked_load(u.src[0], u.src[1], u.src[2])) is not None:
+      return self.lower(folded)
     if u.dtype.scalar() is dtypes.bool:
       dynamic = [None if src in self.static_nodes else self.lower(src) for src in u.src]
       preferred = (RKLayout.BOOL_INT16 if any(value is not None and value.layout is RKLayout.BOOL_INT16 for value in dynamic) else
@@ -3726,6 +3699,7 @@ class RKContext:
             dtype is dtypes.half and source.layout in (RKLayout.BOOL_MASK, RKLayout.INT_FP16)):
         value = RKValue(source.arg, dtype, self.count, RKLayout.FP16)
       elif (dtype is dtypes.int16 and source.layout in (RKLayout.INT16, RKLayout.BOOL_INT16) or
+            dtype in dtypes.int8s and source.layout is RKLayout.INT16 or
             dtype is dtypes.int and source.layout is RKLayout.BOOL_INT16 and self.int_layout is RKLayout.INT16):
         value = RKValue(source.arg, dtype, self.count, RKLayout.INT16)
       elif dtype is dtypes.int and source.layout in (RKLayout.FP16, RKLayout.BOOL_MASK):
@@ -3772,6 +3746,8 @@ class RKContext:
       if result.arg != self.out: self._emit(RKValue(self.out, dtype, self.count, RKLayout.FP16), result, result, _EW_CFG[Ops.MAX])
     elif dtype is dtypes.int16 and result.layout is RKLayout.INT16:
       if result.arg != self.out: self._emit(RKValue(self.out, dtype, self.count, RKLayout.INT16), result, result, _EW_CFG[Ops.MAX])
+    elif dtype in dtypes.int8s and result.layout is RKLayout.INT16:
+      self.post_gathers.append(_int16_low_bytes(result.arg, self.out_param.arg.slot, self.count))
     elif dtype is dtypes.bool and result.layout is RKLayout.BOOL_MASK:
       tiles = self._scratch(dtypes.int, RKLayout.INT32, _int32_tiles_bytes(self.count))
       self.ew_ops.append(RKEWOp(self.out, result.arg, tiles.arg, self.count, _EW_CFG[Ops.MAX],
@@ -3948,7 +3924,7 @@ def _local_buffer(u:UOp) -> UOp|None:
 def _unroll_static_local(uops:list[UOp], output:RKOutput, root:UOp) -> UOp:
   """Execute one static local accumulator for ADD/MAX/MUL without recovering a tensor operation."""
   local_cache:dict[UOp, tuple[UOp, ...]] = {}
-  local_loads = list(_semantic_local_loads(root, local_cache))
+  local_loads = list(_semantic_loads(root, local_cache, local=True))
   buffers = {_local_buffer(load) for load in local_loads}
   if not local_loads: return root
   if None in buffers: raise _RKGenericReject
@@ -3961,7 +3937,7 @@ def _unroll_static_local(uops:list[UOp], output:RKOutput, root:UOp) -> UOp:
         buffer = pending.pop()
         definitions.update(_static_local_defs(uops, {buffer}))
         for expr in (definitions[buffer].initial, definitions[buffer].term):
-          for load in _semantic_local_loads(expr, local_cache):
+          for load in _semantic_loads(expr, local_cache, local=True):
             dependency = _local_buffer(load)
             if dependency is None: raise _RKGenericReject
             if dependency not in discovered: discovered.add(dependency); pending.append(dependency)
@@ -3974,7 +3950,7 @@ def _unroll_static_local(uops:list[UOp], output:RKOutput, root:UOp) -> UOp:
     budget = [_MAX_STATIC_LOCAL_STEPS]
     def expand_dependencies(expr:UOp, owner:UOp, env:dict[UOp, int]) -> UOp:
       substitutions = {axis:axis.const_like(value) for axis,value in env.items()}
-      substitutions.update({load:expand_buffer(buffer, env) for load in _semantic_local_loads(expr, local_cache)
+      substitutions.update({load:expand_buffer(buffer, env) for load in _semantic_loads(expr, local_cache, local=True)
                             if (buffer:=_local_buffer(load)) is not None and buffer is not owner})
       return _substitute_static_ranges(expr, substitutions)
     def expand_buffer(buffer:UOp, env:dict[UOp, int]) -> UOp:
@@ -4281,8 +4257,32 @@ def _lower_host_scatter(uops:list[UOp]) -> RKImage|None:
     itemsize=out_param.dtype.scalar().itemsize, index_itemsize=index_itemsize)
   return RKImage(RKTarget.RK3588, host_scatters=(address,))
 
+def _lower_closed_const_uint_stores(uops:list[UOp]) -> RKImage|None:
+  """Fill a closed uint32 buffer from CONST stores. uint64 is two uint32 words; DPU has no uint64 ALU."""
+  if any(u.op is Ops.LOAD for u in uops): return None
+  stores = [u for u in uops if u.op is Ops.STORE]
+  if not stores or any(_root_param(store.src[0]) is None for store in stores): return None
+  param = _root_param(stores[0].src[0])
+  if param is None or param.dtype.scalar() is not dtypes.uint or param.src[0].op is not Ops.CONST: return None
+  count = int(param.src[0].arg)
+  if count <= 0: return RKImage(RKTarget.RK3588)
+  words:list[int|None] = [None]*count
+  for store in stores:
+    if _root_param(store.src[0]) is not param or store.src[0].op is not Ops.INDEX: return None
+    index, value = store.src[0].src[1], store.src[1]
+    if index.op is not Ops.CONST or value.op is not Ops.CONST: return None
+    lane = int(index.arg)
+    if not 0 <= lane < count: return None
+    word = int(value.arg) & 0xffffffff
+    if words[lane] is not None and words[lane] != word: return None
+    words[lane] = word
+  if any(word is None for word in words): return None
+  return RKImage(RKTarget.RK3588, gathers=(RKGather(0, param.arg.slot, count, values=tuple(words),
+    dst_kind=RKBufferKind.ARG, itemsize=4),))
+
 def _lower_uop_program(uops:list[UOp], *, vectorize_reductions:bool=True, recipes_ready:bool=False) -> RKImage|None:
   """Lower a composable typed UOp program; return None for the legacy correctness oracle."""
+  if (const_uint:=_lower_closed_const_uint_stores(uops)) is not None: return const_uint
   output_stores = [u for u in uops if u.op is Ops.STORE and _root_param(u.src[0]) is not None]
   if len(output_stores) > 1:
     combined:RKImage|None = None
@@ -4360,7 +4360,8 @@ def _lower_uop_program(uops:list[UOp], *, vectorize_reductions:bool=True, recipe
   if mapped_loop is not None: return mapped_loop
   if vectorize_reductions and (reduction:=_lower_vectorized_unrolled_add_reduction(uops)) is not None: return reduction
   if storage_uops is not None: uops = storage_uops
-  if (output:=_output_store(uops, (dtypes.half, dtypes.float, dtypes.int16, dtypes.int, dtypes.bool), allow_local=True)) is None or \
+  if (output:=_output_store(uops, (dtypes.half, dtypes.float, dtypes.int16, dtypes.int, dtypes.bool, dtypes.int8, dtypes.uint8),
+                           allow_local=True)) is None or \
      len(output[0].src) != 2:
     if os.getenv("ROCKCHIP_UOPS_DEBUG", "0") == "1": raise _RKGenericReject("output store")
     return None
@@ -4388,7 +4389,7 @@ def _lower_uop_program(uops:list[UOp], *, vectorize_reductions:bool=True, recipe
     if root is not output[4]:
       store = output[0].replace(src=(output[0].src[0], root))
       uops = list(UOp(Ops.SINK, src=(store,)).toposort())
-      if (output:=_output_store(uops, (dtypes.half, dtypes.float, dtypes.int16, dtypes.int, dtypes.bool))) is None: return None
+      if (output:=_output_store(uops, (dtypes.half, dtypes.float, dtypes.int16, dtypes.int, dtypes.bool, dtypes.int8, dtypes.uint8))) is None: return None
     image = RKContext(output, accurate_adds=(not recipes_ready and (storage_uops is None or storage_product_adds) and
                                              len(expanded_nodes) <= _MAX_OPTIONAL_RECIPE_NODES and
                                              not _has_runtime_address(output[4]))).finish()
@@ -4463,7 +4464,7 @@ def _unwrap_condition(u:UOp) -> UOp:
   return u
 
 def _positive_mask(u:UOp) -> UOp:
-  return UOp(Ops.MAX, dtypes.half, src=(u, u), arg=_NATIVE_POSITIVE_MASK)
+  return _finite_positive_mask(u)
 
 def _mask_mul(lhs:UOp, rhs:UOp) -> UOp:
   return UOp(Ops.MUL, dtypes.half, src=(lhs, rhs), arg=_NATIVE_MASK_MUL)
