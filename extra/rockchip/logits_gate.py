@@ -1,57 +1,110 @@
 #!/usr/bin/env python3
-"""Deterministic parity gate: hash the PRE-SAMPLING logits.
+"""Prefill logits gate: stock `nn.Linear` vs the fused INT8 path, from the model's own forward.
 
-`Transformer.forward` applies the Gumbel-max trick (model.py:908) on every call, so its output is a
-sample and no hash of it can gate anything (M63). This reproduces forward's body exactly, stops
-before the sampling step, and hashes the logits tensor. Wrapped in its own TinyJit so the JIT path
-(jit=True) is exercised, which is what the replay hooks.
+Two defects this replaces (mistake.md M98, M99):
+
+1. The old gate built its own copy of `forward`'s body and hashed the result; the copy returned
+   zeros, and the session treated the constant digest as "parity held". Here the gate sets
+   `Transformer.LOGITS_OUT`, so `model(...)` itself returns the pre-sampling logits.
+2. It had no stock arm: `--no-replay` printed `ARM stock` while still replacing every Linear with the
+   fused path, so no number it printed was ever a comparison. Here `--stock` skips `npu_linear`
+   entirely, and running both arms with the same `--dir` prints their difference.
+
+  python extra/rockchip/logits_gate.py --dir docs/rknpu/results/gate --tokens 128
+  python extra/rockchip/logits_gate.py --stock --dir docs/rknpu/results/gate --tokens 128
 """
-import hashlib, os, pathlib, sys
+import argparse, pathlib, sys
 import numpy as np
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import numpy as np
-PASS_EMBD = "--embd" in sys.argv          # caller supplies the embedding row (hoisted lookup)
+sys.path.insert(0, str(HERE.parent))
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--stock", action="store_true", help="stock nn.Linear, no npu_linear at all")
+ap.add_argument("--embd", action="store_true", help="pass the embedding row from the caller")
+ap.add_argument("--no-replay", action="store_true")
+ap.add_argument("--tokens", type=int, default=128)
+ap.add_argument("--dir", default="docs/rknpu/results/gate", help="where the logits are saved")
+ap.add_argument("--tol", type=float, default=0.02, help="max|diff| as a fraction of |max|")
+args = ap.parse_args()
+
 import thread_split; thread_split.install()
 mod = None
-if os.environ.get("NO_REPLAY") != "1":
+if not args.no_replay:
     from tinygrad.llm.kernels import replay_c as mod
     mod.install()
+
+import gate_util as G
 from tinygrad import Tensor
-from tinygrad.engine.jit import TinyJit
+import tinygrad.llm.model as M
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.llm.tokenizer import SimpleTokenizer
 from tinygrad.uop.ops import UOp
 import npu_linear as NL
-CKPT="/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
-PROMPT=("The history of the printing press begins with movable type in East Asia. "*12)
-kv,_=gguf_parse(CKPT); tok=SimpleTokenizer.from_gguf_kv(kv); ids=tok.encode(PROMPT)[:128]
-model,_=Transformer.from_gguf(CKPT,max_context=160)
-NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
 
-def body(tokens:Tensor, start_pos:tuple):
-    x = model.token_embd(t:=tokens.to(model.token_embd.weight.device)).float()
-    hc = model.config.hc
-    if hc is not None: x = x.unsqueeze(2).expand(*x.shape[:2], hc.count, x.shape[-1]).contiguous()
-    elif model.config.attn_res_block_size: x = x.unsqueeze(2)
-    idx_mask = None
-    for block in model.blk: x, idx_mask = block(x, start_pos, idx_mask, t)
-    if hc is not None: x = model.output_hc.mix(x)[0] if hasattr(model, 'output_hc') else x.mean(2)
-    elif model.config.attn_res_block_size: x = model.output_res_score.mix(x)
-    return model.output(model.output_norm(x[:, -1:]))[:, -1, :]
-gate = TinyJit(body)
+CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
+PROMPT = ("The history of the printing press begins with movable type in East Asia. " * 12)
+OTHER = ("A compiler translates source text into machine instructions. " * 12)
+tok = SimpleTokenizer.from_gguf_kv(gguf_parse(CKPT)[0])
+ids, other_ids = tok.encode(PROMPT)[:args.tokens], tok.encode(OTHER)[:args.tokens]
 
-pt=Tensor(ids,dtype="int32").reshape(1,128); vs=UOp.variable("start_pos",0,150).bind(0)
-gate(pt, (vs,)).realize()                   # warm-up / capture
-out = gate(pt, (vs,)).realize().numpy().astype(np.float32)
-h = hashlib.sha256(np.ascontiguousarray(out).tobytes()).hexdigest()[:16]
-# The gate hashed an all-zero tensor for the whole session (895365e27ed4255b IS sha256 of zeros),
-# so it certified nothing. Refuse to print a verdict unless the logits are real and non-degenerate.
-_zero = hashlib.sha256(np.ascontiguousarray(np.zeros_like(out)).tobytes()).hexdigest()[:16]
-if h == _zero or not np.any(out != 0):
-  print(f"GATE INVALID: logits are all zero (hash {h}); this gate cannot certify anything")
-  raise SystemExit(2)
-print(f"ARM {'replay' if mod else 'stock'}  presample_logits_sha256_16 {h}  shape {out.shape}  finite={np.isfinite(out).all()}")
+model, _ = Transformer.from_gguf(CKPT, max_context=160)
+if not args.stock:
+    NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
+M.LOGITS_OUT = True
+
+_rows = None
+if args.embd:
+    import ctypes
+    u = model.token_embd.weight.realize().uop
+    n = u.max_numel()
+    _rows = np.ctypeslib.as_array((ctypes.c_uint16 * n).from_address(u.buffer._buf)) \
+        .view(np.float16).reshape(model.token_embd.weight.shape)
+tp = Tensor([0.0])
+arm = "stock" if args.stock else "fused"
+if args.embd: arm += "+embd"
+
+
+def run(token_ids: list[int], pos: int = 0) -> np.ndarray:
+    t = Tensor(token_ids, dtype="int32").reshape(1, len(token_ids))
+    embd = Tensor(_rows[token_ids].astype(np.float32)) if _rows is not None else None
+    return model(t, (UOp.variable("start_pos", 0, 150).bind(pos),), tp, embd=embd) \
+        .realize().numpy().astype(np.float32)
+
+
+first = run(ids)          # capture + warm
+first = run(ids)
+again = run(ids)          # determinism
+different = run(other_ids)  # sensitivity: a different prompt must change the digest
+saved = G.save(args.dir, arm, "prefill", first)
+
+problems = [f"logits: {p}" for p in G.health(first, (1, 248320))]
+print(f"ARM {arm}  prefill {args.tokens} tokens")
+print("   " + G.describe("logits", first))
+print(f"   repeat {G.digest(again)}  other-prompt {G.digest(different)}")
+if G.digest(first) != G.digest(again):
+    problems.append("the same prompt gave two digests: not deterministic")
+if G.digest(first) == G.digest(different):
+    problems.append("a different prompt gave the same digest: the gate is insensitive")
+if not args.stock:
+    print(f"   fused input dtypes: {dict(sorted(NL.FUSED_INPUT_DTYPES.items()))}")
 if mod is not None:
-    s=mod.stats; print(f"     replay built={s['built']} segs={s['segments']} c_calls={s['calls_c']} py_calls={s['calls_py']}")
+    s = mod.stats
+    print(f"   replay built={s['built']} segs={s['segments']} c_calls={s.get("calls_c",0)} py_calls={s.get("calls_py",0)}")
+
+other = G.load_other(args.dir, arm, "prefill")
+if other is not None:
+    failures, summary = G.compare(other, first, args.tol)
+    print("   " + summary)
+    problems += failures
+else:
+    print("   no comparison yet: run the other arm with the same --dir to get one")
+
+if saved is not None:
+    print(f"   saved {saved}")
+if problems:
+    print("GATE INVALID: " + "; ".join(problems))
+    raise SystemExit(2)
+print("GATE OK")

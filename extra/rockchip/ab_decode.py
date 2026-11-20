@@ -37,19 +37,27 @@ model(Tensor(ids, dtype="int32").reshape(1, len(ids)), (UOp.variable("start_pos"
 
 def temp_c() -> float: return float(TEMP.read_text()) / 1000
 
+# Re-prefill before every arm. Without it an arm inherits the previous arm's GDN conv/recurrent state
+# (`initial` is `pos == 0`, so state is only zeroed at position 0), and the A/B compares two different
+# activations on top of the flag.
+PRE = Tensor(ids, dtype="int32").reshape(1, len(ids))
+V0 = UOp.variable("start_pos", 0, 150).bind(0)
+# Only a change to generated source needs the program cache cleared (M83). A graph-level flag such as
+# GREEDY_SAMPLING does not: the JIT reset already re-traces, and clearing ~1000 kernels per arm costs
+# minutes and adds a recompile transient to the first measured step.
+CLEAR_PROGRAMS = "--clear-programs" in sys.argv
+
 def arm(flag: bool) -> tuple[float, float, float]:
-  """Set the flag, re-capture both JITs, warm, then time STEPS decode steps."""
+  """Set the flag, reset the caches from position 0, warm, then time STEPS decode steps."""
   M.GREEDY_SAMPLING = flag
-  CG.to_program_cache.clear()   # M83: the JIT reset alone reuses the other arm's binary
+  if CLEAR_PROGRAMS: CG.to_program_cache.clear()
   model.prefill_jit.reset(); model.rollout_jit.reset()
-  pos = 128
+  model(PRE, (V0,), tp).realize()                             # known cache state for this arm
+  pos = len(ids)
   def step():
     nonlocal pos
     t = Tensor([100 + (pos % 20)], dtype="int32").reshape(1, 1)
     model(t, (UOp.variable("start_pos", 0, 150).bind(pos),), tp).realize(); pos += 1
-  # Four warm steps, not two: this harness clears `to_program_cache`, which forces ~1000 kernels
-  # to recompile per arm, and with two warm steps some of that landed in the measured block
-  # (bimodal 171 vs 248 ms with the median corrupted).
   for _ in range(4): step()                                   # capture + warm
   t0, t1 = temp_c(), 0.0
   ts = []

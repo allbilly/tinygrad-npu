@@ -34,7 +34,12 @@ _HERE = Path(__file__).resolve().parent
 H_, KVH_, D_ = 16, 4, 256
 
 _PROGRAM: dict[tuple[int, int], UOp] = {}
-SPLIT_DECODE = False   # ABBA-only; see ab_attn.py
+# Four KV-group parts through librkpool, decode included. Measured on identical buffers at
+# used=146: 110.2 us per call against 323.1 serial (2.93x, five ABBA rounds, serial spread 0.3%,
+# split spread 12.9%); at used=512 it is 3.16x (356.7 vs 1127.3). The groups write disjoint output
+# rows, so the split is bit-exact -- `docs/rknpu/results/attn-port/bench.py` arm D. The reference
+# dispatches the same partition at every size (`pool_head_part`, total >= 16).
+SPLIT_DECODE = True
 
 
 def _renderer() -> ClangRenderer:
@@ -65,7 +70,7 @@ def _build(tokens: int, capacity: int) -> UOp:
   body = _source(tokens, capacity)
   out = UOp.placeholder(((H_ * tokens * D_),), dtypes.float, 0)
   q = UOp.placeholder(((H_ * tokens * D_),), dtypes.float, 1)
-  kv = UOp.placeholder(((2 * KVH_ * capacity * D_),), dtypes.float, 2)
+  kv = UOp.placeholder(((2 * KVH_ * capacity * D_),), dtypes.half, 2)
   pos = UOp.placeholder((1,), dtypes.float, 3)
   renderer = _renderer()
   sink = UOp.sink(out, q, kv, pos, arg=KernelInfo(f"rockchip_attn_{tokens}_{capacity}"))
@@ -87,15 +92,24 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
 
   Returns (1,H,T,D)."""
   tokens, capacity = q.shape[2], kv.shape[3]
-  if q.shape[0] != 1 or kv.shape[0] != 1:
+  # B=1 only, and the cache may arrive as (1,2,KVH,CAP,D) or (2,1,KVH,CAP,D): at B=1 both are the
+  # same memory in the same order, and the (2,1,...) form is the one whose reshape is a pure view
+  # (the (1,2,...) form is a transpose of it and costs a 1M-element fp16 copy to flatten).
+  if q.shape[0] != 1 or (kv.shape[0], kv.shape[1]) not in ((1, 2), (2, 1)):
     raise ValueError(f"attention kernel is built for B=1, got q={q.shape} kv={kv.shape}")
   if not supported(tokens, q.shape[1], kv.shape[2], q.shape[3], capacity):
     raise ValueError(f"unsupported attention geometry q={q.shape} kv={kv.shape}")
   # float, not int32: see the module docstring. An int constant goes straight to a buffer; a
   # symbolic start_pos stays in the graph as a 1-element cast.
+  # The kernel declares K/V `const __fp16 *` and converts inline; the cache is fp16, so no
+  # conversion kernel is scheduled. `kv.float()` used to convert the whole (2,4,CAP,256) buffer
+  # once per layer -- 243.5 us per call against 13.8 us of kernel saving (attn-port/bench.py).
   pos_buf = (Tensor([float(pos)], dtype=dtypes.float) if isinstance(pos, int)
              else Tensor.stack(Tensor(pos)).cast(dtypes.float))
   out = Tensor.empty(H_ * tokens * D_, device="CPU", dtype=dtypes.float)
-  res = out.custom_kernel(q.contiguous().reshape(-1), kv.float().contiguous().reshape(-1), pos_buf,
+  # `kv` is (1,2,KVH,CAP,D) with stride (524288,524288,131072,256,1): dim 0 has size 1, so the
+  # memory order is already (2,KVH,CAP,D) contiguous and a reshape is a view. `.contiguous()` here
+  # cost a full fp16->fp16 copy of the 1M-element cache, 8 per token (E_262144_4, census.py).
+  res = out.custom_kernel(q.contiguous().reshape(-1), kv.reshape(-1), pos_buf,
                           fxn=lambda o, a, b, c: _program(tokens, capacity))[0]
   return res.reshape(1, H_, tokens, D_)

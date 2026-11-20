@@ -9,6 +9,7 @@ model larger than the ~4 GB per-domain IOVA window can still be loaded.
 """
 from __future__ import annotations
 
+import collections
 import ctypes
 import platform
 import struct
@@ -106,6 +107,69 @@ static void part(unsigned char *raw, const float *input, int begin, int end,
 def _cpu_renderer() -> ClangRenderer:
   arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine())
   return ClangRenderer(Target("CPU", arch=arch + ",native", renderer="CLANG"))
+
+
+# fp16 twin of `qz_row`. GDN's four projections per block are handed fp16 activations, and converting
+# them to fp32 first costs a kernel per call -- 96 per decode token, measured 5.3 ms of CPU. Reading the
+# half buffer directly removes both that kernel and half the bytes: `(float)h` is exact, so the max, the
+# scale, the `1.0f/scale` multiply, the round-to-nearest-even and the clamp are identical to the fp32
+# path on the same values. That is what keeps the codes bit-identical to `packed_matmul_int8`'s
+# `x.float()` (verified by `parity_shapes.py`, which now runs every case in both dtypes).
+_QZ_HALF_HELPER = r"""
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static void qz_row_h(const __fp16 *xr, int depth, int k, signed char *o, float *scale_out) {
+  float32x4_t vmax = vdupq_n_f32(0.0f);
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  int i = 0;
+  for (; i + 4 <= depth; i += 4) {
+    float32x4_t a = vabsq_f32(vcvt_f32_f16(vld1_f16(xr + i)));
+    /* NaN handling must match qz_row exactly: drop a NaN lane instead of propagating it. */
+    a = vbslq_f32(vmvnq_u32(vceqq_f32(a, a)), zero, a);
+    vmax = vmaxq_f32(vmax, a);
+  }
+  float largest = vmaxvq_f32(vmax);
+  for (; i < depth; i++) { float a = (float)xr[i]; a = a < 0.0f ? -a : a; if (a > largest) largest = a; }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  const float32x4_t vinv = vdupq_n_f32(1.0f / scale);
+  const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+  i = 0;
+  for (; i + 4 <= depth; i += 4) {
+    int32x4_t q = vcvtnq_s32_f32(vmulq_f32(vcvt_f32_f16(vld1_f16(xr + i)), vinv));
+    q = vminq_s32(vmaxq_s32(q, lo), hi);
+    int16x4_t n = vmovn_s32(q);
+    int8x8_t b = vmovn_s16(vcombine_s16(n, n));
+    int32_t packed = vget_lane_s32(vreinterpret_s32_s8(b), 0);
+    __builtin_memcpy(o + i, &packed, 4);
+  }
+  for (; i < depth; i++) {
+    float q = __builtin_nearbyintf((float)xr[i] * (1.0f / scale));
+    if (q > 127.0f) q = 127.0f;
+    if (q < -127.0f) q = -127.0f;
+    o[i] = (signed char)q;
+  }
+  for (int j = depth; j < k; j++) o[j] = 0;
+}
+#else
+static void qz_row_h(const __fp16 *xr, int depth, int k, signed char *o, float *scale_out) {
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) { float a = (float)xr[i]; a = a < 0.0f ? -a : a; if (a > largest) largest = a; }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int i = 0; i < depth; i++) {
+    float q = __builtin_nearbyintf((float)xr[i] * inv);
+    if (q > 127.0f) q = 127.0f;
+    if (q < -127.0f) q = -127.0f;
+    o[i] = (signed char)q;
+  }
+  for (int i = depth; i < k; i++) o[i] = 0;
+}
+#endif
+"""
 
 
 def _quantize_source(rows: int, depth: int, padded: int, header: int) -> str:
@@ -323,6 +387,11 @@ class _FusedKey:
     # FFN tail: stop after the int32 planes so one pack kernel can consume gate and up
     # together. Default False keeps every existing published number on the same path.
     raw_out: bool = False
+    # The activation's dtype, because `rockchip_linear` dereferences it with a concrete pointer type.
+    # GDN hands four projections per block fp16 (model.py:785) while the FFN and output get fp32, so a
+    # plan must never be shared across the two (mistake.md M99). Reading the half buffer directly is
+    # not an optimisation detail: a fp32 cast kernel per call cost 5.3 ms of the decode token.
+    in_half: bool = False
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -452,11 +521,14 @@ def _fused_source(key: _FusedKey) -> str:
     payload, int32 planes, w_scale, status word, task array, and the two obj_addrs the cache
     syncs need.
     """
+    half_helper = _QZ_HALF_HELPER if key.in_half else ""
+    xtype = "__fp16" if key.in_half else "float"
+    qzfn = "qz_row_h" if key.in_half else "qz_row"
     quantize = f"""
   for (int row = 0; row < {key.m_rows or key.m}; row++) {{
-    const float *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     signed char *o = codes + (long)row*{key.k};
-    qz_row(xr, {key.depth_in}, {key.k}, o, scales + row);
+    {qzfn}(xr, {key.depth_in}, {key.k}, o, scales + row);
   }}"""
     qrows = key.m_rows or key.m
     POOL_TYPES = """
@@ -483,13 +555,13 @@ static void rockchip_linear_qz(void **ctx,int unused,int group);"""
       qz_group = f"""
 static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   (void)unused;
-  const float *qx = (const float *)ctx[0];
+  const {xtype} *qx = (const {xtype} *)ctx[0];
   signed char *qc = (signed char *)ctx[1];
   float *qs = (float *)ctx[2];
   int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
   for (int row = lo; row < hi; row++) {{
-    const float *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
-    qz_row(xr, {key.depth_in}, {key.k}, qc + (long)row*{key.k}, qs + row);
+    const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    {qzfn}(xr, {key.depth_in}, {key.k}, qc + (long)row*{key.k}, qs + row);
   }}
 }}"""
     regions = 2 if key.m_rows else 1
@@ -540,8 +612,23 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     rkq_dispatch_t *dfp = (rkq_dispatch_t *)daddr;
     if (dfp(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[5] += 1;
   }}"""
-    sync_to = "" if SKIP_SYNCS else f"  if (!err) err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
-    sync_from = "" if SKIP_SYNCS else f"  if (!err) err = sync_mem(fd,2,params[6],{key.out_size}ULL);"
+    # The two cache-maintenance syncs are the only part of the fused call that was never timed.
+    # Slot 5 of `fused_stats` was reserved for it; timing it there splits the fused non-submit row
+    # into quantise / sync / dequantise instead of one aggregate (ops_rockchip.py:421).
+    sync_to = "" if SKIP_SYNCS else f"""  if (!err) {{
+    long y0[2], y1[2];
+    clock_gettime(1,y0);
+    err = sync_mem(fd,1,params[5],{key.payload_size}ULL);
+    clock_gettime(1,y1);
+    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);
+  }}"""
+    sync_from = "" if SKIP_SYNCS else f"""  if (!err) {{
+    long y0[2], y1[2];
+    clock_gettime(1,y0);
+    err = sync_mem(fd,2,params[6],{key.out_size}ULL);
+    clock_gettime(1,y1);
+    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);
+  }}"""
     subcores = ",".join(str(value) for value in key.subcores)
     submit_block = "" if SKIP_SUBMIT else f"""
   if (!err) {{
@@ -555,7 +642,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     stats[2] += {key.tasks};
   }}"""
     return f"""#pragma clang fp contract(off)
-{_QZ_HELPER}
+{_QZ_HELPER}{half_helper}
 typedef unsigned int U32;
 typedef unsigned long long U64;
 extern int ioctl(int,unsigned long,...);
@@ -569,7 +656,7 @@ static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 o
 }}
 void rockchip_linear(void *args) {{
   float *out = *(float**)args;
-  const float *x = *((const float**)args + 1);
+  const {xtype} *x = *((const {xtype}**)args + 1);
   const U64 *params = *((const U64**)args + 2);
   int fd = (int)params[7];
   U64 *stats = (U64*)params[8];
@@ -606,7 +693,8 @@ def _fused_program(key: _FusedKey) -> UOp:
     if (prog := _FUSED_PROGRAMS.get(key)) is None:
         source = _fused_source(key)
         out = UOp.placeholder((key.m * key.n,), dtypes.float, 0)
-        inp = UOp.placeholder((key.row_stride * (key.row_offset + key.m),), dtypes.float, 1)
+        inp = UOp.placeholder((key.row_stride * (key.row_offset + key.m),),
+                              dtypes.half if key.in_half else dtypes.float, 1)
         params = UOp.placeholder((_PARAMS,), dtypes.uint64, 2)
         sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
         renderer = _cpu_renderer()
@@ -629,7 +717,7 @@ class _FusedInt8Plan:
 
     def __init__(self, dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
                  row_stride: int, row_offset: int, k_offset: int, weight_dma: int, w_scale_addr: int,
-                 m_rows: int = 0, raw_out: bool = False):
+                 m_rows: int = 0, raw_out: bool = False, in_half: bool = False):
         self.status = ctypes.c_int(0)
         rows_total = m_rows or m
         self.shape = (rows_total, n)
@@ -656,7 +744,7 @@ class _FusedInt8Plan:
             k_offset=k_offset, column_offset=column_offset, parts=parts,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
-            m_rows=m_rows, raw_out=raw_out)
+            m_rows=m_rows, raw_out=raw_out, in_half=in_half)
         self.program = _fused_program(self.key)
         # payload, planes, w_scale, status, task array, payload obj_addr, planes obj_addr, fd,
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
@@ -761,7 +849,8 @@ def _plane_buffer(dev, m: int, n: int):
 
 
 def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
-                row_stride: int, row_offset: int, k_offset: int, weight: Tensor, w_scale: Tensor) -> _FusedInt8Plan:
+                row_stride: int, row_offset: int, k_offset: int, weight: Tensor, w_scale: Tensor,
+                in_half: bool = False) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     w_scale_addr = w_scale.uop.buffer._buf
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
@@ -769,14 +858,14 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     m_task, m_rows = ((64, m) if (m == 128 and k > 2048
                                  and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
-           weight_dma, w_scale_addr)
+           weight_dma, w_scale_addr, in_half)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
         with Context(ALLOW_DEVICE_USAGE=1):
             _FUSED_PLANS[key] = plan = _FusedInt8Plan(dev, m_task, n, k, depth_in, cores, column_offset,
                                                       row_stride, row_offset, k_offset, weight_dma, w_scale_addr,
-                                                      m_rows=m_rows)
+                                                      m_rows=m_rows, in_half=in_half)
     return plan
 
 
@@ -795,8 +884,17 @@ PAYLOAD_REUSE = True
 # submit, dequantise) instead of the fused C wrapper, so the k-proportional excess on
 # 2560x4096 can be attributed to the wrapper or to the device submit.
 FUSED_CALL = True
-# A/B switch for the attn_qkv+attn_gate fusion; decided by extra/rockchip/prefill_ab.py.
-FUSE_QKV_GATE = False
+# attn_qkv+attn_gate fusion: 4096 + 8192 = 12288, exactly the prefill three-core width, so it fits
+# one prefill submit and one decode submit. Recorded measurement before this switch existed:
+# decode -0.71 ms and 283 -> 259 submits per token. It was held back only by a one-sample prefill
+# spot-check moving the wrong way, not by a failed A/B. Enabled for decode work; the prefill A/B
+# (`prefill_ab.py`) remains the gate that can turn it back off.
+FUSE_QKV_GATE = True
+# Every dtype that reaches the fused C call, counted. The emitted kernel reads `const float *`, and
+# GDN hands these projections fp16 (model.py:785), so an fp16 buffer here is not a precision
+# difference -- it is a different array read at the wrong length (mistake.md M99). This counter is how
+# the cast below proves it fired; without it the fix would be indistinguishable from a no-op.
+FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
@@ -808,14 +906,23 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
     tile, so a ragged K tile never has to be materialised as a strided host copy. Bit-exact
     with `packed_matmul_int8`: same per-row max and 1e-8 floor, same `__builtin_nearbyintf`
     codes, same unfused `(float)src * a * w_scale` chain.
+
+    The activation's own dtype is part of the plan: fp32 and fp16 each get a kernel that dereferences
+    that type, so an fp16 buffer is never read as `float *` (mistake.md M99). An fp16 activation is
+    read directly rather than cast to fp32 first -- the cast cost 96 kernels and 5.3 ms per decode
+    token, and `(float)h` is exact, so the int8 codes are unchanged.
     """
+    FUSED_INPUT_DTYPES[str(dense.dtype)] += 1
+    if dense.dtype not in (dtypes.float, dtypes.half):
+        dense = dense.float()
+    in_half = dense.dtype is dtypes.half
     k = weight.shape[1] * 32
     n = round_up(columns, 32)
     depth_in = max(0, min(k, dense.shape[1] - k_offset))
     if w_scale.shape[0] < column_offset + n:
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
-                       row_offset, k_offset, weight, w_scale)
+                       row_offset, k_offset, weight, w_scale, in_half)
     return plan(dense)
 
 

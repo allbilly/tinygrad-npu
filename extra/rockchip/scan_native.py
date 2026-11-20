@@ -61,7 +61,7 @@ void rockchip_cpu_gated_delta_scan(void *args) {{
   const float *v = *((const float**)args + 3);
   const float *beta = *((const float**)args + 4);
   const float *alpha = *((const float**)args + 5);
-  float *state = *((const float**)args + 6);
+  float *state = *((float**)args + 6);   /* mutated in place: the const in the slot cast was a lie */
   /* Four independent head groups through the shared pool. Parity: 0 differing bytes over 256 MB
      against the serial call on finite inputs, at 3.37x (docs/rknpu/results/splitcheck). The
      divergence seen with random-byte inputs is confined to non-finite data, so `scan_native`
@@ -134,6 +134,12 @@ def gated_delta_scan_simd(q: Tensor, k: Tensor, v: Tensor, beta: Tensor, alpha: 
   alpha_dim = 1 if alpha.ndim == 3 else alpha.shape[-1]
   if not supported(batch, heads, tokens, value_dim, key_dim, alpha_dim):
     raise ValueError(f"unsupported scan geometry {(batch, heads, tokens, value_dim, key_dim, alpha_dim)}")
+  # The emitted kernel declares every slot `float *`/`const float *`. That is an ABI, so bind a
+  # half tensor here and it reinterprets bytes silently (M99/M34). Gate it at the boundary.
+  bad = {n: str(t.dtype) for n, t in (("q", q), ("k", k), ("v", v), ("beta", beta),
+                                      ("alpha", alpha), ("state", state)) if t.dtype is not dtypes.float}
+  if bad:
+    raise ValueError(f"scan kernel reads float*, got {bad}")
   # No clone: the kernel writes the state in place, and the model stores the result straight back into
   # the same recurrent-state buffer, so a private copy is pure overhead (2 MB per call, 24 calls).
   st = state.contiguous()

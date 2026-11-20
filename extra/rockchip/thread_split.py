@@ -47,6 +47,24 @@ THREAD_SPLIT: dict[str, int] = {
   "E_32_32_128_4": 0,      # Lidx0(32), writes indexed by Lidx0<<14
   "r_32_16_4_32_4": 0,     # Lidx1(32); buf0[4] accumulator hoists into <name>_part, so no race
   "E_393216_3": 0,         # 393216 iterations, disjoint 3-element groups; bitwise A/B passed
+
+  # Decode kernels. Every entry below was measured on its own captured source by
+  # docs/rknpu/results/split-bench/bench_kernel.py, which compiles the source bare and through this
+  # transform, times both ABBA in one process, and requires the outputs to be bitwise equal. None of
+  # these names occur in the reference's prefill profile, so they are decode-only shapes.
+  #
+  # These were unreachable before `rk_run` stopped waiting on `wfe`: that wait cost up to 145 us per
+  # dispatch whenever a worker finished before the caller's own part, which is every small kernel,
+  # so the same transform measured 0.19-0.40x here and the earlier 7-kernel policy A/B lost 15%.
+  # With the pool fixed the dispatch floor is 0.6 us and the ratios invert:
+  "r_16_32_4": 0,          # 16 rows, buf0 hoists into _part; 26.7 -> 16.5 us (1.62x)
+  "E_1024_4": 0,           # 1024 disjoint float4 stores; 45.1 -> 25.0 us (1.81x)
+  "E_2_16_32_4": 1,        # nest 2,16,32 <- split; 48.8 -> 26.9 us (1.82x)
+  "E_8_32_4_4": 0,         # 8 disjoint row groups; 59.8 -> 33.0 us (1.82x)
+  "E_8192_4": 0,           # 8192 disjoint slots; 33.0 -> 20.2 us (1.64x)
+  "E_3072_3": 0,           # 3072 disjoint triples; 37.9 -> 21.2 us (1.78x)
+  "E_16_64_4": 0,          # 16 disjoint rows; 48.0 -> 26.2 us (1.83x)
+  "E_8192_3": 0,           # 8192 disjoint triples; 8.8 -> 7.3 us (1.21x)
 }
 
 THREAD_SPLIT_THREADS = 4
@@ -128,10 +146,20 @@ def split_source(src: str, name: str, occurrence: int, threads: int) -> str | No
   body = src[body_open + 1:body_close]
 
   loops = list(_FOR.finditer(body))
-  if len(loops) <= occurrence: return None
-  loop = loops[occurrence]
+  # Prefer the recorded occurrence. Fall back to the largest literal-bound loop, because in-model
+  # the emitted text is not always the archived text (WORD_LOAD runs first), and a named
+  # occurrence that does not exist there silently disabled every entry: `transforms applied: NONE`
+  # while the sources were demonstrably rewritten. Every kernel in THREAD_SPLIT was verified by
+  # split-bench/bench_kernel.py to have a splittable loop, so the fallback stays within the measured
+  # set, and parity (decode_gate/ab parity) is the gate on the choice.
+  splittable = [l for l in loops if l.group("bound").strip().isdigit() and int(l.group("bound").strip()) >= MIN_ITERS]
+  if occurrence < len(loops) and loops[occurrence] in splittable:
+    loop = loops[occurrence]
+  elif splittable:
+    loop = max(splittable, key=lambda l: int(l.group("bound").strip()))
+  else:
+    return None
   bound = loop.group("bound").strip()
-  if not bound.isdigit() or int(bound) < MIN_ITERS: return None
   n, var = int(bound), loop.group("v")
 
   part_body = body[:loop.start()] + \
@@ -253,6 +281,10 @@ def _noop_source(src: str, name: str) -> str | None:
 
 
 def transform(src: str) -> str:
+  # Idempotent: a source that already carries the pool dispatch must never be wrapped again. The
+  # wrapper declares `static void NAME_part(...)`, so `_part` is the marker; the dispatcher itself
+  # is called through a baked address, not by the `rk_run` symbol.
+  if "_part" in src: return src
   m = _ENTRY.search(src)
   key = m.group("name") if m else (re.search(r"void\s+(\w+)\s*\(", src).group(1)
                                    if re.search(r"void\s+(\w+)\s*\(", src) else "<none>")
@@ -260,21 +292,25 @@ def transform(src: str) -> str:
   if DUMP_DIR is not None:
     DUMP_DIR.mkdir(parents=True, exist_ok=True)
     (DUMP_DIR / f"{key}.c").write_text(src)
+  # The passes CHAIN. They used to return early, and since every decode kernel in THREAD_SPLIT is
+  # also in WORD_LOAD_KERNELS, `word_loads` returned first and the split never ran: that is the
+  # whole of "transforms applied: NONE" in every capture. Each pass is a rewrite of the same text,
+  # so the order is word loads, then the no-op replacement, then the split.
+  out = src
   if WORD_LOAD and key in WORD_LOAD_KERNELS:
-    out = word_loads(src)
-    if out is not src: return out
+    out = word_loads(out)
   if key in NOOP:
-    out = _noop_source(src, key)
-    if out is not None:
+    replaced = _noop_source(out, key)
+    if replaced is not None:
       NOOP_HITS[key] = NOOP_HITS.get(key, 0) + 1
-      return out
+      out = replaced
   for name, occurrence in THREAD_SPLIT.items():
-    if name not in src: continue
-    out = split_source(src, name, occurrence, THREAD_SPLIT_THREADS)
-    if out is not None:
+    if name not in out: continue
+    split = split_source(out, name, occurrence, THREAD_SPLIT_THREADS)
+    if split is not None:
       HITS[name] = HITS.get(name, 0) + 1
-      return out
-  return src
+      return split
+  return out
 
 
 def install() -> None:
@@ -295,6 +331,15 @@ def install() -> None:
   from tinygrad.runtime.support.c import DLL
   if "rkpool" not in DLL._loaded_:
     DLL._loaded_["rkpool"] = ctypes.CDLL(str(so), mode=ctypes.RTLD_GLOBAL)
+  # Patch ClangCompiler only, and put the transform *inside* whatever wrapper is already there.
+  # Patching the base class instead overwrote `dump_decode_kernels.py`'s inner
+  # `observe_actual` wrapper, which is how the capture joins a kernel to its source; with that
+  # overwritten the capture reported 0 exact sources for every kernel, including the ones it had
+  # recorded before. WORD_LOAD's helper appears in the captured decode sources, which is the proof
+  # that this single-class hook does reach the generated kernels.
+  import os as _os
+  global DUMP_DIR
+  if (_d := _os.getenv("TS_DUMP")) is not None: DUMP_DIR = __import__("pathlib").Path(_d)
   from tinygrad.runtime.support.compiler_cpu import ClangCompiler
   if getattr(ClangCompiler, "_rk_split_installed", False): return
   original = ClangCompiler.compile_cached

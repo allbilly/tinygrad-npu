@@ -112,6 +112,10 @@ GREEDY_SAMPLING = True
 # vocabulary measured 6.6 ms/token against the reference's 0.086 ms. The kernel is 1.55 ms and
 # returns the identical index; this constant is the A/B arm in extra/rockchip/ab_argmax.py.
 ARGMAX_KERNEL = True
+# Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
+# real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
+# gate hashed a dead buffer for a whole session). False everywhere except a gate.
+LOGITS_OUT = False
 
 def _first_step(pos) -> bool|None:
   """True/False when the position is statically known, else None."""
@@ -198,6 +202,9 @@ class IndexerConfig:  # select top_k tokens by scoring individual keys or pools 
 ATTN_STUB = False
 ATTN_KERNEL = True
 GDN_SCAN_SIMD = True
+# Fused rmsnorm+gate+cast for GDN decode (extra/rockchip/gdn_norm_gate.py). Numerical, not bitwise:
+# gated by greedy token parity. Set False to A/B it in one process.
+GDN_FUSED = True
 GDN_SCAN = True
 
 @dataclass(frozen=True)
@@ -488,7 +495,10 @@ class TransformerBlock(FFNBlock):
           _attn_ok = None
       if _attn_ok is not None and _attn_ok(T, self.config.n_heads, self.config.n_kv_heads,
                                            self.config.head_dim, assigned_kv.shape[3]):
-        attn = _attn_kernel(q, assigned_kv, start_pos[0]).transpose(1, 2).reshape(B, T, -1)
+        # `assigned_kv` is transpose(0,1) of the (2,B,KVH,CAP,D) buffer. At B=1 the two layouts are
+        # the same memory in the same order, but the flat binding of the transposed view costs an
+        # fp16 copy of the whole cache (E_262144_4, 8 per token); transposing back makes it a view.
+        attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0]).transpose(1, 2).reshape(B, T, -1)
         return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     assigned_kv = _cache_prefix(assigned_kv, start_pos, T, 3).transpose(0, 1)
     k, v = assigned_kv[0], assigned_kv[1]
@@ -887,7 +897,26 @@ class GatedDeltaNetBlock(FFNBlock):
         core = Tensor(outs[0].stack(*outs[1:], dim=1).contiguous().uop.after(state_store, *conv_writes))
 
     # output; undo the padding before the output projection
-    z = (self.ssm_norm(core) * (out_gate.silu() if unwrap(self.config.ssm).silu_gate else out_gate.sigmoid())).cast(x.dtype).contiguous()
+    # Decode fuses the three passes (rmsnorm reduce, norm elementwise, gate activation + multiply +
+    # cast) into one hand-written kernel: `extra/rockchip/gdn_norm_gate.py`, whose fp16 output
+    # matches the float32 expression element-for-element on random rows. It is a numerical change
+    # (the mean is summed in a different order), so it is gated by greedy token parity, not bitwise.
+    _fused_z = None
+    if (GDN_FUSED and not symbolic and isinstance(T, int) and T == 1 and core.dtype == dtypes.float
+        and x.dtype == dtypes.half and tuple(core.shape[2:]) == (self.num_v_heads, self.head_v_dim)):
+      try:
+        from extra.rockchip.gdn_norm_gate import norm_gate as _norm_gate
+      except ImportError:
+        try:
+          from gdn_norm_gate import norm_gate as _norm_gate
+        except ImportError:
+          _norm_gate = None
+      if _norm_gate is not None:
+        _fused_z = _norm_gate(core, self.ssm_norm.weight.float(),
+                              out_gate.reshape(B, T, self.num_v_heads, self.head_v_dim),
+                              self.ssm_norm.eps, unwrap(self.config.ssm).silu_gate)
+    z = _fused_z if _fused_z is not None else \
+        (self.ssm_norm(core) * (out_gate.silu() if unwrap(self.config.ssm).silu_gate else out_gate.sigmoid())).cast(x.dtype).contiguous()
     if symbolic: z = z[:, :T]
     return self.ssm_out(z.reshape(B, T, -1))
 
@@ -942,6 +971,7 @@ class Transformer:
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
     # only run the output projection on the last token
     logits = self.output(self.output_norm(x[:, -1:]))[:, -1, :].to(tokens.device)
+    if LOGITS_OUT: return logits
     # Gumbel-max trick: argmax(logits/temp - log(-log(uniform))) is equivalent to sampling from softmax(logits/temp)
     # At temperature 0 the Gumbel-max term is provably dead: argmax(logits/temp - gumbel) with
     # temp -> 0 is argmax(logits), and the reference's decode runs `gpt2_argmax` for exactly this

@@ -101,7 +101,19 @@ int rk_run(rk_fn fn, void **args, int groups) {
   rk_start[groups - 1] = rk_now();
   fn(args, 0, groups - 1);                     /* the caller runs the last group */
   rk_end[groups - 1] = rk_now();
-  for (int i = 0; i < workers; i++)
-    while (__atomic_load_n(&rk_slot[i].done, __ATOMIC_ACQUIRE) == 0) __asm__ volatile("wfe");
+  /* Wait by spinning with a periodic `sev`, never by sleeping on `wfe`.
+     Measured: a `wfe` wait costs up to **145 us per dispatch** whenever a worker finishes before
+     the caller's own part does, because nothing signals the caller's event -- it wakes on the next
+     timer interrupt. A no-op part (workers finish instantly) showed the full stall: 0.24 us at one
+     group, 39 us at two, 85 at three, 150 at four. The reference's `await_exit` spins with
+     `sev` every 64 ticks for the same reason. Spinning is bounded by the work itself, and the
+     workers re-enter their own spin/wfe after `done`. */
+  for (int i = 0; i < workers; i++) {
+    unsigned tick = 0;
+    while (__atomic_load_n(&rk_slot[i].done, __ATOMIC_ACQUIRE) == 0) {
+      if (!(tick++ & 63)) __asm__ volatile("sev" ::: "memory");
+      else __asm__ volatile("" ::: "memory");
+    }
+  }
   return 0;
 }

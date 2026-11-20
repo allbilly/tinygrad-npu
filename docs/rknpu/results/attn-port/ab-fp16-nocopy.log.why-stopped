@@ -1,0 +1,7 @@
+  parity fp16  ['3b303d4b956120ec', '1bd29823297d9d05', '40a0c10a6f376751', '938f0b8db0dfab1d']
+  parity cast  ['3b303d4b956120ec', '1bd29823297d9d05', '40a0c10a6f376751', '938f0b8db0dfab1d']
+  parity: BITWISE EQUAL (fp16 shipped vs frozen cast path)
+round 1 A fp16:  268.51 ms  cal 6.76  mem 5.9->5.9 GB/s  temp 71.153->72.076
+round 1 B cast:  284.12 ms  cal 6.80  mem 5.8->5.9 GB/s  temp 72.076->71.153
+round 1 B cast:  267.72 ms  cal 6.81  mem 5.8->5.9 GB/s  temp 72.076->70.23
+stopped: every arm read 5.8-5.9 GB/s on the memory gate (threshold 15), and the settle band could not be re-entered at 70-72 C. The three same-state arms in round 1 (268.51 / 284.12 / 267.72 ms) show no separation; the change is supported by parity + census instead.

@@ -22,11 +22,13 @@ import pathlib
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from tinygrad.dtype import AddrSpace
 from tinygrad.device import Buffer
 from tinygrad.engine import realize as _R
-from tinygrad.uop.ops import Ops
+from tinygrad.uop.ops import Ops, UOp
 
 # Validate descriptors against exec_kernel's own resolution, without executing anything.
 # A wrong address in the emitted C is a segfault; a mismatch here names it instead.
@@ -52,8 +54,21 @@ def _probe_rt(rt) -> None:
   addr_probe[name] = attrs
 
 TRACE = None   # set to a list to record (segment, ms, submit_ms) per call
+
+@dataclass(frozen=True)
+class CallTiming:
+  name: str
+  program: UOp|None
+  ms: float
+  submit_ms: float
+  submits: int
+  tasks: int
+
+CALL_TRACE: tuple[list[CallTiming], Callable[[], tuple[float, int, int]]]|None = None
+REPLAY_SOURCE_OUT: pathlib.Path|None = pathlib.Path("docs/rknpu/results/replay-c/last_source.c")
+
 stats = {"linear": 0, "c_ms": 0.0, "py_ms": 0.0, "arr_ms": 0.0, "segs": 0, "by_seg": {}, "built": 0, "fell_back": 0, "segments": 0, "calls_c": 0,
-         "calls_py": 0, "compile_ms": 0.0, "exec_ms": 0.0, "reasons": {}}
+         "calls_py": 0, "compile_ms": 0.0, "exec_ms": 0.0, "probe_ms": 0.0, "reasons": {}}
 
 
 class Unsupported(Exception):
@@ -93,12 +108,13 @@ def _desc(node, inputs):
 class Compiled:
   """Compiled segments for one captured linear, plus its input count and var order."""
 
-  def __init__(self, lib, seg_names, plan, n_inputs, var_order, ids, per_call=(), bound=None, names=()):
+  def __init__(self, lib, seg_names, plan, n_inputs, var_order, ids, per_call=(), bound=None, names=(), call_sites=None):
     self.lib, self.seg_names, self.plan = lib, seg_names, plan
     self.n_inputs, self.var_order, self.ids = n_inputs, var_order, ids
     self.per_call = per_call          # (call, ast, descs) for descriptor validation
     self.bound = dict(bound or {})    # capture-time bound variables
     self.names = tuple(names)         # kernel name per emitted call index
+    self.call_sites = {} if call_sites is None else call_sites
 
   def run(self, ctx, opaque_runner):
     import time as _t
@@ -116,19 +132,37 @@ class Compiled:
       in_arr[i] = b.get_buf(b.device) + b.offset
     vals = [int(ctx.var_vals[k]) for k in self.var_order] if self.var_order else [0]
     v_arr = (ctypes.c_uint64 * len(vals))(*vals)
+    call_trace = CALL_TRACE
+    if call_trace is not None and len(self.call_sites) != len(self.seg_names):
+      raise RuntimeError("CALL_TRACE requires one operation per compiled segment")
     stats["arr_ms"] += (_t.perf_counter() - _t0) * 1e3
     for kind, payload in self.plan:
       if kind == "c":
         _c0 = _t.perf_counter()
         _s0 = 0
-        try:
-          from tinygrad import Device as _D
-          _s0 = _D["ROCKCHIP:0"].hw.fused_stats[0]
-        except Exception:
-          pass
+        if call_trace is None:
+          try:
+            from tinygrad import Device as _D
+            _s0 = _D["ROCKCHIP:0"].hw.fused_stats[0]
+          except Exception:
+            pass
         fn = getattr(self.lib, payload)
         fn.restype = ctypes.c_int
-        rc = fn(in_arr, v_arr)
+        if call_trace is None:
+          rc = fn(in_arr, v_arr)
+        else:
+          events, counters = call_trace
+          name, program = self.call_sites[payload]
+          _p0 = _t.perf_counter()
+          submit0, count0, tasks0 = counters()
+          stats["probe_ms"] += (_t.perf_counter() - _p0) * 1e3   # instrument cost, not workload
+          begin = _t.perf_counter()
+          rc = fn(in_arr, v_arr)
+          elapsed = (_t.perf_counter() - begin) * 1e3
+          _p0 = _t.perf_counter()
+          submit1, count1, tasks1 = counters()
+          stats["probe_ms"] += (_t.perf_counter() - _p0) * 1e3
+          events.append(CallTiming(name, program, elapsed, submit1-submit0, count1-count0, tasks1-tasks0))
         if TRACE is not None:
           _s1 = 0
           try:
@@ -144,8 +178,10 @@ class Compiled:
         stats["by_seg"][k] = stats["by_seg"].get(k, 0.0) + _dt
         stats["segs"] += 1
         if rc != 0:
+          if call_trace is not None: raise RuntimeError(f"traced segment {payload} returned {rc}")
           return False
       else:
+        if call_trace is not None: raise RuntimeError("CALL_TRACE cannot attribute a replay fallback")
         _p0 = _t.perf_counter()
         opaque_runner(payload)
         stats["py_ms"] += (_t.perf_counter() - _p0) * 1e3
@@ -181,6 +217,7 @@ def build(linear, inputs):
   per_call: list[tuple] = []
   bound: dict[str, int] = {}
   call_names: list[str] = []
+  call_sites: dict[str, tuple[str, UOp|None]] = {}
   calls_in_body = 0
   plan: list[tuple[str, object]] = []       # ('c', seg_name) | ('py', call)
   body: list[str] = []
@@ -197,6 +234,7 @@ def build(linear, inputs):
     src.append(f"int {name}(void **in, U64 *vals) {{\n  U64 a[64];\n" + "\n".join(body) + "\n  return 0;\n}")
     body = []
     stats["segments"] += 1
+    return name
 
   src: list[str] = []
   # Replace a generated zero-fill kernel with memset of the identical bytes. Measured 25x faster
@@ -245,7 +283,9 @@ def build(linear, inputs):
           call_names.append("memset_" + _nm)
           stats["memset_fills"] = stats.get("memset_fills", 0) + 1
           calls_in_body += 1
-          if calls_in_body >= MAX_CALLS_PER_SEG: flush()
+          if calls_in_body >= MAX_CALLS_PER_SEG:
+            seg = flush()
+            if MAX_CALLS_PER_SEG == 1 and seg is not None: call_sites[seg] = ("memset", None)
           continue
         except Exception:
           pass
@@ -267,6 +307,7 @@ def build(linear, inputs):
             return "(void*)((U64)in[" + str(x[1]) + "] + " + str(x[2]) + ")"
           return "(void*)(%dULL)" % x[2]
         body.append(f"  memcpy({ex(d)}, {ex(s)}, {nbytes}UL);")
+        if MAX_CALLS_PER_SEG == 1 and (seg := flush()) is not None: call_sites[seg] = ("memcpy", None)
       else:
         if ast.op is not Ops.PROGRAM or ast.arg is None or getattr(c.arg, "hcq", None) is not None:
           raise Unsupported(f"call kind {ast.op}")
@@ -328,7 +369,8 @@ def build(linear, inputs):
         body.append(f"  {stores} ((void(*)(void *)){addr}ULL)(a);")
         calls_in_body += 1
         if calls_in_body >= MAX_CALLS_PER_SEG:
-          flush()
+          seg = flush()
+          if MAX_CALLS_PER_SEG == 1 and seg is not None: call_sites[seg] = (call_names[-1], ast)
         per_call.append((c, ast, list(descs_raw)))
       stats["calls_c"] += 1
     except (Unsupported, IndexError, AttributeError) as exc:
@@ -347,8 +389,8 @@ def build(linear, inputs):
   d = pathlib.Path(tempfile.mkdtemp())
   cf, so = d / "replay.c", d / "libreplay.so"
   cf.write_text(source)
-  try:   # keep the emitted source for inspection; it is the artifact under test
-    pathlib.Path("docs/rknpu/results/replay-c/last_source.c").write_text(source)
+  try:   # keep the emitted source for inspection unless this is a self-contained capture
+    if REPLAY_SOURCE_OUT is not None: REPLAY_SOURCE_OUT.write_text(source)
   except OSError:
     pass
   t0 = time.perf_counter()
@@ -360,7 +402,7 @@ def build(linear, inputs):
   stats["built"] += 1
   return Compiled(ctypes.CDLL(str(so)), [p for k, p in plan if k == "c"], plan,
                   n_inputs, tuple(var_order), tuple(id(u.buffer) for u in inputs),
-                  tuple(per_call), bound, tuple(call_names))
+                  tuple(per_call), bound, tuple(call_names), call_sites)
 
 
 def install() -> None:

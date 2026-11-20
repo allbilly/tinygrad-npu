@@ -1,4 +1,10 @@
-/* fp32 causal GQA attention for the CPU host: 16 heads / 4 kv heads / 256 dim.
+/* Causal GQA attention for the CPU host: 16 heads / 4 kv heads / 256 dim, fp16 KV cache.
+ *
+ * The cache is fp16 and stays fp16: the kernel converts inline in both passes. The earlier
+ * `const float *` signature forced `kv.float()` in the graph, which converted the whole
+ * (2,4,512,256) buffer -- 243.5 us per call at any key length (measured, spread 0.6%,
+ * docs/rknpu/results/attn-port/bench.py) against 13.8 us of actual kernel savings. fp16->fp32 is
+ * exact, so the arithmetic below is bitwise identical to the fp32-input version.
  *
  * The generated kernel this replaces costs 252 ms per block at B=1,T=128 -- 1.06 GFLOP/s against
  * the ~11 GFLOP/s these cores reach. This is a straightforward float4 implementation at 15.28
@@ -19,6 +25,7 @@
 #include <stddef.h>
 
 typedef float F4 __attribute__((vector_size(16), aligned(1)));
+typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));
 
 #define EXP2_POLY(s) ((((((0.00015359208919107914f*(s)+0.0013392627006396651f)*(s) \
   +0.009618384763598442f)*(s)+0.055503472685813904f)*(s)+0.24022644758224487f)*(s) \
@@ -45,7 +52,7 @@ static inline float exp2_scalar(float x) {
 #define KVH_ 4
 #define D_ 256
 
-static void attn_row(float *out, const float *q, const float *k, const float *v,
+static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
                      int i, int pos, int bh_q, int bh_kv);
 /* Four-way split over heads through librkpool. Heads are independent: each writes its own
  * (bh_q, i, :) output rows and reads only the cache, so the partition is exact.
@@ -69,16 +76,17 @@ static void rockchip_attn_group(void **ctx, int unused, int group) {
   rockchip_attn_part(ctx[0], group);
 }
 
-static void attn_row(float *out, const float *q, const float *k, const float *v,
+static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
                      int i, int pos, int bh_q, int bh_kv) {
   float scores[CAP];
   const int last = pos + i;                     /* absolute index of the last visible key */
   const float inv = 1.0f / 16.0f;               /* 1/sqrt(256) */
   const float *qi = q + ((size_t)bh_q * TOK + i) * D_;
   for (int j = 0; j <= last; j++) {
-    const float *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
     F4 acc = (F4){0, 0, 0, 0};
-    for (int d = 0; d < D_; d += 4) acc = acc + *(const F4 *)(qi + d) * *(const F4 *)(kj + d);
+    for (int d = 0; d < D_; d += 4)
+      acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
     scores[j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
   }
   float mx = scores[0];
@@ -92,19 +100,20 @@ static void attn_row(float *out, const float *q, const float *k, const float *v,
   for (int d = 0; d < D_; d += 4) *(F4 *)(oi + d) = (F4){0, 0, 0, 0};
   for (int j = 0; j <= last; j++) {
     const float p = scores[j];
-    const float *vj = v + ((size_t)bh_kv * CAP + j) * D_;
+    const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_;
     const F4 pv = (F4){p, p, p, p};
-    for (int d = 0; d < D_; d += 4) *(F4 *)(oi + d) = *(F4 *)(oi + d) + pv * *(const F4 *)(vj + d);
+    for (int d = 0; d < D_; d += 4)
+      *(F4 *)(oi + d) = *(F4 *)(oi + d) + pv * __builtin_convertvector(*(const H4 *)(vj + d), F4);
   }
 }
 
 static void rockchip_attn_part(void *args, int group) {
   float *out = *(float **)args;
   const float *q = *((const float **)args + 1);
-  const float *kv = *((const float **)args + 2);
+  const __fp16 *kv = *((const __fp16 **)args + 2);
   const int pos = (int)(*(*((const float **)args + 3)));
-  const float *k = kv;
-  const float *v = kv + (size_t)KVH_ * CAP * D_;
+  const __fp16 *k = kv;
+  const __fp16 *v = kv + (size_t)KVH_ * CAP * D_;
   const int first = H_ * group / 4, last = H_ * (group + 1) / 4;
   for (int h = first; h < last; h++) {
     const int bh_q = h, bh_kv = h / (H_ / KVH_);
@@ -120,12 +129,13 @@ static void rockchip_attn_part(void *args, int group) {
 int main(int argc, char **argv) {
   const int pos = argc > 1 ? atoi(argv[1]) : 0;
   size_t nq = (size_t)H_ * TOK * D_, nk = (size_t)2 * KVH_ * CAP * D_;
-  float *q = malloc(nq * 4), *kv = malloc(nk * 4), *out = malloc(nq * 4);
+  float *q = malloc(nq * 4), *out = malloc(nq * 4);
+  __fp16 *kv = malloc(nk * 2);
   srand(7);
   for (size_t i = 0; i < nq; i++) q[i] = (float)rand() / RAND_MAX - 0.5f;
   for (size_t i = 0; i < nk; i++) kv[i] = (float)rand() / RAND_MAX - 0.5f;
-  const float *k = kv, *v = kv + (size_t)KVH_ * CAP * D_;
-  int posbuf = pos;
+  const __fp16 *k = kv, *v = kv + (size_t)KVH_ * CAP * D_;
+  float posbuf = (float)pos;   /* the graph passes start_pos as a float32 buffer */
   void *args[4] = {out, q, (void *)kv, &posbuf};
   rockchip_attn(args);
 
@@ -138,7 +148,8 @@ int main(int argc, char **argv) {
       double sc[CAP], mx = -1e30, sum = 0.0;
       for (int j = 0; j <= last; j++) {
         double a = 0.0;
-        const float *qi = q + (size_t)(bh_q * TOK + i) * D_, *kj = k + (size_t)(bh_kv * CAP + j) * D_;
+        const float *qi = q + (size_t)(bh_q * TOK + i) * D_;
+        const __fp16 *kj = k + (size_t)(bh_kv * CAP + j) * D_;
         for (int d = 0; d < D_; d++) a += (double)qi[d] * kj[d];
         sc[j] = a / 16.0;
         if (sc[j] > mx) mx = sc[j];
@@ -147,7 +158,7 @@ int main(int argc, char **argv) {
       for (int j = 0; j <= last; j++) sc[j] /= sum;
       for (int d = 0; d < D_; d += 37) {
         double a = 0.0;
-        for (int j = 0; j <= last; j++) a += sc[j] * (double)v[(size_t)(bh_kv * CAP + j) * D_ + d];
+        for (int j = 0; j <= last; j++) a += sc[j] * (double)(float)v[(size_t)(bh_kv * CAP + j) * D_ + d];
         double got = out[(size_t)(bh_q * TOK + i) * D_ + d];
         double r = fabs(a - got) / (fabs(a) + 1e-6);
         if (r > worst) worst = r;

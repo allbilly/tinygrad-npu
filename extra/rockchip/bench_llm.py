@@ -6,7 +6,18 @@ passes. Reports every trial plus the median, so a warm-up artifact stays visible
 """
 from __future__ import annotations
 
-import argparse, hashlib, json, pathlib, statistics, sys, time
+import argparse, hashlib, json, os, pathlib, statistics, subprocess, sys, time
+
+import decode_measure as dm
+
+# Read the start temperature before the heavy imports in `main`. On this board two seconds of
+# tinygrad import is enough to move the sensor ~3 C, which made the start gate flaky rather than
+# strict. `bench_replay_c` overrides this with an even earlier read.
+def _temp_now() -> float | None:
+    try: return float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError): return None
+
+PROCESS_START_TEMP_C = _temp_now()
 
 PROMPT = ("The history of the printing press begins with movable type in East Asia. "
           "By the fifteenth century, metal type and oil-based ink made books cheap enough "
@@ -70,21 +81,91 @@ def clocks() -> dict:
     }
 
 
-def main() -> int:
+def source_identity() -> dict:
+    """Identify the working source, including local scripts absent from HEAD."""
+    import tinygrad
+    root = pathlib.Path(__file__).resolve().parents[2]
+    if pathlib.Path(tinygrad.__file__).resolve().parent != root / "tinygrad":
+        raise RuntimeError("benchmark imported tinygrad from outside this checkout")
+    paths = ("tinygrad", "extra/rockchip")
+    def git(*args): return subprocess.check_output(("git", "-C", str(root), *args))
+    tracked = git("diff", "--no-ext-diff", "--binary", "HEAD", "--", *paths)
+    extra = [root / p for p in git("ls-files", "-z", "--others", "--exclude-standard", "--", *paths).decode().split("\0") if p]
+    return {"head": git("rev-parse", "HEAD").decode().strip(), "python": sys.executable, "backend": tinygrad.__file__,
+            "tracked_diff_sha256": hashlib.sha256(tracked).hexdigest(),
+            "untracked_sha256": {str(p.relative_to(root)): sha256(p) for p in sorted(extra)}}
+
+
+def main(*, replay_installed: bool = False) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ckpt", type=pathlib.Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--prompt", type=int, default=128)
+    parser.add_argument("--prompt", type=int, help="input token count (default 128 outside oracle mode)")
     parser.add_argument("--gen", type=int, default=64)
+    # The reference runs context 512 (`run_ref.py --context 512`). Our default sizes the cache to the
+    # workload, which makes attention cheaper than theirs, so a gap measured at the default is
+    # understated. Pass --context 512 for a like-for-like number.
+    parser.add_argument("--context", type=int, default=None)
     parser.add_argument("--npu", action="store_true", help="replace nn.Linear with the generic NPU GEMM")
+    parser.add_argument("--embd", action="store_true",
+                        help="pass the embedding row from the caller (hoisted lookup) instead of the "
+                             "in-graph O(vocab) mask; measures the shipped decode path, not a probe")
+    parser.add_argument("--oracle-prompt", type=pathlib.Path,
+                        help="140-ID reference workload JSON; generate 64 outputs including the TTFT token")
+    parser.add_argument("--pilot", action="store_true", help="record oracle clocks and temperature; never a target verdict")
+    parser.add_argument("--thermal-band", nargs=2, type=float, metavar=("MIN_C", "MAX_C"),
+                        help="predeclared timed band from the pilot, required for non-pilot oracle runs")
+    parser.add_argument("--null-rounds", type=int, default=0, help="run this many full ABBA rounds with identical arms")
+    parser.add_argument("--null-steps", type=int, default=16,
+                        help="outputs per null arm (default 16): keeps the envelope below the 75 C trip")
     parser.add_argument("--quick", action="store_true",
                         help="iteration mode: 16-token prompt, 8 decode tokens, no warm-up, 1 pass. "
                              "Surfaces crashes and gross regressions in ~1/16 the time of the full protocol. "
                              "Never quote a --quick number as a measurement.")
     args = parser.parse_args()
+    workload, initial = None, None
+    if args.oracle_prompt:
+        if not replay_installed or not args.npu:
+            parser.error("use bench_replay_c.py --npu with --oracle-prompt")
+        if any(os.environ.get(k, "0") not in ("0", "") for k in ("DEBUG", "PROFILE", "BEAM")):
+            parser.error("oracle timing requires DEBUG=0, PROFILE=0 and BEAM=0")
+        pilot_warmups = (args.pilot or args.null_rounds) and args.warmups in (None, 0, 1)
+        if (args.quick or args.prompt not in (None, dm.PROMPT_TOKENS) or args.context not in (None, dm.CONTEXT)
+            or args.gen != dm.OUTPUT_TOKENS or not (args.warmups in (None, 3) or pilot_warmups)
+            or not (args.runs == 3 or (args.pilot and 1 <= args.runs <= 3))):
+            parser.error("oracle protocol requires 140 input tokens, context 512, 64 outputs, 3+3, and no --quick "
+                         "(a pilot may use one warm-up and one trial)")
+        if args.null_steps < 4:
+            parser.error("--null-steps must be at least 4")
+        if args.thermal_band and not (0 < args.thermal_band[0] < args.thermal_band[1] <= 100):
+            parser.error("invalid thermal band")
+        if args.null_rounds < 0 or 0 < args.null_rounds < 5:
+            parser.error("use at least five rounds to qualify null pairs")
+        if (args.pilot and (args.thermal_band or args.null_rounds)) or (not args.pilot and not args.thermal_band):
+            parser.error("choose --pilot alone, or a --thermal-band for measured or null runs")
+        try: workload = dm.Workload.read(args.oracle_prompt)
+        except (OSError, ValueError) as e: parser.error(f"oracle prompt: {e}")
+        if (args.out / "report.json").exists(): parser.error("oracle report already exists; use a fresh --out")
+        args.prompt, args.context = dm.PROMPT_TOKENS, dm.CONTEXT
+        # A pilot sizes the timed band, not the result; a null sizes noise. One warm-up is enough.
+        args.warmups = args.warmups if args.warmups is not None else (1 if (args.pilot or args.null_rounds) else 3)
+        initial = dm.board_sample()
+        problems = dm.clock_problems(initial)
+        # Use the process-start temperature: the sample taken after imports has already warmed.
+        start_c = PROCESS_START_TEMP_C if PROCESS_START_TEMP_C is not None else initial["temp_c"]
+        initial["process_start_temp_c"] = start_c
+        # The start window is a sanity check only: the sensor oscillates +-3 C. The binding gates
+        # are the declared timed band and the hard 74 C ceiling on every measured sample.
+        if start_c is None or not 50.0 <= start_c <= 62.0:
+            problems.append(f"expected a 50-62 °C start, got {start_c} °C")
+        if problems: parser.error("; ".join(problems) + ". Check the canonical prepare_clocks_rk3588.sh before running.")
+    elif args.pilot or args.thermal_band or args.null_rounds:
+        parser.error("--pilot, --thermal-band and --null-rounds require --oracle-prompt")
+    elif args.prompt is None:
+        args.prompt = 128
     if args.quick:
         args.prompt, args.gen, args.runs = 16, 8, 1
         # A warm-up is what removes JIT capture from the decode figure, so keep it
@@ -97,24 +178,35 @@ def main() -> int:
     full_protocol = args.prompt >= 128 and args.gen >= 64 and args.warmups >= 1 and args.runs >= 3
     args.out.mkdir(parents=True, exist_ok=True)
     checkpoint_sha256 = sha256(args.ckpt)
+    if workload and workload.checkpoint_sha256 != checkpoint_sha256: parser.error("checkpoint does not match oracle fixture")
+    source_before = source_identity() if workload else None
 
     from tinygrad import Device, Tensor
     from tinygrad.llm.gguf import gguf_parse
     from tinygrad.llm.model import Transformer
     from tinygrad.llm.tokenizer import SimpleTokenizer
 
+    if workload and Device.DEFAULT != "CPU": parser.error("oracle control expects a CPU host device (DEV=CPU:CLANG)")
     kv, _ = gguf_parse(str(args.ckpt))
-    try:
-        tokenizer = SimpleTokenizer.from_gguf_kv(kv)
-        ids = tokenizer.encode(PROMPT)[:args.prompt]
-        prompt_source = "tokenizer"
-    except Exception:
-        vocab = len(kv["tokenizer.ggml.tokens"]) if "tokenizer.ggml.tokens" in kv else kv[f"{kv['general.architecture']}.vocab_size"]
-        ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(args.prompt - 1)]
-        prompt_source = "synthetic"
+    if workload:
+        import tinygrad.llm.model as M
+        if kv["general.architecture"] != "qwen35" or M.LOGITS_OUT or not M.GREEDY_SAMPLING:
+            parser.error("oracle protocol needs Qwen3.5 with production greedy sampling")
+        vocab = len(kv["tokenizer.ggml.tokens"])
+        if max((*workload.prompt_ids, *workload.stop_ids)) >= vocab: parser.error("oracle token ID is out of vocabulary")
+        ids, prompt_source = list(workload.prompt_ids), workload.provenance
+    else:
+        try:
+            tokenizer = SimpleTokenizer.from_gguf_kv(kv)
+            ids = tokenizer.encode(PROMPT)[:args.prompt]
+            prompt_source = "tokenizer"
+        except Exception:
+            vocab = len(kv["tokenizer.ggml.tokens"]) if "tokenizer.ggml.tokens" in kv else kv[f"{kv['general.architecture']}.vocab_size"]
+            ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(args.prompt - 1)]
+            prompt_source = "synthetic"
     if len(ids) < args.prompt:
         ids = (ids * (args.prompt // max(1, len(ids)) + 1))[:args.prompt]
-    max_context = args.prompt + args.gen + 16
+    max_context = args.context or (args.prompt + args.gen + 16)
 
     started = time.time()
     model, _ = Transformer.from_gguf(str(args.ckpt), max_context=max_context)
@@ -140,6 +232,21 @@ def main() -> int:
 
     temperature = Tensor([0.0])
     prompt_tensor = Tensor(ids, dtype="int32").reshape(1, args.prompt)
+    # Hoisted lookup (`--embd`): the row is gathered here, from a zero-copy view of the fp16 table, so
+    # the captured graph does not run nn/_embedding_fwd's mask over all 248,320 vocabulary entries.
+    # Zero-copy because the mask selects exactly one non-zero fp16 row and sums it with zeros, which is
+    # that row; the gather reads the same fp16 bytes.
+    embd_rows = None
+    if args.embd:
+        import ctypes, numpy as np
+        w = model.token_embd.weight
+        u = w.realize().uop
+        embd_rows = np.ctypeslib.as_array((ctypes.c_uint16 * u.max_numel())
+                                         .from_address(u.buffer._buf)).view(np.float16).reshape(w.shape)
+
+    def embd_of(token_ids) -> Tensor | None:
+        if embd_rows is None: return None
+        return Tensor(embd_rows[token_ids].astype(np.float32)).reshape(1, len(token_ids), -1)
     from tinygrad.uop.ops import UOp
     v_start = UOp.variable("start_pos", 0, max_context - 1)
     # Bind ONCE. `v_start.bind(0)` allocates a fresh UOp, and TinyJit keys capture on that UOp's
@@ -157,7 +264,7 @@ def main() -> int:
         s0 = npu_dev.submit_count if npu_dev else 0
         t0 = npu_dev.task_count if npu_dev else 0
         w0 = npu_dev.submit_seconds if npu_dev else 0.0
-        out = model(prompt_tensor, (pos_zero,), temperature).realize()
+        out = model(prompt_tensor, (pos_zero,), temperature, embd=embd_of(ids)).realize()
         ttft_ms = (time.perf_counter() - begin) * 1000
         prefill_submits = (npu_dev.submit_count - s0) if npu_dev else 0
         prefill_tasks = (npu_dev.task_count - t0) if npu_dev else 0
@@ -174,7 +281,10 @@ def main() -> int:
         w0 = npu_dev.submit_seconds if npu_dev else 0.0
         generated = []
         for step in range(args.gen):
-            out = model(out, (v_start.bind(args.prompt + step),), temperature).realize()
+            # The embedding row for the token this step runs on. `out` is the previous step's sampled
+            # token, so reading it here is the same sync the loop already pays to record it.
+            embd = embd_of([int(out.item())]) if embd_rows is not None else None
+            out = model(out, (v_start.bind(args.prompt + step),), temperature, embd=embd).realize()
             generated.append(int(out.item()))
             if (step + 1) % 16 == 0:
                 rate = (step + 1) / (time.perf_counter() - begin)
@@ -203,6 +313,155 @@ def main() -> int:
                 "prefill_npu_ms": prefill_npu_ms}
 
     print(f"loaded in {load_seconds:.1f}s, {npu_linears} linears, prompt {prompt_source}", flush=True)
+    if workload:
+        import thread_split
+        from tinygrad.llm.kernels import replay_c as RC
+        RC.REPLAY_SOURCE_OUT = None  # historical result files are not this run's scratch space
+        npu_dev = Device["ROCKCHIP"]  # the runtime enforces one owner at open
+        band = tuple(args.thermal_band) if args.thermal_band else None
+
+        def counters():
+            fused = npu_dev.hw.fused_stats
+            return {"submits": npu_dev.submit_count, "tasks": npu_dev.task_count, "submit_ms": npu_dev.submit_seconds * 1e3,
+                    "fused_submits": fused[1], "quantise_ms": fused[4] * 1e-6, "dequantise_ms": fused[6] * 1e-6,
+                    "sync_ms": fused[5] * 1e-6,
+                    "replay_segments": RC.stats["segs"], "replay_fallbacks": RC.stats["fell_back"],
+                    "replay_py_ms": RC.stats["py_ms"], "replay_builds": RC.stats["built"],
+                    "replay_exec_ms": RC.stats["exec_ms"], "replay_array_ms": RC.stats["arr_ms"], "replay_c_ms": RC.stats["c_ms"]}
+
+        def delta(a, b): return {k: b[k] - a[k] for k in a}
+
+        # A null arm sizes per-token noise; 64 outputs per arm would heat the board across the 75 C
+        # trip and mix two CPU states. Acceptance runs always use the full 64.
+        n_out = args.null_steps if args.null_rounds else dm.OUTPUT_TOKENS
+
+        def oracle_trial(arm):
+            cal_before = dm.cpu_calibration()
+            with dm.SampleWindow() as samples:
+                before = counters()
+                begin = time.perf_counter_ns()
+                out = model(prompt_tensor, (pos_zero,), temperature).realize()
+                first = int(out.item())
+                first_ns = time.perf_counter_ns()
+                after_prefill = counters()
+
+                def advance(token, step):
+                    nonlocal out
+                    embd = embd_of([token])
+                    out = model(out, (v_start.bind(args.prompt + step),), temperature, embd=embd).realize()
+                    return int(out.item())
+
+                generated, elapsed = dm.greedy_window(first, first_ns, advance, workload.stop_ids, n_outputs=n_out)
+                after_decode = counters()
+            prefill = delta(before, after_prefill)
+            decode = delta(after_prefill, after_decode)
+            decode_ms = elapsed / ((n_out - 1) * 1e6) if elapsed is not None else None
+            # Include the samples on each side of the first output in both bracket records.
+            split = next(i for i, s in enumerate(samples) if s["ns"] >= first_ns)
+            prefill_samples, decode_samples = samples[:split+1], samples[split-1:]
+            problems = []
+            if elapsed is None: problems.append(f"expected {n_out} non-stop outputs, got {len(generated)}")
+            if (prefill["submits"] <= 0 or decode["submits"] != (n_out - 1) * dm.CONTROL_SUBMITS_PER_STEP
+                or decode["fused_submits"] != decode["submits"]):
+                problems.append("unexpected NPU submit counts for the frozen control route")
+            if not args.pilot and band:
+                problems.extend(dm.window_problems(prefill_samples, band, min_samples=2))
+                problems.extend(dm.window_problems(decode_samples, band))
+            phases = None
+            if decode_ms is not None:
+                phases = dm.exclusive_wall(decode_ms, {k: decode[k] / (n_out - 1)
+                                                       for k in ("submit_ms", "quantise_ms", "sync_ms", "dequantise_ms")})
+                if phases["unclassified_ms"] < 0: problems.append("decode phase counters exceed their wall")
+            t = {"arm": arm, "ttft_ms": (first_ns - begin) * 1e-6, "decode_ms": decode_ms, "ids": generated,
+                 "cal_ms": (cal_before + dm.cpu_calibration()) / 2,
+                 "prefill": prefill, "decode": decode, "prefill_samples": prefill_samples, "decode_samples": decode_samples,
+                 "partial_decode_wall_per_token": phases,
+                 "outside_replay_per_token_ms": (decode_ms - decode["replay_exec_ms"] / (n_out - 1)
+                                                 if decode_ms is not None else None),
+                 "problems": sorted(set(problems))}
+            print(f"{arm}: TTFT={t['ttft_ms']:.2f} ms decode={decode_ms} ms/token problems={t['problems']}", flush=True)
+            return t
+
+        mode = "pilot" if args.pilot else "null" if args.null_rounds else "baseline"
+        report = {"kind": f"qwen35-oracle-{mode}", "name": args.name, "argv": sys.argv,
+                  "checkpoint": str(args.ckpt), "checkpoint_sha256": checkpoint_sha256, "initial_sample": initial,
+                  "env": {k: os.environ[k] for k in ("DEV", "PARALLEL", "HALF", "REALIZE", "DEBUG", "PROFILE", "BEAM") if k in os.environ},
+                  "source_before": source_before, "prompt_ids": ids, "prompt_provenance": prompt_source,
+                  "prompt_fixture_sha256": sha256(args.oracle_prompt), "stop_ids": sorted(workload.stop_ids),
+                  "context": args.context, "output_tokens": args.gen, "thermal_band": band, "decode_embd": args.embd,
+                  "warmups": [], "trials": [], "rounds": [], "complete": False, "problems": []}
+
+        def save():
+            dest = args.out / "report.json"
+            pending = dest.with_suffix(".pending.json")
+            pending.write_text(json.dumps(report, indent=2) + "\n")
+            pending.replace(dest)
+
+        save()
+        if band:
+            # Model load and the first compile warm-up heat the board past the band. Settle before
+            # each measured group so every arm starts in it; record the wait, never skip the check.
+            def settle(where: str) -> None:
+                # Target 70 C so an arm that heats 2-3 C still ends below the 74 C hard ceiling.
+                got = dm.wait_for_band(band, margin=4.0)
+                report.setdefault("settles", []).append({"where": where, "sample": got})
+                if got is None: report["problems"].append(f"could not enter band before {where}")
+                save()
+        else:
+            def settle(where: str) -> None: return None
+
+        for _ in range(args.warmups):
+            report["warmups"].append(oracle_trial("warmup"))
+            save()
+
+        def check_warmed(t):
+            if t["decode"]["replay_segments"] <= 0 or t["decode"]["replay_fallbacks"] or t["decode"]["replay_py_ms"] or t["decode"]["replay_builds"]:
+                t["problems"].append("decode replay missing, rebuilt or fell back during measured window")
+            # A null arm is shorter than the warm-up, so compare the prefix it did produce.
+            if t["ids"] != report["warmups"][-1]["ids"][:len(t["ids"])]:
+                t["problems"].append("production greedy output changed after warmup")
+            return t
+
+        if args.null_rounds:
+            assert band is not None
+            for _ in range(args.null_rounds):
+                arms = []
+                report["rounds"].append(arms)
+                for arm in ("A", "B", "B", "A"):
+                    # Each arm re-prefills, and four prefills heat more than one settle can absorb.
+                    settle(f"round {len(report['rounds'])} arm {arm}")
+                    arms.append(check_warmed(oracle_trial(arm)))
+                    save()
+            report["null"] = dm.null_report(dm.paired_trials(report["rounds"], band))
+            acceptable = report["null"]["qualified"]
+            if not acceptable: report["problems"].append("no NPU clock bucket has ten valid null pairs")
+        else:
+            for _ in range(args.runs):
+                settle(f"trial {len(report['trials'])+1}")
+                report["trials"].append(check_warmed(oracle_trial("trial")))
+                save()
+            acceptable = not any(t["problems"] for t in report["trials"])
+            if not args.pilot and len({dm.npu_bucket(t["decode_samples"]) for t in report["trials"]}) != 1:
+                report["problems"].append("measured trials cross NPU clock buckets")
+                acceptable = False
+            if all(t["decode_ms"] is not None for t in report["trials"]):
+                report["median_decode_ms"] = statistics.median(t["decode_ms"] for t in report["trials"])
+                report["median_ttft_ms"] = statistics.median(t["ttft_ms"] for t in report["trials"])
+        report["source_after"] = source_identity()
+        if report["source_before"] != report["source_after"]: report["problems"].append("source changed during benchmark")
+        report["replay"] = {k: RC.stats[k] for k in ("built", "calls_c", "calls_py", "segments", "fell_back")}
+        report["thread_split_hits"] = dict(thread_split.HITS)
+        # At 140 tokens/context 512 none of the 128-token transform names match, so the CPU path runs
+        # untransformed. That is a performance finding to report, not a broken measurement: compare
+        # 512 runs only to other 512 runs (mistake.md M72 is about mixing transform states).
+        report["warnings"] = [] if thread_split.HITS else ["no thread-split transforms match this workload"]
+        report["complete"] = True
+        report["valid"] = acceptable and not report["problems"]
+        report["target_latency_met"] = (report["median_decode_ms"] <= dm.TARGET_MS
+                                        if mode == "baseline" and report["valid"] else None)
+        save()
+        return 0 if report["valid"] else 2
+
     for i in range(args.warmups):
         trial(f"warmup {i+1}/{args.warmups}")
     clocks_start = clocks()

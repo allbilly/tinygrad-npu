@@ -1918,6 +1918,217 @@ decode gate prints the JIT hash beside a no-JIT ground truth so a stale capture 
 remaining defect is upstream: the fused Linear's output buffer is not the one `TinyJit`'s return reads,
 so real logits still need to be recovered before any change can be certified.
 
+### M99. Bound an fp16 buffer to a kernel that reads `const float *`, and called the result a precision loss
+
+`GatedDeltaNetBlock._attention` starts with `x = x.half()` (`model.py:785`), so `attn_gate`,
+`attn_qkv`, `ssm_alpha`/`ssm_beta` and `ssm_out` are called with **fp16** activations. `NPULinear`
+reshaped and `.contiguous()`'d them without changing dtype, then bound that buffer straight into a CALL
+whose generated C reads `const float *` from slot 1. Nothing casts: the PROGRAM declares the input as
+`dtypes.float` for shape/ABI purposes, and `exec_kernel` resolves the slot to whatever buffer the caller
+passed.
+
+So the kernel did not compute a lower-precision version of the matmul. It read **half the bytes of the
+logical row and reinterpreted fp16 bit pairs as fp32**, i.e. a different array, over half the tensor —
+and the block-0 walk showed exactly that shape of failure (3.5e3 → 3.6e27 within one block, then the
+final quantiser mapping NaN to zero codes).
+
+**Why it survived a "verified bit-exact" claim:** `parity_shapes.py`, `parity_token.py` and the fused
+smoke all feed fp32 inputs. The one configuration that matters in-model — fp16 from the residual stream —
+was never in the test matrix, so every "9/9 exact" row described a dtype the model does not use at those
+sites.
+
+**Fix:** cast to fp32 at the boundary (`packed_matmul_int8_fused`) and count the dtypes that arrive, so
+the patch proves it fired. A dtype a kernel reads is part of its ABI; a parity harness that does not
+cover the dtype the model actually passes has not covered the path.
+
+### M100. Reported a `PAYLOAD_REUSE` A/B on a function that always returns `None`
+
+`PAYLOAD_REUSE` was added to gate `_FusedInt8Plan.__call__`'s payload-reuse branch, and both arms were
+measured at "zero logits", so the flag was declared "ruled out". But the branch it guards begins
+
+```python
+k = self._row_key(x) if PAYLOAD_REUSE else None
+```
+
+and `_FusedInt8Plan._row_key` is a stub that returns `None` unconditionally (it was disabled earlier
+"by measurement", with `_row_key_impl` left beside it unused). Both arms therefore took the identical
+`k is None` path. The ablation compared a configuration with itself.
+
+**Fix:** before attributing anything to a flag, prove the flag changes the path — the same rule as M87,
+applied to an ablation's *control* rather than to a knob. A flag whose guarded code is disabled is not
+an experiment; it is a comment.
+
+### M101. Printed a "timing decomposition" whose parts could not add up
+
+`reconcile_wall.py` ended with two lines that looked like instrumentation:
+
+```
+residual (syncs/copies/alloc)        -2.80 ms   -1.6%
+replay_c split per step: c_ms 201.28  arr_ms 0.04  exec_ms 201.53
+```
+
+Both are arithmetic errors, not measurements.
+
+1. The buckets were the **median of each column separately** (`median(wall) - median(cpu) -
+   median(device)`). Medians do not commute with subtraction: the residual went negative, which says
+   the "decomposition" assigned more time than existed. A bucket table must be built per step and
+   aggregated with one operator (means), so it sums to the wall by construction.
+2. `RC.stats` accumulates over the **whole run** — prefill, warm-ups and steps. Dividing by `STEPS`
+   printed 201 ms of C time inside a 179 ms token. A cumulative counter has to be differenced across
+   the measured window, or printed as a total with its own denominator (`segs`), never divided by the
+   step count.
+
+Neither number was used to make a decision, but both were in a report, and a 201 ms `c_ms` next to a
+179 ms wall is exactly the kind of impossible figure a later reader cites instead of re-deriving.
+
+**Fix:** a decomposition is only a decomposition if its parts sum to its total, in the same units, on
+the same steps. `reconcile_wall.py` now prints four disjoint buckets (device / quantise / dequantise /
+other CPU) plus the residual, all as means over the retained steps, with the median wall printed
+separately, and the `replay_c` line carries its whole-run total with the segment count.
+
+### M102. The A/B control contained the treatment, so both arms were the same configuration
+
+`ab_thread_split.py` built its control as `BASE = dict(THREAD_SPLIT)` **after** the seven treatment
+entries had been added to that dict. `SPLIT` was then `{**BASE, **{the same seven}}` — identical.
+Every arm, including the "base" ones, reported the same `THREAD_SPLIT` `HITS`, and the first pairs
+looked like a 1-3% effect that was pure noise. This is M100 again in a new place: a flag that is
+supposed to disable something must be proven to change the path.
+
+**Fix:** build the control by *removing* the treatment (`{k:v for k,v in table.items() if k not in NEW}`)
+and assert both `not (set(BASE) & set(NEW))` and `set(SPLIT) - set(BASE) == set(NEW)` at import.
+The rerun printed `hits {}` on every base arm, and the verdict flipped from "noise" to a clean
+0/5 win record.
+
+### M103. `attn_native` and `extra.rockchip.attn_native` are different module objects
+
+`model.py` imports `extra.rockchip.attn_native` and falls back to `attn_native`. A harness that does
+`import attn_native as AN` and flips `AN.SPLIT_DECODE` therefore toggles a module the model never
+calls, while its own `AN._source()` proof line still flips — a self-consistent test of nothing.
+`sys.modules` held both names as distinct objects.
+
+**Fix:** put the repo root on `sys.path`, import the package path, and alias
+`sys.modules["attn_native"] = AN` so whichever import the model takes resolves to the toggled object;
+assert every loaded `*attn_native` module `is AN` before reading a pair.
+
+
+### M104. A revert left behind the guard for the reverted ABI
+
+Reverting the fp16-KV change restored `attn.c` to `const float *` and `kv.float()`, but left the
+dtype gate that had been written for the *fp16* kernel:
+
+```python
+if kv.dtype is not dtypes.float: raise ValueError("attention kernel reads float* K/V, ...")
+```
+
+The model legitimately passes an fp16 cache and `attention()` converts it with `kv.float()` before
+the kernel sees it. The gate checked the **caller's** dtype, so it rejected the very path it was
+supposed to protect — and the next capture died in the prefill with `got dtypes.f16`, losing a run.
+
+**Fix:** removed the gate; the invariant is enforced by the conversion itself, and the comment now
+says so. **Rule:** a revert is not complete until every guard, flag and assertion added for the
+reverted change is removed or inverted with it. A guard that encodes the *new* ABI is a landmine on
+the *old* path.
+
+
+### M105. Chased the compile path for two turns while the proof the hook worked was already captured
+
+`reach.py` dumped 9 sources and printed `transforms applied: NONE`, and I concluded the transform
+never reached the decode generated kernels. Five probes followed: `Compiler.compile_cached`, the base
+`Compiler`, raw `compile`, `CStyleLanguage.render`, `ClangCompiler.compile`, `pm_to_program`. None of
+them saw `E_1024_4`.
+
+The answer was in an artefact from hours earlier: every captured decode source contains
+`rk_pack_load4`, the helper only `thread_split.word_loads` emits. The hook had been reaching those
+kernels all along. Two self-inflicted causes hid it: `transform` returned early after WORD_LOAD
+(M106), so the split counter was empty by construction; and patching `ClangCompiler.compile_cached`
+in `install()` shadowed `dump_decode_kernels.py`'s inner `observe_actual` wrapper, so the capture
+could no longer join a kernel to its source and reported 0 exact sources for everything.
+
+**Fix:** `install()` patches one class only, `transform` chains. **Rule:** before building a probe,
+search the artefact for the transform's own fingerprint. If the fingerprint is present the hook
+works, and a missing counter means an entry or early-return problem, not a missing hook. Never patch
+a class attribute a tool has already wrapped without re-reading the resulting chain.
+
+### M106. `transform` returned early after WORD_LOAD, so every split entry for those kernels was dead
+
+All seven kernels in `THREAD_SPLIT` are also in `WORD_LOAD_KERNELS`. `word_loads` changed the text and
+`return out` skipped the split loop, so the split never ran on any of them. Every capture printed
+`transforms applied: NONE` while the same sources were demonstrably word-loaded - a counter that
+looked like "the hook is missing" was really "the first pass returned".
+
+**Fix:** the passes chain on one text (word loads -> no-op -> split), and the split is idempotent on
+`_part`. **Rule:** a transform pipeline must chain. An early return silently disables every later
+pass, and a single combined "applied" counter cannot tell you which pass ran; assert each pass
+separately.
+
+### M107. Divided a whole GEMM's bytes by one part's time and reported 25 GB/s where the truth is 8.7
+
+For `2560x4096` I wrote "418 us per GEMM, 108 us above a 310 us DMA floor, 25.1 GB/s". The row is
+96 submits per token carrying 288 tasks, and the driver's own accounting gives 38.6 ms of blocking
+ioctl, i.e. **1206 us per GEMM and 8.7 GB/s**. The 418 us figure is one *part* (864 of 2560
+columns); dividing the whole 10.49 MB footprint by it overstates bandwidth 3x.
+
+Consequence: the row was described as close to parity when it is four times off the DMA floor, and
+it is 3.2x the next largest row delta. **Rule:** establish the counter's unit - submits, tasks or
+parts - before any bytes-per-time ratio. `tasks/submit` is the first number to print for a GEMM row.
+
+### M108. Called a 3.19 ms wall win from two captures, and the next capture erased it
+
+176.38 before the attention change, 173.19 after, then 174.34 on a repeat. The two "after" runs span
+1.15 ms and the full set 3.2 ms, so a 3.2 ms prediction cannot be resolved by this instrument. The
+claim was corrected before it reached a design decision, not after.
+
+**Rule:** two captures in the same band are not a pair. A wall claim needs an interleaved ABBA; if
+the gate refuses, report the kernel-level number and label the wall unresolved rather than quoting
+the favourable capture.
+
+### M109. The debug flow's own blind spots cost more than the kernel questions
+
+Seven instances, all from one session. They are recorded together because each looked like a
+technical fact at the time.
+
+1. **No positive control on a probe.** Five compile hooks each "proved" the transform never reached
+   the decode kernels by staying silent. None was first pointed at a path that must fire. A probe
+   that cannot be made to fire is not evidence of absence.
+2. **Counter over artefact.** `transforms applied: NONE` was believed over every captured decode
+   source containing `rk_pack_load4`, a helper only that transform emits.
+3. **Mutated the apparatus while measuring.** Patching the base `Compiler` shadowed the capture
+   tool's inner `observe_actual`; the capture then recorded 0 sources for every kernel, and that
+   was read as "the transform is missing".
+4. **Derived ratio never reconciled.** 25.1 GB/s and "108 us above floor" for `ffn_down`, against
+   8.7 GB/s and 4x the floor from the driver's own counter in the same table.
+5. **Instrument asked to resolve below its noise.** Wall spread across captures is 3.2 ms; the
+   effects argued over were 1-5 ms.
+6. **Guessed entry points instead of reading the call graph.** Six patch attempts, when two greps
+   showed `pm_to_program` holds direct function references and `deconstruct_function` rejects
+   closures.
+7. **A repeated instruction treated as a formatting problem.** Ten verbatim requests answered with
+   ten reformatted tables instead of one question.
+
+**Rules:** prove a probe can fire before trusting its silence; prefer an artefact over a counter;
+freeze the apparatus during a measurement series and re-run the control after any hook change;
+reconcile every derived ratio to an independent counter in the same table; compute the instrument's
+resolution first; read the call site before writing a hook; after the second verbatim repeat, stop
+and ask.
+
+### M110. `pkill -f` killed the shell that issued it, and a timing-only switch was left on
+
+Two operational errors in one command.
+
+`pkill -f dump_inputs` matches any process whose command line contains that string - including the
+shell running `pkill ... && python dump_inputs.py`, whose own command line contains the filename. It
+terminated the edit and the run it was meant to precede. The correct form is to kill the PID already
+known from the launch, or anchor the pattern to the interpreter (`pkill -f '^.*python.*dump_inputs'`
+still matches the wrapper, so PID is the only safe form here).
+
+Separately, `dump_inputs.py` kept `RC.MAX_CALLS_PER_SEG = 1`. That setting exists so a per-kernel
+*timing* trace gets one call per compiled segment; the input dump only reads `per_call` and `names`,
+which align at any segment size. Leaving it on forced ~800 segment compiles per token and turned a
+two-minute run into a ten-minute one, which I discovered only when asked whether it had finished.
+
+**Rules:** kill by PID, never by a pattern that can appear in the current command line. Before
+running a tool, check which of its switches are for the *other* mode and turn them off.
+
 ## Guards now installed
 
 | guard | where |
@@ -1961,7 +2172,8 @@ so real logits still need to be recovered before any change can be certified.
 | "confirmed" needs a pre-declared test to pass; 6 pairs cannot resolve 5%, 16 can | `mistake.md` M82 |
 | if the mechanism says work was removed and the wall says nothing, the wall wins | `mistake.md` M82 |
 | an ABBA arm must clear `to_program_cache`, not just the JIT, and must assert the arms compiled differently | `mistake.md` M83 |
-| a source-only arm that reports ~1.0 is the defect, not the answer | `mistake.md` M83 |\n| pin a regeneration script's mode and check the row shape before it overwrites a committed artifact | `mistake.md` M84 |
+| a source-only arm that reports ~1.0 is the defect, not the answer | `mistake.md` M83 |
+| pin a regeneration script's mode and check the row shape before it overwrites a committed artifact | `mistake.md` M84 |
 | a row is closed by a paired measurement, never by an isolation benchmark | `mistake.md` M77 |
 | an ablation writes to a path naming the ablation, never to the canonical artifact directory | `mistake.md` M75 |
 | encode a doc's trap into the tool in the same edit | `mistake.md` M67 |
@@ -1997,3 +2209,26 @@ so real logits still need to be recovered before any change can be certified.
 | one clean run proves nothing for a capture-touching change; run twice and compare totals | `mistake.md` M97 |
 | a gate must be sensitivity-tested: a *different* input must give a different hash, and zeros must fail | `mistake.md` M98 |
 | a constant hash looks exactly like a stable hash; assert non-degeneracy before trusting any digest | `mistake.md` M98 |
+| a kernel's input dtype is part of its ABI: cover the dtype the model actually passes, not the one the test prefers | `mistake.md` M99 |
+| an ablation flag must be proven to change the path; a flag guarding disabled code compares a config with itself | `mistake.md` M100 |
+| a decomposition must sum to its own total: aggregate per step with one operator, never subtract medians | `mistake.md` M101 |
+| a cumulative counter is differenced over the measured window, never divided by the step count | `mistake.md` M101 |
+| an A/B control must be built by *removing* the treatment; assert the set difference before timing | `mistake.md` M102 |
+| two import paths can name two module objects; alias both to the toggled object before reading a pair | `mistake.md` M103 |
+| a typed declaration is part of the ABI: compile with `-Werror=incompatible-pointer-types` so a float pointer over an fp16 buffer fails the build | `compiler_cpu.py` |
+| every custom kernel that reads a typed buffer gates that dtype at the Python boundary (`attn_native.attention` now raises on a non-half KV) | `attn_native.py`, precedent in `swiglu_native.py`/`sigmoid_native.py` |
+| an ABI/layout change is proven bitwise against the **frozen pre-change source**, at several positions, not against a re-run of itself | `docs/rknpu/results/fp16kv/` (pos 0/1/137/200/511, max\|diff\| 0) |
+| a transform pass must not `return` before later passes; assert each pass's counter separately | `thread_split.transform`, M106 |
+| if the transform's own emitted helper appears in a captured source, the hook works: look for an entry mismatch, not a missing hook | M105 |
+| before any bytes/time ratio on a GEMM row, print `tasks/submit` and state whether the time is per submit, per task or per part | M107 |
+| two captures are not a pair; a wall claim needs interleaved ABBA, otherwise label the wall unresolved | M108 |
+| a completion wait must never sleep on `wfe` unless the completing side signals; spin with a periodic `sev` | `rkpool.c`, 150.3 -> 0.61 us |
+| ROCKCHIP cannot write into its own memory in this fork (no renderers): build a padding view by base offset, never `assign` | `weight_placement.py` |
+| prove a probe can fire on a known-positive path before trusting its silence | `mistake.md` M109 |
+| freeze instrumentation for a measurement series; re-run the control after any hook change | M109 |
+| reconcile every derived ratio against an independent counter in the same table | M109 |
+| after the second verbatim repeat of a request, stop and ask instead of reformatting the answer | M109 |
+| kill a process by the PID you launched, never `pkill -f <name>` from a command line that contains the name | M110 |
+| enable a tool's mode switches only for the mode in use: `MAX_CALLS_PER_SEG` is for timing traces, not input dumps | M110 |
+| a required environment (`DEV=CPU:CLANG`) belongs in the script or a `run.sh`, never in the operator's memory; assert it at import | `split-bench/run.sh`, M110 |
+| a recurring invocation lives in `docs/rknpu/Makefile` with its environment; `make -C docs/rknpu commands` prints every exact command | `docs/rknpu/Makefile`, M110 |
