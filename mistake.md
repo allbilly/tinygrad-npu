@@ -2997,15 +2997,51 @@ The wrong count was not an isolated slip: it was used in the same breath to conc
 census table would have contradicted it.
 
 Measured later: the two groupings (not this lever) took the certified 159.295 to **158.021**
-(`steady-fused2`), so M133's "153.20 cannot come from this item" was true of the lever but was used to
-imply the gap was unreachable; the groupings reached 1.3-1.7 ms of it.
+(`steady-fused2`). And the row itself was then measured at parity against the reference's own runtime
+(409.1/409.6 us vs our 406.4/407.2, `results/shape-pair/abba.log`), so the 4.58 ms was withdrawn --
+the count lesson stands, the lever did not (M134).
 
 **Rules:** a call count is read from the census, never carried from memory; recompute a lever's total
 from that count before it is ranked, built, or declined.
 
+### M134. Chased a target the reference's own validated artifact does not contain
+
+For the whole session the goal was **153.20 ms/token**. That is a headline-table figure. The archive's
+**gated** Qwen3.5-4B retime says something else:
+
+- `candidate-retime-20261117-qwen35-4b/receipt.json`: `timing_validity=PASS`,
+  `execution_status=COMPLETE`, returncode 0, NPU 1 GHz, DDR 2112 MHz, CPU `performance`.
+- `benchmark.json` (1 warm-up + 3 measured, ctx 512, `taskset 4-7`, 128 prompt / 64 gen):
+  **6.3418 / 6.3758 / 6.3555 tok/s**, median **6.3555 = 157.345 ms/token**.
+
+Against that number our 158.021 is **+0.676 ms (1.0043x)**, not +4.82. The 4.58 GEMM row, the split,
+the repeated delivery attempts and every "153 is the target" statement inherited a number the
+validated artifact does not support.
+
+Why it happened: 153.20 came from a published table, and the receipt and benchmark behind the retime
+were never opened. AGENTS already said "use the recorded command, verbatim"; the missing corollary was
+"use the recorded number, from the gated artifact".
+
+**Rules:** a reference target is quoted from the receipt + `benchmark.json` that passed the gates, with
+its protocol and clock basis. A headline-table row is a claim until its artifact is read. Re-derive a
+target that has driven more than one session before the next experiment.
+
+### M135. A diagnostic diff built inside the model's capture was read after the capture
+
+The in-model split probe recorded `(piece - off).abs().max()` and `(piece == off).all()` as tensors
+inside the model's `@function` capture, then realized them after the forward. They are not part of the
+returned graph, so `.numpy()` at dump time can read pooled plane/payload buffers that later layer
+calls have already reused -- the hazard the pools exist to create. The result (`max|diff| 28.6952`)
+was committed as "the split is WRONG in-model"; it may be a stale-buffer artefact, and the gate
+failure alone does not establish either the magnitude or the cause.
+
+**Rules:** a diagnostic that compares two executions must be part of the graph that executes (an extra
+output, or an eager harness with immediate realization), never a side tensor realized after a capture.
+A huge number from an unvalidated probe is a probe bug until the probe is shown to read live buffers.
+
 ## Recurrences — rules that existed and were broken again
 
-The ledger reached 127 entries (132 with M128-M132), and several rules are stated three and four
+The ledger reached 127 entries (135 with M128-M135), and several rules are stated three and four
 times because the same mistake recurred after being written down. That is the most expensive pattern in this project:
 a rule that exists but is not consulted is not a control.
 
@@ -3019,6 +3055,8 @@ a rule that exists but is not consulted is not a control.
 | environment and invocation are part of the command, not of memory | M110 | three failed `dump_inputs.py` runs (missing `DEV=CPU:CLANG`), one self-`pkill` | ~20 minutes for a 2-minute dump |
 | read the reference implementation of the exact mechanism before designing an experiment | M112 | the task-width sweep is the first instance | a reboot, and a sweep that had nothing to copy because the split is identical there |
 | a number is only valid under the conditions that produced it (clocks, load, protocol) | M10 | M48, M85, and again after the M112 reboot: DDR back to 528 MHz (M114) | the M113 absolute figure is 3.4x the pinned one and unusable; only its ratio stands |
+| a reference number is taken from the gated artifact (receipt + benchmark), never a headline table | M115 | M134: the whole session targeted 153.20 while the validated retime is 157.345 | six turns and four levers aimed at a 4.1 ms gap that the artifact does not contain |
+| a diagnostic comparison is realized where it executes, not as a side tensor after a capture | M125 | M135: the split probe's 28.7 was read after the forward | a committed "split is wrong" conclusion that may be a stale-buffer read |
 | before saying "cannot be compared / not available", name the artefact and the one command that would produce it | M115 | the per-kernel lists for the two trees nearly declared unjoinable without naming what would join them, then M115 itself | a whole kernel class closed as unmeasurable, and the diff that opens it is two commands |
 
 **The rule this section adds:** the guard table is the first thing read before an experiment, and an

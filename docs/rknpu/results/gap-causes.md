@@ -16,8 +16,9 @@ specialisations, and all three are userspace.
 | --- | --: | --- |
 | **current decode, this tree** | **158.021 ms/token** | `steady-fused2/report.json`, trials 158.02/158.14/157.86, `problems []`, `valid True`, 12,789 submits |
 | previous certified base (pre-grouping) | 159.295 ms/token | `steady-clean8/report.json` |
-| reference decode | **153.20 ms/token** | reference tree, published |
-| gap now | **+4.82 ms (1.0314x)**, `target_latency_met False` | |
+| **reference decode, validated** | **157.345 ms/token** (6.3555 tok/s median) | `candidate-retime-20261117-qwen35-4b/receipt.json` (`timing_validity=PASS`, `COMPLETE`) + `benchmark.json`, 1+3, ctx 512, `taskset 4-7`, NPU 1 GHz / DDR 2112 |
+| **gap against the validated reference** | **+0.676 ms (1.0043x)** | |
+| 153.20 (the figure this document previously used) | superseded | a headline-table number; its gated artifact says 157.345 (mistake.md M134) |
 
 The decomposition below uses **one** reference artefact, `results/ref-profile/report.json`
 (`native_execution.decode.profile`, per-token means of `ms/calls/46`), and one of ours,
