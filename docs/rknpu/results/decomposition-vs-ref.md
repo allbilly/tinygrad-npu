@@ -272,27 +272,10 @@ timing results and must be re-checked against the working gate.
 | norm+quantise fusion | 0.66 ms modelled (0.39% of the wall), below the 1.5–4.6% instrument floor |
 | swiglu→quantise fusion | 0.83 ms modelled; `gated_activation` is already one fused kernel |
 
-## 9. Open
+## 9. Open — see `decomposition-inmodel.md`
 
-Measured gap at the matched workload: **+22.55 ms** (175.14 vs 152.59 archived profile). (Replacing
-the capture's *kernel-level* attention row with the post-change 0.898 gives a **+16.1** gap —
-142.34 + 26.36 vs 152.59 — but that mixes a `split3` row into the `decode-kernels-512` capture and
-is an arithmetic exercise, not a measurement.) Every row below is a candidate bucket, not a banked
-win.
-
-| item | size | next measurement |
-| --- | --: | --- |
-| device `2560×4096` (96 submits) | +5.72 | per-submit envelope vs theirs on identical inputs; one-core and register hypotheses are already refuted |
-| host elementwise chain | +4.60 | in-model ablation of the 24-block chain; norm+quantise fusion is the reference's shape |
-| host between calls (shipped glue) | +0.55 | `replay_c` glue is 1.45 ms; a native token loop is a structural change, not this row |
-| thermal control | 4× CPU | any timed sample at/over 74 °C is rejected; the trip is 75 °C with cpufreq cooling devices |
-| host quantise + dequantise | +2.23 | 3.25 ms over 283 calls (~11.5 µs/call); fewer or grouped calls |
-| host attention | +1.99 | 305 vs 55.6 µs/call; the kernel is 0.898 ms post-change (`split3`), but the split's wall A/B is `INCONCLUSIVE, NOT APPLIED` (`ab-attn-decode-2.log`) |
-| host reduce | +1.55 | per-kernel rows in the capture |
-| submits 283 → 203 | ~0.5 device + host | decode-only grouping; prefill measured +15–22% for the `n=12288` variant (section 8) |
-| baseline validity at 512 | — | A/A null, five ABBA rounds, valid pairs inside one NPU bucket |
-
-**Bound:** closing every measured host row (+12.43) leaves **16.11 ms** — the device rows (+5.23),
-plus quantise/sync/dequantise (+1.92), which are host CPU inside a fused call and also uncovered,
-plus ~9 ms the class table does not cover. Closing every device row and every host bucket still
-leaves ~7.2 ms. Neither side alone reaches 153.20; both must move.
+The open gap is **+4.120 ms**, submit-side, and one row carries it: `2560x4096` at **+4.901 ms**
+(403.4 us ours vs 352.3 us reference mean); the other six rows net **-0.780**. Host residual is
+16.32 vs 16.34. The candidate table that stood here was built on the 175.14 pre-fusion capture; its
+"+22.55", its 283-call arithmetic and its "both must move" conclusion are withdrawn as measurements
+of the current tree.

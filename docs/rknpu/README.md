@@ -9,13 +9,13 @@ Code is in `extra/rockchip/` (NPU Linear, CPU kernels) and `tinygrad/runtime/ops
 | --- | --- |
 | prefill, Qwen3.5-4B, 3 warm-ups + 3 measured | **1,198.87 ms** median (replicated at 1,193.30) |
 | prefill proxy, `128000 / ttft` | 106.79 tok/s |
-| decode | 4.57-5.07 tok/s (varies run to run) |
+| decode | **6.35 tok/s** certified (158.021 ms/token, 3+3); 6.3471 at 7-step (157.55) |
 | parity | pre-sampling logits `895365e27ed4255b`, identical to the stock tree |
 | clocks | NPU 1 GHz, DDR 2112 MHz, CPU6 2256000, pinned; trials 71-79 °C |
 
 Against the reference: oNPU documented **1,263.09 ms** (101.34 tok/s), archived `ref-profile` last
-trial **1,210.6 ms**, RKLLM **2,068.88 ms** (61.87 tok/s). Decode is the one row still behind: 6.48
-tok/s reference.
+trial **1,210.6 ms**, RKLLM **2,068.88 ms** (61.87 tok/s). Decode is the one row still behind: **6.5167 tok/s** (153.451 ms/token, 7-step, reproduced)
+and **6.3555** (157.344) at 64 tokens.
 
 ## Baseline definition
 

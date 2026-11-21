@@ -1,5 +1,9 @@
 # Decode: 195.06 ms/token vs the reference's 152.59 — where the 42 ms is
 
+> **Pre-fusion superstructure.** The 195.06 vs 152.59 and +42 ms framing, and "device ~9 ms from
+> parity", are pre-fusion. Current: 158.021 certified / 157.55 at 7-step vs 153.451 reproduced;
+> submit 141.231 vs 137.107 = +4.120, one row. Method and retractions below remain valid.
+
 Measured on this board, same checkpoint, `bench_replay_c.py`-class conditions (host CPU with every
 `nn.Linear` on the NPU, four-way CPU transforms, replay, clocks pinned). Decode is 4.94-5.07 tok/s
 (195-202 ms/token); the reference is 6.48-6.56 tok/s (152.6-154.2 ms/token).

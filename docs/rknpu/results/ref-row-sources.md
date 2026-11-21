@@ -1,5 +1,8 @@
 # Where each row of the 182-vs-152 table lives in the reference tree
 
+> **Pre-fusion row sources.** The 142.89 device total and 307 submits are historical. Current:
+> 141.231 vs 137.107 = +4.120 at 203 submits/token; the per-row provenance method still applies.
+
 ## Fork direction (corrected)
 
 The two trees are **sibling branches** off upstream `9ecf87121` -- `1b2a5db` is *not* an ancestor of

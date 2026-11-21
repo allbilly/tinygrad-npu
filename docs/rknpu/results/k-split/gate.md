@@ -1,5 +1,10 @@
 # K-split (k=4096 -> 2x2048, shared scale) — gate status
 
+> **Superseded by `k-split-gate.md`.** This is the earlier, narrower record. Its "Next" hypothesis
+> (that the mismatch came from how the second program is delivered inside the capture) was tested and
+> rejected; the later probe was itself invalidated by a payload-scale mismatch. The current state,
+> the control gate, and the reference precedent are in `../k-split-gate.md`.
+
 ## Kernel level: exact
 
 `_fused_split_pair` against `packed_matmul_int8_fused` on the same 2560x4096 weight:
@@ -34,5 +39,6 @@ one path does not increment is a blind spot; it is now incremented.
 
 ## Next
 
-Fold the sum into `_fused_source` (one PROGRAM, one params block, two submits) rather than a second
-captured program, then re-gate against `ref/fused.json` before any timing.
+Superseded: the payload diff showed the deferred off arm read a different activation
+(scale 0.0156404 vs 0.0155481, 487/4096 codes), so the earlier comparison was invalid. The next
+measurement is an input dump from the split's own C, in `../k-split-gate.md` section 4.

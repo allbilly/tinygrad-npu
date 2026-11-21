@@ -6,10 +6,10 @@ Order is ABBA; each arm reloads the model, so this is a process-level A/B, not a
 
 | order | arm | tok/s | ms/token | temperature |
 | --: | --- | --: | --: | --- |
-| 1 | ours (`ab-our-1`) | 6.3371 | **157.801** | 58.2 -> 73.9 C |
+| 1 | ours (`ab-our-1`) | 6.3371 | **157.801** | 73.0 -> 77.6 C |
 | 2 | reference runner (`ab-ref-1`) | 5.9945 | **166.818** | 73.9 -> 77.6 C |
 | 3 | reference runner (`ab-ref-2`) | 5.9747 | **167.371** | 77.6 -> 77.6 C |
-| 4 | ours (`ab-our-2`) | 6.3326 | **157.913** | 77.6 -> 78.5 C |
+| 4 | ours (`ab-our-2`) | 6.3326 | **157.913** | 77.6 -> 81.3 C |
 
 Paired ratios (ours / reference): **1.05714** (round 1, -9.017 ms) and **1.05989** (round 2, -9.458 ms).
 

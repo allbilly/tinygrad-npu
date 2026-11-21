@@ -1,5 +1,9 @@
 # Decode port list — the reference's decode-only machinery, mapped onto our tree
 
+> **307-submit mechanism inventory.** The body describes the 307-submit tree. Current: 203
+> submits/token, 6.35 tok/s (158.021 ms/token), submit 141.231 vs 137.107. Keep the mechanism
+> catalogue; do not quote its rates or totals.
+
 Scope: read-only reverse engineering of `~/tg-qwen35-pack-signature-fix/tinygrad` (the tree the
 6.52 tok/s row came from) and `~/oNPU/onpu/` (its recipe). Nothing was executed; no NPU work.
 

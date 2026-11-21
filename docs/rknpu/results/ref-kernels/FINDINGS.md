@@ -1,5 +1,10 @@
 # The reference's decode kernels, by name and count
 
+> **Ends before the current gate state.** The K-split section closes on "gate still failing". The
+> control gate (GATE OK), the payload-diff invalidation, and the reference's own exact-but-slower
+> K-split are in `../k-split-gate.md`. Its 153.20 rows are 7-step figures; the reproduced value is
+> 153.451.
+
 Method: `ref_kernel_counts.py` runs **inside** the reference tree with its own environment and argv,
 lifted out of `ref-profile/run.sh` by `ref_kernel_counts.sh` (36 flags; only `--runs 1` and `--report`
 to a scratch path are changed, because this run is for counting, not timing). The hook wraps
