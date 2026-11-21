@@ -223,98 +223,17 @@ The cache-resident FMA probe moves only 1.26x between states, which is why it is
 test (within 10%) and not the state gate; the streaming probe moves ~3x and is the gate.
 
 
-## 5. The one structural delta that stands: submits
+## 5. Submit decomposition — maintained in `decomposition-inmodel.md`
 
-283 submits/token against 203. Their 203 is `STORE:ROCKCHIP` 151 + `STORE:ROCKCHIP:1` 52 in
-`results/ref-profile/report.json` (`captured_calls.decode`); ours is `decode-kernels-512/capture.json`.
-The split into groups is exact:
+The post-fusion submit-scope decomposition is in `decomposition-inmodel.md` (203 submits/token,
+141.226 ms ours vs 137.107 reference, closing to +4.12 against the measured +4.10). The pre-fusion
+table that stood here (283 vs 203 submits, 401.4 us per `2560x4096`) is withdrawn and is not a
+second answer.
 
-| group | ref | ours | delta |
-| --- | --: | --: | --: |
-| gate/up, one `n=18432` vs two `n=9216` | 32 | 64 | **+32** |
-| GDN recurrent group, one `n=12352` vs `8192+4096+64` | 24 | 72 | **+48** |
-| ffn-down `n=2560,k=4096` | 96 | 96 | 0 |
-| ssm_out `n=2560,k=1024` | 32 | 32 | 0 |
-| lm-head `24384` vs `24576` | 10 | 10 | 0 |
-| `10240` + tail | 9 | 9 | 0 |
-| **total** | **203** | **283** | **+80** |
+## 6. Per-kernel same-shape rows — maintained in `decomposition-inmodel.md`
 
-`12352 = 8192 + 4096 + 32 + 32` exactly, so the reference folds qkv, gate, **and** alpha/beta into one
-submit per GDN layer. That is the larger half of the delta and it is one group, not two.
-
-**But the count is not where the device time is.** Summing each class's ioctl time over one token
-(ours: `results/decode-kernels-512/capture.json`, the matched 140-token/512 step; theirs:
-`results/ref-profile/report.json`, the 46-step native profile, per-token means from `ms / 46`):
-
-| class | ours | theirs | delta |
-| --- | --: | --: | --: |
-| **`2560×4096`, 96 calls** | **38.54** (401.4 µs/call) | **33.96** (353.7 µs/call) | **+5.72** |
-| gate/up, 64 × `9216×2560` vs their 32 × `18432` | 49.44 (772.5 µs) | 48.38 (1511.9 µs) | +1.06 |
-| ssm_out 32 × `2560×1024` | 3.47 (108.4 µs) | 3.20 (99.9 µs) | +0.27 |
-| lm_head 10 × `24576` vs `24384` | 20.27 (2027.0 µs) | 19.64 (1963.8 µs) | +0.63 |
-| `10240` × 8 + tail `2560×2560` | 6.78 (7 + 1 calls) | 7.15 (846.8 µs + `4480` 0.378) | −0.17 |
-| **device total** | **142.34** | **137.11** | **+5.23** |
-
-Every class and the total are a **single value recomputed from `ref-profile/report.json`** as
-`ms / calls × calls-per-token / 46`. `ref-calls.jsonl` is a per-geometry reconstruction from a
-different run: it reads 136.57 ms of device in total, and it does not enter this table. One reference
-artefact, one number per row.
-
-The `24576×2560` mean of **1963.8 µs** is the row recorded under `ROCKCHIP:1:` (the 368-call,
-10-per-token label); its `ROCKCHIP:` twin is 2990 calls, which over 46 steps is 65 calls/token and is
-not this model's 10, so it does not enter the table. `10240` is **846.8 µs** (368 calls / 46 = 8 per
-token), from the single `ROCKCHIP:rockchip_int8_1_10240_2560` row.
-
-So the 80 extra submits are worth about **2.1 ms of device** (1.06 + 1.00), more than a third of the
-5.23 ms device gap, on the assumption that the reference's wide call is the fast one; if it instead
-streams at our narrow call's ~772 us per 1.5 GB submit share, grouping them would cost that much
-device. Grouping is otherwise a *host* lever — one sync pair and one quantise per shared row instead of
-two or three. `2560×4096` is the largest single device row at **38.54 of 142.34 ms (27%)** and
-**+5.72 ms against the reference's 33.96**; it is not 83% of the gap. The row has the same geometry,
-call count and 10.49 MB of weights per GEMM, and streams at **26.1 GB/s against a 29.8 GB/s reference
-and the 33.79 GB/s ceiling** (310 µs per GEMM). At 96 submits of 3.5 MB each the per-submit excess is
-`+53 µs`, a `+5.1 ms` projection against the measured +5.72.
-
-A two-point fit over our own shapes separates the per-submit fixed cost from the streaming rate, using
-the same `decode-kernels-512` rows: 5.24 MB of weights per submit (`2560×1024`) at 108.6 µs and
-125.83 MB per submit (`24576×2560`) at 2027.0 µs give **≈25 µs fixed + 62.9 GB/s**. The implied rate is
-above the 33.79 GB/s bus, so the two-point model is not physical at these weights: a per-submit
-streaming rate near the bus leaves the long `24576` submit unmoved, and the same model puts
-`2560×4096` at 359 µs against the measured 402 µs and over-predicts `8192×2560` (693 vs 687),
-`9216×2560` (776 vs 772) and `10240×2560` (859 vs 847). Only `2560×4096` sits clearly above the line,
-by ~44 µs. Treat the ~25 µs as an order of magnitude, not a measurement. What the fit does say is that
-every submit carries a fixed cost that is not bandwidth, and that `2560×4096` is the one shape with
-an excess on top of it. That is the quantity `probe_down_cores.py` varies, by running the same
-`n=2560, k=4096` GEMM as one task on one core (`n` fits the 4096 per-core limit) instead of three tasks
-of 864.
-
-## 6. Per kernel, where the same shape exists in both trees
-
-| shape | ours (matched 512 step) | theirs (`ref-profile`, `ms / calls`) | note |
-| --- | --: | --: | --- |
-| `2560×4096` | **401.4 µs submit** (96 calls, 38.54 ms) | **347.9 µs** (33.96) | **+5.72 ms**, the largest device row (27% of our 142.34) |
-| `9216×2560` × 64 | 759.1 µs | 756.4 µs (`18432` × 32 total 48.38 ms) | different width and 1 call vs 2; totals 48.59 vs 48.38 |
-| GDN `8192`×24, `4096`×24, `64`×24 | 672.1 / 345.5 / 26.7 µs | 1032.4 µs (`12352`×24) | totals 25.06 vs 24.78; theirs is one submit per layer |
-| `24576×2560` × 10 | 2027.0 µs | 1963.8 µs (`24384`) | ours 20.27 ms vs theirs 19.64 |
-| `2560×1024` × 32 | 108.6 µs | 99.9 µs | ours 3.47 ms vs theirs 3.20 (both rows summed) |
-| `10240×2560` × 8 (7 + 1) | 846.9 / 848.4 µs | 846.8 µs | ours 6.78 ms vs theirs 6.77; the two rows summed, one size |
-| `rockchip_attn_1_512` × 8 | **305 µs/call, 2.44 ms total** | 55.6 µs/call, 0.45 ms | not like-for-like: our label includes the reduce they split out |
-| `rockchip_scan_simd_1_32_1_128_128_1` × 24 | 224.7 µs/call, 5.39 ms | 173.5 µs/call, 4.16 ms | GDN scan |
-| `E_62080_4` × 1 | 404.8 µs | 371.2 µs | they split the vocabulary-wide sampler across labels; ours is one kernel |
-
-The fused-call wall and the submit bracket are different quantities: the wall contains host work, the
-bracket only the blocked ioctl. Quote whichever the claim is about.
-
-**Theirs is `ref-profile/report.json`**, per-token means of `ms / calls / 46`; our rows come from
-`results/decode-kernels-512/capture.json` (one warm step, one call per segment, 65.6 °C, NPU 1 GHz,
-every call joined to its exact compiled source). `ref-calls.jsonl` is not used in this table: its
-per-geometry means differ (2082 us for `24576` against the row's 1963.8) and its device total is
-136.57 against 137.11. The older `results/superseded/decode-kernels-prefix/MANIFEST.md` is history:
-its timing column came from a different, contaminated run and is not used.
-
-**An isolated attention estimate was wrong by ~25×.** `CAP` scaling predicted ~60 ms for the
-serial decode attention at context 512; the capture measures 2.44 ms. The prediction came from
-subtracting a noisy wall, which is exactly the error `mistake.md` M69 warns about.
+The same-shape rows are in `decomposition-inmodel.md` section 2. The rows that stood here paired a
+64-token capture with a 7-step profile and are withdrawn.
 
 ## 7. Banked, by timing (pre-fix path)
 

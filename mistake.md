@@ -3248,3 +3248,9 @@ building an arm.
 | an apparent gain that disappears when the cache key is fixed was measuring the wrong kernel | M126 |
 | freeze the tree for the duration of any timing run; an inert, default-off edit still invalidates it | M127 |
 | prepare switches before a run or after it, never during | M127 |
+| a switch short-circuited upstream is not a control: `PAYLOAD_REUSE=False` changed nothing because `_row_key` already returns None, so it excluded nothing | M138 |
+| probe state keyed by a geometry tuple every layer shares attaches the wrong layer's weight; key it by layer identity and prove the stored dma equals the plan's | M138 |
+| before bisecting a gate failure, run the gate on the unmodified arm: a stale reference makes every arm fail for one reason and names the wrong layer | M138 |
+| a probe that compares a path against arithmetic derived from that same path's output proves self-consistency, not correctness: the comparison arm must be the other implementation on the same realized input | M139 |
+| an off arm that trips "sibling AFTERs" inside a capture can run after the forward on the held activation; the capture restriction is not a dead end | M139 |
+| a control gate must run before a bisect: one INVALID control would have explained every split arm and named the wrong layer | M138/M139 |
