@@ -3047,9 +3047,38 @@ the fused C to write it to a host buffer, not a Python side tensor at all.
 output, or a C-side dump), never a side tensor realized after a capture. A huge number from an
 unvalidated probe is a probe bug until the probe is shown to read live buffers.
 
+### M136. Declared a live reference target unreproducible after running the wrong harness
+
+For a full turn the reference's **153.3** was called "state-dependent / not reproducible even by its
+author", on runs through `candidate_timing_child.py --tokens 7` (6.0152, 166.2) and the 64-token retime
+(5.9992, 166.7). But 153.3 was produced by a **different harness**: `extra.rockchip.benchmark_inference`
+with `--tokens 8 --warmups 2 --runs 5`, and its exact invocation was sitting next to the artifact in
+`docs/rknpu/results/ref-profile/run.sh`. Running that script verbatim reproduced **6.5167 tok/s =
+153.451** on the first attempt (1,421 = 203x7 submits, TTFT 1,196 ms, clocks pinned).
+
+The wrong harness made a live target look stale, and that error fed a target-substitution proposal and a
+plan to abandon 153.
+
+**Rules:** before calling a reference number unreproducible, run the script that produced it -- `run.sh`
+beside the report, or the receipt's `.command`. A different harness is a different measurement, not a
+reproduction. Check the report's own protocol fields (`warmups`, `runs`, `decode_submits`) against the
+harness before comparing.
+
+### M137. An isolated probe "withdrew" an in-model finding, and the probe was wrong
+
+The 4.58 ms `2560x4096` row was withdrawn when a standalone `RockchipMatmul` measured the reference at
+409.1/409.6 us against ours at 406.4/407.2. The reference's **in-model** profile from the 153.451 run
+reads **346.0 us (65/token, domain 0) and 365.6 us (31/token, domain 1)** for the same shape -- 15%
+faster than its own standalone probe. The isolation (one buffer set, one domain, cold weights) did not
+reproduce the in-model condition, and it was allowed to overturn an in-model measurement.
+
+**Rules:** an isolated measurement can falsify a claim about isolation, never an in-model row. To retract
+an in-model finding, reproduce it in-model on both sides. "Never quote an isolated measurement as an
+in-model number" applies in the retraction direction too.
+
 ## Recurrences — rules that existed and were broken again
 
-The ledger reached 127 entries (135 with M128-M135), and several rules are stated three and four
+The ledger reached 127 entries (137 with M128-M137), and several rules are stated three and four
 times because the same mistake recurred after being written down. That is the most expensive pattern in this project:
 a rule that exists but is not consulted is not a control.
 
@@ -3063,6 +3092,8 @@ a rule that exists but is not consulted is not a control.
 | environment and invocation are part of the command, not of memory | M110 | three failed `dump_inputs.py` runs (missing `DEV=CPU:CLANG`), one self-`pkill` | ~20 minutes for a 2-minute dump |
 | read the reference implementation of the exact mechanism before designing an experiment | M112 | the task-width sweep is the first instance | a reboot, and a sweep that had nothing to copy because the split is identical there |
 | a number is only valid under the conditions that produced it (clocks, load, protocol) | M10 | M48, M85, and again after the M112 reboot: DDR back to 528 MHz (M114) | the M113 absolute figure is 3.4x the pinned one and unusable; only its ratio stands |
+| a reference number is reproduced with the script that produced it (`run.sh`/receipt), never a different harness | M115/M134 | M136: 153.3 called stale after running the retime child; `ref-profile/run.sh` reproduced it first try | a live target nearly abandoned, and a target substitution proposed on a false premise |
+| an isolated probe cannot retract an in-model finding | M90 | M137: the 4096 row was "withdrawn" by a standalone probe that read 409.6 us against 346 in-model | the largest device row was written off for a turn |
 | a reference number is taken from the gated artifact (receipt + benchmark), never a headline table | M115 | M134: the whole session targeted 153.20 while the validated retime is 157.345 | six turns and four levers aimed at a 4.1 ms gap that the artifact does not contain |
 | a diagnostic comparison is realized where it executes, not as a side tensor after a capture | M125 | M135: the split probe's 28.7 was read after the forward | a committed "split is wrong" conclusion that may be a stale-buffer read |
 | before saying "cannot be compared / not available", name the artefact and the one command that would produce it | M115 | the per-kernel lists for the two trees nearly declared unjoinable without naming what would join them, then M115 itself | a whole kernel class closed as unmeasurable, and the diff that opens it is two commands |
