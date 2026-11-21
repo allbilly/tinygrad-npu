@@ -10,7 +10,10 @@
 > **+0.676 ms (1.0043x)** on our certified 3+3, and **+0.923 ms (1.00586x)** protocol-matched
 > (1+3, ctx 512, 128 prompt / 64 gen: ours 6.3184 tok/s, 158.268). Reproducing the reference's own
 > recorded argv today gave 5.9992 tok/s, but at 77.6-83.2 C against the artifact's 69.3-76.7 C, so the
-> published number is state-dependent (ref-repro/benchmark.json). The paired same-shape test (`results/shape-pair/abba.log`) also has the
+> published number is state-dependent (ref-repro/benchmark.json). The temperature-matched pair is
+> **157.806 vs 157.344 = +0.462 ms (0.29%)**, which is inside our own run-to-run spread (6.3184 vs
+> 6.3369 = 0.29%) and the artifact's own trial spread (0.54%): the two are indistinguishable at this
+> protocol. The paired same-shape test (`results/shape-pair/abba.log`) also has the
 > reference runtime at 409.1/409.6 us against our 406.4/407.2, i.e. at parity; the 153.20 figure was
 > a headline-table number (mistake.md M134). The causal decomposition, with the
 > artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
