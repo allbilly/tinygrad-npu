@@ -45,8 +45,9 @@ Host is at parity: residual 16.32 ms ours (157.55 - 141.226) against 16.34 ms re
 
 ## The one row, and why 153 is not delivered
 
-The same GEMM as two 2048-deep submits costs **176.7 us each = 353.4 us**, measured, against
-403.4. That is -4.8 ms/token over 96 calls, projecting **152.75 ms** (labelled projected). It is
+The same GEMM as two 2048-deep submits costs **367.0 us in-model** (2 submits in one C call)
+against 403.4. Split across all 96 tiles that is **-3.49 ms/token**, projecting **154.06 ms**
+(labelled projected), not the 152.75 an unlogged 176.7 us standalone half implied. It is
 **not shipped**:
 
 - the in-model bitwise gate is **INVALID** with one layer split (`K_SPLIT_LAYERS={1}`,
@@ -65,8 +66,10 @@ split is INVALID and the cause is not yet located. The next measurement is an in
 split's own C (`k-split-gate.md` section 4). Until the gate passes, the 4.8 ms is a projection and
 the answer to "why not 153" is: **the only row large enough is measured but not correct in-model.**
 
-The bound is hard: the other six rows are already net faster than the reference, so no
-combination of them can recover 4.9 ms. There is no second path to 153 in hand.
+The bound is now explicit: the split recovers 3.49 of the 4.12 ms and leaves **+0.61**; the other
+six rows are already net faster than the reference. The remaining lever is the reference's **single**
+4096 submit at 352.3 us against our 403.4 — faster than our two-submit pair — so 153 needs that
+single-submit gap closed, not another split.
 
 ## Rejected levers, one line each
 

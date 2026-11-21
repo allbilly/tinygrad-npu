@@ -10,12 +10,12 @@ Everything here is **read off the code path or off a recorded artifact**; nothin
 document (another measurement owned the machine). Values that are arithmetic on measured constants are
 labelled *derived*; values with no artifact are labelled *unmeasured*.
 
-Headline: the 307 submits are **fully accounted for by the weight stream**, and the device is at
-29.3 GB/s of a 33.79 GB/s bus. The fixed part of a decode submit is **0.034 ms** (measured fit,
-`submit-timing.json`), so all 307 of them carry only **10.4 ms of fixed cost per token — 7% of the
-143.3 ms device time and 3% of the step**. Merging submits is therefore *not* the lever for decode.
-The ~170-220 ms of host work outside the submit ioctl is, and the largest *identified* item there is a
-GDN-scan fast path that is compiled out of this tree.
+Headline (historical): the 307 submits are accounted for by the weight stream in this capture, and
+the device reads 29.3 GB/s of a 33.79 GB/s bus. **The merge was subsequently implemented and
+measured**: 259 -> 203 submits, **-2.484 ms** against a valid control (`steady-nofuse4` 160.505 vs
+`steady-fused2` 158.021), and the remaining gap is one submit-side row (`2560x4096`, +4.90 ms). The
+conclusion that merging is not the lever is **withdrawn**; the submit-cost fit and per-kernel rows
+remain historical measurements of the 307-submit tree.
 
 ---
 

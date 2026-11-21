@@ -1,10 +1,9 @@
-# split {1} gate log, captured 2026-11-21T23:35:00+08:00
-# constants:
+# split {1} gate log, re-captured 2026-11-22T00:07:51+08:00 with the constants dumped AFTER the flip
 984:PAYLOAD_REUSE = False
-1011:K_SPLIT_4096 = False   # control gate: unmodified arm against the frozen reference
-1014:K_SPLIT_DEPTHS: set[int] | None = {4096}
-1018:K_SPLIT_LAYERS: set[int] | None = {1}   # diagnostic: single layer
-1019:K_SPLIT_PRIVATE = True   # diagnostic: give split plans private payload/plane buffers
+1011:K_SPLIT_4096 = True   # diagnostic split arm; the probe runner sets this too
+1014:K_SPLIT_DEPTHS: set[int] | None = {4096}   # gate: depth-4096 Linears
+1018:K_SPLIT_LAYERS: set[int] | None = {1}   # diagnostic single layer
+1019:K_SPLIT_PRIVATE = True   # gate: private split buffers
 # command: decode_gate --route logits --bitwise --tokens 128 --steps 3 --context 139 --reference docs/rknpu/results/k-split/ref
 ARM fused  route logits  prefill 128 tokens  steps 3  context 139  sequence legacy
    prompt ids sha256 c4df755de5548784  prompt len 128  fixture None

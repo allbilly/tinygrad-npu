@@ -26,7 +26,7 @@ Frozen reference: `ref/fused.json`, from this tree with `K_SPLIT_4096 = False`
 | arm | result | detail |
 | --- | --- | --- |
 | `K_SPLIT_4096 = False` | **GATE OK** | 3 ids identical, `max|diff| 0` vs stock |
-| `K_SPLIT_4096 = True` | **GATE INVALID** | step 1 abs-sum 379552 vs 381441, max 19.0205 vs 18.5246 |
+| `K_SPLIT_4096 = True` | **GATE INVALID** | abs-sum 379552 vs 381441 (earlier run; current logged gate `../gate-split1.log`) |
 
 So the additions are inert when off, the reference is valid, and the mismatch belongs to the split
 path. The kernel is bit-exact, therefore the difference is in how the second program is delivered

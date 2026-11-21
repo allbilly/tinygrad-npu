@@ -558,9 +558,10 @@ Same step: device 142.575 ms, NPU-busy 543.9 us/submit, 729 tasks. The reference
 So the trees differ in *shape of work*: we issue 56 more submits, each ~20% cheaper, which is worth
 1.4-2.1 ms. The `2560x4096` row is the larger item and it is **not** a 32-call row: the census counts
 96 calls (64 ffn_down tiles, 24 `ssm_out`, 8 `attn_output`; `decode-sublimits.md:113`). The
-reference does the same 96 at 347.9 us x 65 + 366.0 us x 31 = 33.96 ms/token; we do 96 x 401.4 =
-38.54, so the row is **+4.58 ms**, and our own 2048-deep submit (176.7 us) matches their rate. The
-earlier "32 calls / ~1.0-1.4 ms" understated the lever 3-4x (mistake.md M133).
+reference does the same 96 at 346.0 us x 65 + 365.6 us x 31 = 33.83 ms/token; we do 96 x 403.4 =
+38.73, so the row is **+4.90 ms** (the pre-fusion 401.4/+4.58 is superseded). The in-model split pair
+is **367.0 us**, worth **3.49 ms**, which still leaves the row **+1.41 ms**; the 176.7 us standalone
+figure has no artefact and is withdrawn.
 
 The former "+4.6 ms total, ~3 ms diffuse DRAM" attribution is withdrawn: its `4.198 / 4.175 GB/token`
 inputs were never in an artefact and its submit counts contradicted the census (mistake.md M131).
@@ -603,10 +604,11 @@ The earlier 0.233 difference was entirely the per-tile scale, as diagnosed.
 **In-model it still fails.** `decode_gate --route logits --bitwise` against the frozen 159 reference
 returns `GATE INVALID`, with the same step-1 hash (`129ea1d67ba5ba6d`) and abs-sum (379552) for two
 different deliveries (a second captured program, then a single C program). Identical output across
-deliveries means the divergence is not delivery or a race: it is how the model uses the split path.
+deliveries means the divergence is not a race between deliveries; where it comes from is **not
+located**, because the later probe's off arm proved to be a different activation.
 `K_SPLIT_4096 = False` in the shipped tree.
 
-Value when it lands: 96 calls x 47.7 us = **4.58 ms**, not the 1.0-1.4 ms previously priced from a
-32-call count (mistake.md M133). Next step is instrumentation, not another delivery: diff split-on
-vs split-off on one layer's real activation.
+Measured value: 96 calls x (403.4 - 367.0) = **3.49 ms**, not 4.58 (the 47.7 us delta was unlogged)
+and not the 1.0-1.4 ms of a 32-call count (M133). Even then the row stays +1.41 ms against the
+reference's single submit. Next step is an input dump from the split's own C, not another delivery.
 

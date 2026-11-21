@@ -74,32 +74,39 @@ it does not classify, and the census's wall is unusable (275.74 ms with tracing)
 no host bucket of the size needed (4.9 ms) is visible in the residual, not that every host
 microsecond has been accounted for.
 
-## 4. The one row, and the status of its fix
+## 4. The one row, and what its fix actually buys
 
 `2560x4096` is 96 calls/token, 27% of our submit total, and **+4.90 ms of the +4.12 ms gap**.
 
-The fix is a split into two 2048-deep submits sharing one row scale. Its cost is **176.7 us per
-submit, measured standalone**, so **353.4 us** for the pair. That is a *standalone* number; the
-403.4 us it is compared against is the *in-model* submit, and the projection assumes the split
-behaves in-model as it does standalone. That assumption is **not yet measured** — the in-model split
-is blocked by the gate, so there is no in-model split submit time to quote.
+The fix is a split into two 2048-deep submits sharing one row scale. Its cost is now measured
+**in-model**, not projected:
 
 | quantity | value | nature |
 | --- | --: | --- |
-| split pair, standalone | 353.4 us | measured |
-| shipped row, in-model | 403.4 us | measured |
-| submit total after the split | 136.43 ms | **projected** |
-| wall after the split | **152.75 ms** | **projected** (submit + 16.32 residual) |
-| against the reference | -0.70 ms | **projected** |
+| shipped row, in-model | 403.4 us/call, 38.726 ms | measured (`steady-census-submit.log`) |
+| split pair, all 96 tiles, in-model | **367.0 us/call, 35.232 ms** | measured (`k-split/census-split-all.log`) |
+| submit total after the split | **137.741 ms** | measured (same log) |
+| wall after the split | **154.06 ms** | **projected** (137.741 + 16.32 residual) |
+| against 153.451 | **+0.61 ms** | **projected** |
+| split pair, standalone ABBA | 442.7 us vs full 481.5 us | measured (`k-split/split-pair-time.log`) |
 
-The reference's 352.3 us is the domain-pooled mean over 65 calls at 346.0 and 31 at 365.6; the
-split's 353.4 is within 1.1 us of that mean, not of either domain.
+So the split's **ceiling is 3.49 ms**, not the 4.8 ms that a 176.7 us standalone half implied. That
+figure does not reproduce: the logged standalone pair is 442.7 us against a full of 481.5 us
+(ratio 0.919), and in-model the pair is 367.0 against 403.4 (ratio 0.910). The two ratios agree; the
+old 176.7/353.4 pair has no artefact and is withdrawn.
 
-The split is not shipped because its in-model bitwise gate is INVALID with one layer
+The consequence is decisive: **the split alone cannot reach 153.** It leaves the row at
+**+1.41 ms** against the reference (`35.232` vs `33.825`) while the other six rows are **-0.78**, so
+the net after a perfect split is **+0.63 ms**. To match 153.451 the split pair would need
+**360.4 us/call** (a further 6.6 us, 1.8%); to match 153.20 it would need **358.1 us** (8.9 us). The
+reference reaches 352.3 us with a **single** 4096 submit, which is faster than our two-submit pair:
+that single-submit gap (403.4 vs 352.3) is now the binding constraint, not the split.
+
+The split is also not shipped because its in-model bitwise gate is INVALID with one layer
 (`K_SPLIT_LAYERS={1}`). The cause is **not located**: the probe's earlier input-side claim was
 withdrawn when the off arm's payload scale proved to be a different activation (0.0156404 vs
-0.0155481, 487/4096 codes), so the comparison was invalid. The gate control, the bisect and the probe are in `k-split-gate.md`; the gate log is
-`k-split/gate-split1.log`.
+0.0155481, 487/4096 codes), so the comparison was invalid. The gate control, the bisect and the probe
+are in `k-split-gate.md`; the gate log is `k-split/gate-split1.log`.
 
 ## 5. What this table does not say
 

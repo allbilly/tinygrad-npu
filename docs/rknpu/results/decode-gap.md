@@ -1017,9 +1017,7 @@ per-call schedule, allocation and dispatch in a non-JIT loop, not the kernel. Th
 rule 1 again -- never quote an isolated measurement as an in-model number -- and I broke it in the act
 of writing the rule down (M90).
 
-## Next, in order
-
-## Next, in order
+## Next, in order (historical)
 
 1. Confirm the staging hypothesis: instrument the JIT's staging allocation to report buffer
    addresses and sizes for one decode step, and match them against the 48 memset destinations.
@@ -1027,4 +1025,5 @@ of writing the rule down (M90).
    analogue) — expected −8.6 ms and, if it also removes the paired copy, more.
 3. Then the elementwise per-call gap (67 vs 15 µs) — compare the same kernel by name across the two
    profiles (`E_2_16_32_32_4_4` ours 124 µs vs `E_2_16_32_4` theirs 44 µs) and read both sources.
-   This is the remaining ~20 ms and the only path to 6.48 tok/s.
+   This was the remaining ~20 ms at the time of that capture. The current gap is +4.12 ms submit-side
+(`decomposition-inmodel.md`), not 20 ms.

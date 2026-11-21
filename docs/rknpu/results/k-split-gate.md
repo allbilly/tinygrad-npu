@@ -1,10 +1,15 @@
-# k=4096 split: gate status and what the probe now proves
+# k=4096 split: cost, gate status, and what the probe proves
 
-The split of the `n=2560, k=4096` Linear into two 2048-deep submits is measured at **353.4 us**
-(2 x 176.7) against our shipped **403.4 us**, worth **-4.8 ms/token** (157.55 -> ~152.7). It is
-**not shipped**: the in-model bitwise gate fails. This document records the state of that gate,
-the control that makes the failure attributable, and the probe result that locates the direction
-of the defect. It supersedes the earlier probe claims (M135, M137, M138).
+The split of the `n=2560, k=4096` Linear into two 2048-deep submits is measured **in-model** at
+**367.0 us/call** against our shipped **403.4 us**, i.e. **-3.49 ms/token** (157.55 -> 154.06), not
+the -4.8 ms implied by an unlogged 176.7 us standalone half. It is **not shipped**: the in-model
+bitwise gate fails. This document records the cost, the gate, the control that makes the failure
+attributable, and the probe that invalidated its own earlier comparison. It supersedes the earlier
+probe claims (M135, M137, M138, M140) and the 176.7 us / 353.4 us projection.
+
+Even if the gate passed, the split would **not** reach 153: it leaves the row at +1.41 ms against the
+reference (35.232 vs 33.825 ms) and the net after the other rows at +0.63 ms. The binding constraint
+is the reference's **single** 4096 submit at 352.3 us, which is faster than our two-submit pair.
 
 ## 1. Control: the frozen reference is valid for this tree
 
@@ -126,13 +131,37 @@ the split is not part of the reference's Qwen4B number at all.
 
 Consequences for this work:
 
-- The construction **can** be bitwise-exact; the reference measured exact IDs. Our INVALID gate is
-  therefore a **delivery** difference, not an arithmetic one.
+- The construction **can** be bitwise-exact in the reference's delivery (separate per-part payloads,
+  two programs). That does **not** prove our one-payload/two-window variant exact; our INVALID gate
+  is a delivery difference relative to that design, not an arithmetic impossibility.
 - The reference delivers it as two separate programs with per-part payload copies; ours is one fused
   C function with two submits into one payload. That is the first place to look.
 - The reference's split lost on **speed** (submissions nearly doubled). Ours is measured at 353.4 us
   vs 403.4, so it wins on this row — but only an in-model measurement after the gate passes proves
   it, which is why the gate is not optional.
+
+## 3c. In-model cost: 3.49 ms, not 4.8
+
+Two logged censuses, same one-token harness as the baseline:
+
+| configuration | 4096-family calls | submit us/call | submit total |
+| --- | --: | --: | --: |
+| shipped, no split | 96 x `2560_4096` | 403.4 | 141.231 |
+| split depth-4096 Linears only | 64 x `2560_4096` + 32 x `2560_2048` | 404.7 / 370.6 (2 submits) | 143.316 |
+| split **every** 4096-deep tile | 96 x `2560_2048` | **367.0** (2 submits) | **137.741** |
+
+Logs: `k-split/census-split.log`, `k-split/census-split-all.log`. The all-tile split saves
+**3.49 ms**; the depth-4096-only split saves 0.97 ms because the other 64 calls are 4096-deep tiles
+of the 9216-deep ffn_down and are excluded by `K_SPLIT_DEPTHS={4096}`.
+
+Projection with 16.32 residual: **154.06 ms**, i.e. +0.61 against 153.451. The row after the split is
+35.232 ms against the reference's 33.825; to match the reference the pair needs 360.4 us, and to match
+153.20 it needs 358.1 us. The reference does it with **one** 4096 submit at 352.3 us, which is faster
+than our pair — that single-submit gap is the remaining lever, not the split.
+
+A standalone ABBA (`k-split/split-pair-time.log`) gives full 481.5 us vs pair 442.7 us (ratio 0.919),
+consistent with the in-model 403.4/367.0 (0.910), and `full==pair True max|diff| 0`. The old
+176.7 us figure does not appear in any artefact and is withdrawn.
 
 ## 4. Next discriminator
 

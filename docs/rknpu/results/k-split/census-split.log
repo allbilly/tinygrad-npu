@@ -1,0 +1,57 @@
+# in-model census with the k-split on, captured 2026-11-22T00:00:04+08:00
+1011:K_SPLIT_4096 = True   # diagnostic split arm; the probe runner sets this too
+1014:K_SPLIT_DEPTHS: set[int] | None = {4096}
+1018:K_SPLIT_LAYERS: set[int] | None = None   # census: all depth-4096 layers
+1019:K_SPLIT_PRIVATE = False   # census: shipped-like pooling
+1021:SPLIT_PROBE = False
+warm 14, MAX_CALLS_PER_SEG 1, affinity [4, 5, 6, 7]: wall 166.69 ms, attributed 160.53 ms (96%), calls 794
+  reconcile: calls 160.53 + probe 1.50 + arr 0.53 + py 0.00 = 162.57 ms; residual to wall 4.12 ms
+class          calls       ms  % wall
+linear-wall      203   146.24   87.7%
+other            558     8.77    5.3%
+scan              24     4.45    2.7%
+attn               8     0.98    0.6%
+argmax             1     0.08    0.1%
+kernel                         calls       ms  us/call
+rockchip_linear_1_18432_2560      32   51.303   1603.2
+rockchip_linear_1_2560_4096       64   26.610    415.8
+rockchip_linear_1_12352_2560      24   24.963   1040.1
+rockchip_linear_1_24576_2560      10   20.430   2043.0
+rockchip_linear_1_2560_2048       32   12.329    385.3
+rockchip_linear_1_10240_2560       8    6.843    855.4
+rockchip_scan_simd_1_32_1_128_    24    4.452    185.5
+rockchip_linear_1_2560_1024       32    3.530    110.3
+E[90m_[0m[31m80[0m[90m_[     1    1.591   1590.7
+E[90m_[0m[31m2[0m[90m_[0    48    1.507     31.4
+rockchip_attn_1_512                8    0.983    122.9
+E[90m_[0m[31m1024[0m[90m_    72    0.917     12.7
+r[90m_[0m[31m16[0m[90m_[    48    0.879     18.3
+E[90m_[0m[31m640[0m[90m_    97    0.737      7.6
+E[90m_[0m[31m8[0m[90m_[0    24    0.704     29.3
+E[90m_[0m[31m62080[0m[90m     1    0.406    406.3
+E[90m_[0m[31m8192[0m[90m_    24    0.375     15.6
+E[90m_[0m[31m3072[0m[90m_    32    0.341     10.7
+submit-only total: 143.316 ms/token (wall 166.69)
+kernel                         calls  wall us submit us sub/call
+rockchip_linear_1_18432_2560      32   1603.2    1581.5     1.00
+rockchip_linear_1_2560_4096       64    415.8     404.7     1.00
+rockchip_linear_1_12352_2560      24   1040.1    1021.7     1.00
+rockchip_linear_1_24576_2560      10   2043.0    2019.0     1.00
+rockchip_linear_1_2560_2048       32    385.3     370.6     2.00
+rockchip_linear_1_10240_2560       8    855.4     840.1     1.00
+rockchip_linear_1_2560_1024       32    110.3     103.0     1.00
+rockchip_linear_1_2560_2560        1    235.4     226.0     1.00
+memcpy                             1      3.2       0.0     0.00
+E[90m_[0m[31m80[0m[90m_[     1   1590.7       0.0     0.00
+r[90m_[0m[31m640[0m[90m_     1    330.2       0.0     0.00
+r[90m_[0m[31m640[0m[90m_    65      3.4       0.0     0.00
+E[90m_[0m[31m640[0m[90m_    97      7.6       0.0     0.00
+E[90m_[0m[31m8192[0m[90m_    24     15.6       0.0     0.00
+E[90m_[0m[31m8[0m[90m_[0    48      2.7       0.0     0.00
+r[90m_[0m[31m16[0m[90m_[    48     18.3       0.0     0.00
+E[90m_[0m[31m1024[0m[90m_    72     12.7       0.0     0.00
+E[90m_[0m[31m8192[0m[90m_    24      5.7       0.0     0.00
+
+[thread_split] compile_cached calls 123, names [('qz_row', 90), ('E_1966080_8_4', 9), ('rockchip_argmax_1_248320', 3), ('E_1024_4', 3), ('E_80_64_32_8_4', 2), ('r_16_32_4', 2), ('E_2_16_32_4', 2), ('E_983040_8_4', 1), ('E_2560_32_2', 1), ('E_7905280_4', 1), ('E_737280_32_2', 1), ('E_819200_8_4', 1)]
+[thread_split] transforms applied: {'E_8192_4': 1, 'r_16_32_4': 2, 'E_1024_4': 3, 'E_8192_3': 1, 'E_2_16_32_4': 2, 'E_8_32_4_4': 1, 'E_3072_3': 1, 'E_16_64_4': 1}
+rc=0

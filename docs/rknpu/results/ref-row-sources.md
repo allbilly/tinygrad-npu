@@ -1,4 +1,4 @@
-# Where each row of the 182-vs-152 table lives in the reference tree
+# Where each row of the historical 182-vs-152 table lives in the reference tree
 
 > **Pre-fusion row sources.** The 142.89 device total and 307 submits are historical. Current:
 > 141.231 vs 137.107 = +4.120 at 203 submits/token; the per-row provenance method still applies.
@@ -47,7 +47,7 @@ The reference is not faster because of one kernel. It is faster because of **thr
 3. **decode-specialised attention** (`_cpu_attention(decode_only=True)`) — a different entry for T=1,
    not a faster loop.
 
-Plus `rockchip_bucketed_int8`/`grouped_int8` issuing 203 wide submits instead of our 307, and its
+Plus `rockchip_bucketed_int8`/`grouped_int8` issuing 203 wide submits; ours is also 203 now, and its
 native replay removing the 6.45 ms of Python between segments.
 
 Three of those four are fusions we do not have; the fourth (fp16 cache width) was tested and is not

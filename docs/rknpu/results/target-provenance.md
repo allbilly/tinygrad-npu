@@ -78,7 +78,8 @@ The `2560x4096` row is **+4.90 ms** (403.4 vs 352.3 us); the other six rows net 
 certified 3+3 run is a different state — 158.021 with submit 141.688, i.e. **+4.58** — and is not
 mixed into the 7-step table. Full provenance: `decomposition-inmodel.md`.
 
-The split of that row is measured at 353.4 us standalone but is **not shipped**: its in-model bitwise
-gate is INVALID at one layer, and the probe's earlier input-side claim was withdrawn when its off arm
-proved to be a different activation. The reference's own K-split is exact but was rejected for speed,
-and its Qwen4B run has `k_split_layers: 0`. See `k-split-gate.md`.
+The split of that row is measured **in-model at 367.0 us** (2 submits) against 403.4, worth
+**3.49 ms**, projecting **154.06** — still +0.61 above 153.451. It is **not shipped**: its in-model
+bitwise gate is INVALID at one layer, and the probe's earlier input-side claim was withdrawn when its
+off arm proved to be a different activation. The reference's own K-split is exact but was rejected
+for speed, and its Qwen4B run has `k_split_layers: 0`. See `k-split-gate.md`.

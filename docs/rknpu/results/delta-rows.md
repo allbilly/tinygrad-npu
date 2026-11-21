@@ -106,10 +106,10 @@ difference and neither is the call form: routing this shape through the raw `pac
 instead of the fused wrapper measured **255.7 ms against 171.2 ms** and cannot run prefill at all, so
 the wrapper is worth 84 ms and is not removable.
 
-The shape does not account for the excess either. Per submit the excess over the DMA floor is 309 us
-(402 vs 103) at a geometry, call count and per-call weight bytes identical to the reference's, and the
+The shape does not account for the excess either. Per submit the excess over the DMA floor is 300 us
+(403.4 vs 103) at a geometry, call count and per-call weight bytes identical to the reference's, and the
 flags and placement are identical. What stands is: the program is identical, the flags and placement
-are identical, and those 309 us per submit are unattributed — more than the reference's whole 245 us
+are identical, and those 300 us per submit are unattributed — more than the reference's whole 245 us
 above its floor. Localising that needs a driver trace, which needs root.
 
 The width lever exists but the model cannot use it: fusing two `n=2560` GEMMs into `n=5120` saves
@@ -337,7 +337,7 @@ per-kernel measurement, not a wall claim.
 
 | row | delta | is the source the explanation? | next |
 | --- | --: | --- | --- |
-| `ffn_down` 2560x4096 | +5.72 | no — registers identical, 309 us per submit above the DMA floor unattributed | driver trace (root) |
+| `ffn_down` 2560x4096 | **+4.90 current** (pre-fusion +5.72) | yes — one row carries the gap; 403.4 vs 352.3 us | split cost in `k-split-gate.md`: in-model 367.0 us, 3.49 ms |
 | elementwise | +5.39 | **yes** — `100 − expand` = 61-84% is the scalar `exp2` path | make the split reach (§7), 4.7 ms projected |
 | attention | +0.75 | kernel-level: dtype and materialisation measured; the dispatch split's wall is unmeasured | 3+3 A/B on the wall |
 | GDN scan | +1.78 | no — 491-line file is identical | same-protocol re-measure |

@@ -1,0 +1,10 @@
+# standalone split-pair ABBA, captured 2026-11-21T23:59:49+08:00
+# command: DEV=CPU:CLANG .venv/bin/python extra/rockchip/time_split_pair.py
+clocks {'/sys/class/devfreq/fdab0000.npu/cur_freq': '1000000000', '/sys/class/devfreq/dmc/cur_freq': '2112000000', '/sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq': '2256000'}
+full==pair True max|diff| 0
+full==half False
+full  median    481.5 us  min    476.9  max    490.3  n 10
+half  median    257.8 us  min    253.5  max    265.7  n 10
+pair  median    442.7 us  min    439.0  max    454.4  n 10
+pair/2    221.4 us  full/pair 1.0876x
+rc=0
