@@ -1,0 +1,14 @@
+{"event": "begin", "temperature_millic": 65615, "timestamp_ns": 1795266026843075974, "trial_index": 0}
+{"event": "end", "temperature_millic": 73923, "timestamp_ns": 1795266051398580011, "trial_index": 0}
+{"event": "begin", "temperature_millic": 73923, "timestamp_ns": 1795266051418411040, "trial_index": 1}
+{"event": "end", "temperature_millic": 72076, "timestamp_ns": 1795266060302828664, "trial_index": 1}
+{"event": "begin", "temperature_millic": 72076, "timestamp_ns": 1795266060331313911, "trial_index": 2}
+{"event": "end", "temperature_millic": 69307, "timestamp_ns": 1795266082310260003, "trial_index": 2}
+{"event": "begin", "temperature_millic": 69307, "timestamp_ns": 1795266082331765760, "trial_index": 3}
+{"event": "end", "temperature_millic": 72076, "timestamp_ns": 1795266085341098222, "trial_index": 3}
+{"event": "begin", "temperature_millic": 71153, "timestamp_ns": 1795266085361758740, "trial_index": 4}
+{"event": "end", "temperature_millic": 73000, "timestamp_ns": 1795266088379134096, "trial_index": 4}
+{"event": "begin", "temperature_millic": 73000, "timestamp_ns": 1795266088405113085, "trial_index": 5}
+{"event": "end", "temperature_millic": 73923, "timestamp_ns": 1795266091459315537, "trial_index": 5}
+{"event": "begin", "temperature_millic": 73923, "timestamp_ns": 1795266091484043001, "trial_index": 6}
+{"event": "end", "temperature_millic": 74846, "timestamp_ns": 1795266094556990329, "trial_index": 6}

@@ -53,3 +53,25 @@ The reference's advantage is 4.3 ms/step at 7 steps but 0.5 ms/step at 63: it de
 is a start-up or cache effect in the short loop, not a sustained-rate deficit, and it is the reason
 153.3 cannot be a 64-token target. Explaining the 4.3 ms would need the reference's per-step trace from
 that 2026 run, whose trial temperatures were not recorded.
+
+## Reproduction attempt: the reference does not reproduce 153.3 either
+
+Its own recorded runner, with `--tokens 7 --warmups 2 --runs 5` and temperatures now recorded
+(`ref-7step/benchmark.json`, `ref-7step/temps.jsonl`):
+
+| trial | tok/s | steps | temperature |
+| --: | --: | --: | --- |
+| 2 | 6.0182 | 1,218 = 203x6 | 72.1 -> 69.3 C |
+| 3 | 6.0175 | 1,218 | 69.3 -> 72.1 C |
+| 4 | 5.9944 | 1,218 | 71.2 -> 73.0 C |
+| 5 | 5.9535 | 1,218 | 73.0 -> 73.9 C |
+| 6 | 6.0152 | 1,218 | 73.9 -> 74.8 C |
+| **median** | **6.0152 = 166.244 ms/token** | | 65.6-74.8 C |
+
+So the artifact that produced 153.3 (6.5233) is **not reproducible by its own code today**: it measures
+6.0152 at 69-75 C. Its 64-token run today was 5.9992 (166.689) at 77.6-83.2 C. Both live numbers sit at
+~166-167, while our tree measures 157.55 (7-step) and 157.81 (64-token).
+
+**Conclusion:** 153.3 is a state-dependent number from a faster 2026 capture. Neither tree reproduces it
+in this session; the reference's live runner is ~5.5% slower than ours in both protocols. The target
+cannot be used as a live benchmark without the state that produced it.
