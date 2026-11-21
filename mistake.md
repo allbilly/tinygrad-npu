@@ -3039,9 +3039,13 @@ calls have already reused -- the hazard the pools exist to create. The result (`
 was committed as "the split is WRONG in-model"; it may be a stale-buffer artefact, and the gate
 failure alone does not establish either the magnitude or the cause.
 
+The eager variant -- patch `tinygrad.llm.model.function` to identity so the diff realizes at the layer
+-- fails with `RuntimeError: sibling AFTERs detected in assign graph`. Measuring this comparison needs
+the fused C to write it to a host buffer, not a Python side tensor at all.
+
 **Rules:** a diagnostic that compares two executions must be part of the graph that executes (an extra
-output, or an eager harness with immediate realization), never a side tensor realized after a capture.
-A huge number from an unvalidated probe is a probe bug until the probe is shown to read live buffers.
+output, or a C-side dump), never a side tensor realized after a capture. A huge number from an
+unvalidated probe is a probe bug until the probe is shown to read live buffers.
 
 ## Recurrences — rules that existed and were broken again
 
