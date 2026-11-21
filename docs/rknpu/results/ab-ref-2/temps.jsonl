@@ -1,0 +1,8 @@
+{"event": "begin", "temperature_millic": 75769, "timestamp_ns": 1795263601026797345, "trial_index": 0}
+{"event": "end", "temperature_millic": 85000, "timestamp_ns": 1795263635204319923, "trial_index": 0}
+{"event": "begin", "temperature_millic": 85000, "timestamp_ns": 1795263635224707735, "trial_index": 1}
+{"event": "end", "temperature_millic": 84076, "timestamp_ns": 1795263653703909712, "trial_index": 1}
+{"event": "begin", "temperature_millic": 84076, "timestamp_ns": 1795263653738801623, "trial_index": 2}
+{"event": "end", "temperature_millic": 85000, "timestamp_ns": 1795263685864865518, "trial_index": 2}
+{"event": "begin", "temperature_millic": 84076, "timestamp_ns": 1795263685890812132, "trial_index": 3}
+{"event": "end", "temperature_millic": 85000, "timestamp_ns": 1795263698549843372, "trial_index": 3}

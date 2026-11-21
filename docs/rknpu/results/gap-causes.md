@@ -20,6 +20,7 @@ specialisations, and all three are userspace.
 | **gap, protocol-matched (1+3, ctx 512, 128 prompt / 64 gen)** | **+0.923 ms (1.00586x)**: ours **158.268** (6.3184 tok/s) vs 157.345 | `steady-refproto/report.json`; our trials 6.3382/6.3006/6.3184, temps 72.1-76.7 C, 203 submits/token, `problems []` |
 | gap, certified 3+3 vs the validated reference | +0.676 ms (1.0043x) | `steady-fused2` (158.021) |
 | **matched pair: ours vs the artifact (1+3, ctx 512, 128/64)** | **+0.462 ms (1.00294x, 0.29%)**: ours **157.806** (6.3369 tok/s, trials 6.2879/6.3421/6.3369, 72.1-76.7 C) vs 157.344 (69.3-76.7 C) | `steady-hot-our/report.json` |
+| **same-session ABBA** (ours vs the reference runner, 1+3) | ours/ref **1.05714** and **1.05989** (-9.0 / -9.5 ms): our 6.3371/6.3326 tok/s vs the runner's 5.9945/5.9747 | `abba-same-session.md`, `ab-our-1/2`, `ab-ref-1/2` |
 | our own repeatability at this protocol | 6.3184 vs 6.3369 median = **0.29% spread**; the artifact's own trials span 0.54% | so a 0.29% gap is inside both arms' repeatability |
 | reference tree, recorded argv, reproduced today | **5.9992 tok/s (166.689 ms/token)** | `ref-repro/benchmark.json`: trials 5.9992/6.0005/5.9864, 12,789 submits, rc 0, clocks pinned -- but at **77.6-83.2 C** vs the artifact's 69.3-76.7 C, so it is not a like-for-like target comparison; it shows the number is strongly state-dependent |
 | 153.20 (the figure this document previously used) | superseded | a headline-table number; its gated artifact says 157.345 (mistake.md M134) |

@@ -15,7 +15,9 @@
 > published number is state-dependent (ref-repro/benchmark.json). The temperature-matched pair is
 > **157.806 vs 157.344 = +0.462 ms (0.29%)**, which is inside our own run-to-run spread (6.3184 vs
 > 6.3369 = 0.29%) and the artifact's own trial spread (0.54%): the two are indistinguishable at this
-> protocol. The paired same-shape test (`results/shape-pair/abba.log`) also has the
+> protocol. A same-session ABBA confirms the direction: we measure 6.3371/6.3326 tok/s against the
+> reference runner's 5.9945/5.9747 (ratios 1.05714/1.05989), so the published 157.344 does not
+> reproduce for its own runner today while ours holds 157.8-157.9 at 58-78 C. The paired same-shape test (`results/shape-pair/abba.log`) also has the
 > reference runtime at 409.1/409.6 us against our 406.4/407.2, i.e. at parity; the 153.20 figure was
 > a headline-table number (mistake.md M134). The causal decomposition, with the
 > artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
