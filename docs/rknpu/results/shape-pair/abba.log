@@ -1,0 +1,6 @@
+TREE /home/orangepi/tinygrad/tinygrad/__init__.py
+REF submit us median 409.1 min 406.9 max 412.7 | 25.6 GB/s
+OUR submit us median 406.4 min 404.5 max 409.8 | 25.8 GB/s
+OUR submit us median 407.2 min 404.2 max 410.1 | 25.8 GB/s
+TREE /home/orangepi/tinygrad/tinygrad/__init__.py
+REF submit us median 409.6 min 407.2 max 420.0 | 25.6 GB/s
