@@ -576,8 +576,9 @@ typedef int rkq_dispatch_t(rkq_fn_t *,void **,int);"""
 static void rockchip_linear_qz(void **ctx,int unused,int group);"""
       qz_body = f"""
   {{
-    void *qctx[3];
+    void *qctx[4];
     qctx[0] = (void *)x; qctx[1] = (void *)codes; qctx[2] = (void *)scales;
+    qctx[3] = (void *)params;
     volatile unsigned long qt[2];
     qt[0] = {qpool}ULL >> 32; qt[1] = {qpool}ULL & 0xFFFFFFFFUL;
     unsigned long qaddr = (qt[0] << 32) | qt[1];
@@ -590,11 +591,12 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   const {xtype} *qx = (const {xtype} *)ctx[0];
   signed char *qc = (signed char *)ctx[1];
   float *qs = (float *)ctx[2];
+  const U64 *qp = (const U64 *)ctx[3];
   int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
   for (int row = lo; row < hi; row++) {{
     const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);
-    if (params[12]) {{ float *d = (float*)params[12];
+    if (qp[12]) {{ float *d = (float*)qp[12];
       for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
   }}
 }}"""
@@ -1018,7 +1020,7 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # shipped config for the in-model hw census
+K_SPLIT_4096 = False   # shipped: split disabled
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None
@@ -1030,6 +1032,10 @@ K_SPLIT_PRIVATE = False
 _LAYER_SEQ = [0]
 SPLIT_PROBE = False
 _SPLIT_PROBE_ON: list = []
+LAYER1_DUMP: list = []   # control arm: (layer, m, n, ctypes buffer) for the unsplit layer 1
+ALL_LAYER_DUMP = False    # diagnostic: dump every depth-4096 layer in both arms
+SPLIT_ALLOC_ONLY = False   # diagnostic, default off
+LAYER_DUMPS: list = []    # (layer, m, n, ctypes buffer) for ALL_LAYER_DUMP
 _SPLIT_PROBE_OFF: list = []
 _SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
 _SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
@@ -1061,7 +1067,7 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
 
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
                              m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
-                             cores: int = 3) -> Tensor:
+                             cores: int = 3, dump_buf=None) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
@@ -1084,7 +1090,7 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
     if w_scale.shape[0] < column_offset + n:
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
-                       row_offset, k_offset, weight, w_scale, in_half)
+                       row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf)
     return plan(dense)
 
 
@@ -1204,13 +1210,31 @@ class NPULinear:
                         # and Qwen2 0.5B paired decode 3.64 -> 7.95 tok/s. Bit-exact at every
                         # 4B geometry (parity_shapes.py, 9/9).
                         if paired:
-                          piece = _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
-                                                    self.device, part.shape[0], row_offset=r0,
-                                                    k_offset=pk, column_offset=col,
-                                                    cores=CORES_OVERRIDE.get(w2, 3),
-                                                    private=(SPLIT_PROBE or K_SPLIT_PRIVATE),
-                                                    dump_buf=((ctypes.c_float * (part.shape[0] * w2))() if SPLIT_PROBE else None),
-                                                    in_dump_buf=((ctypes.c_float * (part.shape[0] * 4096))() if SPLIT_PROBE else None))
+                          _sdump = ((ctypes.c_float * (part.shape[0] * w2))()
+                                    if (SPLIT_PROBE or ALL_LAYER_DUMP) else None)
+                          if SPLIT_ALLOC_ONLY:
+                            # Build the split plan (buffers, second task array) and discard its lazy
+                            # result, then execute the unsplit kernel. Isolates allocation/schedule
+                            # from split execution.
+                            _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
+                                              self.device, part.shape[0], row_offset=r0,
+                                              k_offset=pk, column_offset=col,
+                                              cores=CORES_OVERRIDE.get(w2, 3),
+                                              private=True)
+                            piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
+                                                             part.shape[0], row_offset=r0,
+                                                             k_offset=pk, column_offset=col,
+                                                             cores=CORES_OVERRIDE.get(w2, 3))
+                          else:
+                            piece = _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
+                                                      self.device, part.shape[0], row_offset=r0,
+                                                      k_offset=pk, column_offset=col,
+                                                      cores=CORES_OVERRIDE.get(w2, 3),
+                                                      private=(SPLIT_PROBE or K_SPLIT_PRIVATE),
+                                                      dump_buf=_sdump,
+                                                      in_dump_buf=((ctypes.c_float * (part.shape[0] * 4096))() if SPLIT_PROBE else None))
+                          if ALL_LAYER_DUMP and _sdump is not None:
+                            LAYER_DUMPS.append((self.layer_index, part.shape[0], w2, _sdump))
                           if SPLIT_PROBE and (self.layer_index, c0, pk) in _SPLIT_PROBE_TILES:
                             _pp, _bb, _ib = _SPLIT_PROBE_ON[-1]
                             _pp._probe_full, _pp._probe_scales = \
@@ -1224,10 +1248,17 @@ class NPULinear:
                                               CORES_OVERRIDE.get(w2, 3))
                           i += 2
                         elif FUSED_CALL:
+                          _dump = ((ctypes.c_float * (part.shape[0] * w2))()
+                                   if (ALL_LAYER_DUMP or (SPLIT_PROBE and self.layer_index == 1)) else None)
                           piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
                                                            part.shape[0], row_offset=r0, k_offset=pk,
                                                            column_offset=col,
-                                                           cores=CORES_OVERRIDE.get(w2, 3))
+                                                           cores=CORES_OVERRIDE.get(w2, 3),
+                                                           dump_buf=_dump)
+                          if _dump is not None:
+                            LAYER1_DUMP.append((self.layer_index, part.shape[0], w2, _dump))
+                            if ALL_LAYER_DUMP:
+                              LAYER_DUMPS.append((self.layer_index, part.shape[0], w2, _dump))
                           i += 1
                         else:
                           piece = packed_matmul_int8(part, weight, scales, w2, self.device,

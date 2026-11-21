@@ -244,6 +244,20 @@ buffer, so a last-write-wins dump read buffers that were never written. The repo
 divergence at layer 4" was that artefact (layer 4 is a 3-call layer; layer 6, which was equal, is a
 once-called layer). The corrected comparison uses first-wins and is in `k-split/layers2-*.npz`.
 
+### The allocated-but-unsplit gate: INVALID
+
+`SPLIT_ALLOC_ONLY=True` builds layer 1's split plan (private payload, planes, second task array)
+but executes `packed_matmul_int8_fused`. The gate fails:
+
+```
+step 0   ebb8622c407a8640  abs-sum 382678  max 16.7311  argmax 314
+GATE INVALID: greedy tokens 2/3, first divergence at step 1: reference 3712 vs this run 314
+```
+
+So building the split plan — **without executing it** — already perturbs the model. The split's
+arithmetic is exact (layer-1 dump, `max|diff| 0`); the defect is in the **allocation/schedule** the
+plan introduces, not the split execution. Log: `k-split/gate-alloc-only.log`.
+
 Only after that: re-gate `{1}`, then all 32, then a paired 3+3 and the 7-step run before any claim
 of 153.
 
