@@ -119,7 +119,10 @@ single dequantisation. Its own record (`~/oNPU/plan.md:1132-1134`):
 > two-task submission per projection raises decode submissions from 14,301 to 26,838.
 
 `ONPU_INT8_K_SPLIT` defaults off, is excluded from the ChatGLM recipe, and has no Qwen3.5 entry in
-`onpu/rockchip_options.py`; the published 153.451 run is 96 single `2560_4096` submits.
+`onpu/rockchip_options.py`. The 153.451 reproduction's own startup record
+(`ref-profile-repro/run.log`) prints **`"k_split_layers": 0, "grouped_split_layers": 0`**, and its
+`run.sh` exports no `ONPU_INT8_K_SPLIT`. That run therefore issues 96 single `2560_4096` submits;
+the split is not part of the reference's Qwen4B number at all.
 
 Consequences for this work:
 
