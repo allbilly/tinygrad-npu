@@ -211,6 +211,32 @@ If they are identical, the gate failure is outside layer 1 (downstream graph or 
 reference) and the split can be re-gated with confidence; if they differ, the model is feeding or
 consuming the split layer differently from the unsplit one, and that binding is the defect.
 
+### The 129-layer comparison
+
+All 129 Linears were dumped in the split arm (`K_SPLIT_DEPTHS={4096}`, `K_SPLIT_LAYERS=None`) and
+the control on the gate's prompt:
+
+```
+layers 129, equal 6/129
+first bad: layer 4 (1,2560) max|diff| 0.00516
+           layer 5 (1,2560) max|diff| 0.01004
+```
+
+Layer **1** — the first split layer — is bitwise equal, and so are layers 0, 2, 3. The first
+difference is at **layer 4**, which is **not** split (split indices are 1,5,9,...). The split kernel
+is therefore exonerated; the divergence is a tiny perturbation that appears in an **unsplit** layer
+after the split layer and then propagates.
+
+That is not consistent with a wrong GEMM. It is consistent with one of: a dump-alignment artefact
+(a layer called twice at m=1, where the cached plan keeps the first dump buffer), or a schedule/
+buffer effect induced by the split plan's presence. The next two checks decide:
+
+1. verify each layer is called once at m=1 in the decode step (duplicate keys would make the
+   "last write wins" dump stale);
+2. gate the **allocated-but-unsplit** arm: build the split plan but run layer 1 through the unsplit
+   branch. If it reproduces the tiny divergence, allocation/schedule is the cause; if it passes,
+   split execution is.
+
 Only after that: re-gate `{1}`, then all 32, then a paired 3+3 and the 7-step run before any claim
 of 153.
 
