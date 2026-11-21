@@ -2989,12 +2989,16 @@ The K-split's value was stated as "~1.3 ms (32 calls x 40 us)". The census has *
 `rockchip_linear_1_2560_4096`: 64 ffn_down 4096-deep tiles (two per layer), 24 `ssm_out` and 8
 `attn_output` (`decode-sublimits.md:113`, `steady-census-split.log`), plus 32 of
 `..._2560_1024`, which is ffn_down's third tile. Every one of the 96 has k=4096, so the split applies
-to all of them. At the measured 401.4 -> 353.4 us per call the lever is **4.61 ms**, 3.5x the figure
+to all of them. At the measured 401.4 -> 353.4 us per call the lever is **4.58 ms**, 3.5x the figure
 quoted, and it is the single largest row in the 6.10 ms gap.
 
 The wrong count was not an isolated slip: it was used in the same breath to conclude that 153.20
 "cannot come from this item" (159.295 - 1.3 = 158.0) and to decline building it. One sum over the
 census table would have contradicted it.
+
+Measured later: the two groupings (not this lever) took the certified 159.295 to **158.021**
+(`steady-fused2`), so M133's "153.20 cannot come from this item" was true of the lever but was used to
+imply the gap was unreachable; the groupings reached 1.3-1.7 ms of it.
 
 **Rules:** a call count is read from the census, never carried from memory; recompute a lever's total
 from that count before it is ranked, built, or declined.

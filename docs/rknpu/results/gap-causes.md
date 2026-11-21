@@ -14,9 +14,10 @@ specialisations, and all three are userspace.
 
 | | value | source |
 | --- | --: | --- |
-| certified decode, this tree | **159.295 ms/token** | `steady-clean8/report.json`, trials 159.30/159.35/158.91, `problems []` both levels |
+| **current decode, this tree** | **158.021 ms/token** | `steady-fused2/report.json`, trials 158.02/158.14/157.86, `problems []`, `valid True`, 12,789 submits |
+| previous certified base (pre-grouping) | 159.295 ms/token | `steady-clean8/report.json` |
 | reference decode | **153.20 ms/token** | reference tree, published |
-| gap | **+6.10 ms (1.0398x)**, `target_latency_met False` | |
+| gap now | **+4.82 ms (1.0314x)**, `target_latency_met False` | |
 
 The decomposition below uses **one** reference artefact, `results/ref-profile/report.json`
 (`native_execution.decode.profile`, per-token means of `ms/calls/46`), and one of ours,
@@ -37,10 +38,12 @@ not mixed in here.
 | **total** | **203** | **259** | **+56** |
 
 `12352 = 8192 + 4096 + 32 + 32`: the reference folds qkv, gate, and alpha/beta into one submit per
-GDN layer. At the measured ~25 µs fixed cost per submit (two-point fit, §5 of
-`decomposition-vs-ref.md`), 56 submits are **1.4–2.1 ms**. Both groupings are exact by construction —
-one fp32 scale per output row survives concatenation — so copying them is safe, not a numerical
-trade.
+GDN layer. **Landed and measured:** both groupings are implemented, bitwise-gated (`GATE OK`, `max|diff| 0`),
+and the submit count is now **203/token**, matching the reference exactly (12,789 = 203 x 63 in
+`steady-fused2`). The median moved **159.295 -> 158.021** (-1.27 ms against the certified base; the
+same-session control is not fully valid, so the paired figure is 1.3-1.7). The earlier 1.4-2.1 ms
+projection was therefore high; the measured effect is at its upper bound only if the control's clean
+trials (159.74) are used as the base.
 
 ## Cause 2 — the `2560×4096` GEMM is 26.1 GB/s here, ~30 GB/s there
 
@@ -57,11 +60,13 @@ This is the largest row and the one that decides the gap.
 Each call moves 10.49 MB of weights. Ours streams at 26.1 GB/s; theirs at ~30.
 
 **It is not the shape.** Both trees issue the same `n=2560, k=4096`, 96 times, one submit per call
-(their 203 = 32+24+96+32+10+9). There is no shape difference to copy here.
+(their 203 = 32+24+96+32+10+9). There is no shape difference to copy here. Nor is every 4096-deep
+call slow: the m=64 prefill rows at that depth are not, so the deficit is specific to
+`m=1, n=2560, k=4096`.
 
-**It is not the board.** Our own 2048-deep submit on the same width measures **176.7 µs**, i.e.
-29.7 GB/s — two of them (353.4 µs) land within 1.6 % of the reference's 347.9. The rate is reachable
-on this silicon and this driver; the 4096-deep command is what loses it.
+**It is not the board.** Our own 2048-deep submit on the same width measures **176.7 µs for
+5.24 MB**, i.e. **29.7 GB/s** — two of them (353.4 µs) land within 1.6 % of the reference's 347.9.
+The rate is reachable on this silicon and this driver.
 
 **Ruled out by measurement**, so it cannot be the cause: NPU clock (1 GHz under load, 63/63 samples),
 weight placement (2 MB-aligned vs offset, 400–402 vs 394 µs), registers (byte-identical, 31/31),
@@ -77,8 +82,10 @@ Until that is fixed, the 4.58 ms is not delivered.
 
 ## Cause 3 — host work scales with the call count
 
-Ours runs ~17 ms of host per token, the reference ~15.6 ms (device 138.66 + CPU 14.95 + copies 0.61
-= 154.22, the reference's own decode-step total). Fewer calls means fewer quantise / dequantise /
+Ours runs ~17 ms of host per token. From the one reference artefact this document uses,
+`ref-profile/report.json`: device 137.106 + CPU 14.860 + copies 0.619 = **152.585 ms/token**. (The
+138.66 / 14.95 / 0.61 / 154.22 figures belong to a different capture family and are not mixed in
+here.) Fewer calls means fewer quantise / dequantise /
 cache-sync pairs. This is a consequence of Cause 1, not an independent defect, which is why the two
 must not be added twice.
 
@@ -114,7 +121,8 @@ trials**. The control arm is not fully valid (one thermal trip), so the paired f
 not a single number. Submits fell to 12,789 = 203 x 63, exactly the reference's 203/token, and both
 groupings pass the bitwise gate.
 
-The honest bound: **~158.0 measured; ~153.5 with the split; 153.20 only if part of the lm_head row
-closes too.** Nothing in any measurement shows 153.20 is unreachable; the
+The honest bound: **158.021 measured. The split is a projection, not a booked gain** — it would put
+the median near **153.4** (-4.58 from 158.021), but `K_SPLIT_4096 = False` at HEAD and the in-model
+gate is INVALID. 153.20 additionally needs part of the lm_head row (+0.63). Nothing in any measurement shows 153.20 is unreachable; the
 obstacle is that the split — the only mechanism large enough to matter — has an unexplained in-model
 divergence.

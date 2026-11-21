@@ -37,7 +37,7 @@ Every row was measured on this board. "Refuted" means measured worse or neutral,
 | direct dispatch | neutral | |
 | position cache | 318 hits / 371,626 misses | |
 | second IOMMU domain | 0.30x | |
-| K-split (the variant measured here) | +53% | predates the shared-scale int32 variant, which is byte-equal (max int diff 0) and costed at **4.61 ms** from the per-shape table -- do not cite this row against that one |
+| K-split (the variant measured here) | +53% | predates the shared-scale int32 variant, which is byte-equal (max int diff 0) and costed at **4.58 ms** from the per-shape table -- do not cite this row against that one |
 | narrow tiling | worse | |
 | FFN pack kernels (three forms) | 22–31% slower | |
 
