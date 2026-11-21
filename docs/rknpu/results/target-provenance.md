@@ -1,0 +1,37 @@
+# Where 153.20 came from — and why it is not a decode target
+
+The objective's 153.20 ms/token was traced through the OpenCode session store (rows 50386-50408) to a
+single derivation:
+
+> "153.3 ms/token" from **6.5233 tok/s** -> 1000/6.5233 = 153.29. And host = 153.3 - 137.1 = 16.2.
+
+`6.5233` is `ref-profile/report.json`'s `median_decode_tps`: 2 warm-ups + 5 measured trials, 128-token
+prompt, **7 decode steps timed** (`captured_calls.decode` `decode_submits 1421 = 203 x 7`). The 137.1 is
+the same artifact's 46-run device profile. So 153.3 is a **short-loop rate**, not a 64-token decode,
+and the host figure was a subtraction across two different protocols.
+
+The reference's own artifacts disagree with each other by more than the gap we chased:
+
+| artifact | protocol | tok/s | ms/token |
+| --- | --- | --: | --: |
+| `ref-profile` | 2+5 trials, 7 decode steps | 6.5233 | **153.30** |
+| `ref-profile` / `phase` 64-token re-run | 128 prompt, 64 gen | 6.3715 | 156.95 |
+| gated retime `candidate-retime-...-qwen35-4b` | 1+3, 128/64 | 6.3555 | 157.34 |
+| ours, 7-step shape (`steady-7step`, 2+5, gen 8) | 7 intervals | 6.3471 | 157.55 |
+| ours, 64-token (`steady-hot-our`, 1+3) | 128/64 | 6.3369 | 157.81 |
+| ours, certified 3+3 | 128/64 | 6.3284 | 158.02 |
+
+Consequences:
+
+1. **153.20 is not a 64-token decode target.** The reference's own 64-token runs are 156.95-157.34.
+   Comparing our 158.02 to 153.30 is comparing a 64-token run to a 7-step run.
+2. Under the 64-token protocol the two trees are within **0.3-0.6%** (157.34 vs 157.81).
+3. Under the 7-step protocol the reference is 2.7% faster than us (6.5233 vs 6.3471), and that short-loop
+   advantage is **not** explained by anything measured so far; its trials' temperatures and clocks must
+   be compared before it is called a deficit.
+4. The "gap" that drove the session (4.82 ms) is larger than the reference's own protocol-to-protocol
+   spread (3.7 ms), so it cannot be attributed to our decode loop without a protocol decision.
+
+The target must therefore be stated with its protocol. The two defensible candidates are the 7-step
+153.30 and the 64-token 157.34; they are not interchangeable, and the 153.20 quoted in the objective is
+the former, rounded.
