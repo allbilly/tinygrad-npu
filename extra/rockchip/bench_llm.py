@@ -116,6 +116,9 @@ def main(*, replay_installed: bool = False) -> int:
     parser.add_argument("--oracle-prompt", type=pathlib.Path,
                         help="140-ID reference workload JSON; generate 64 outputs including the TTFT token")
     parser.add_argument("--pilot", action="store_true", help="record oracle clocks and temperature; never a target verdict")
+    parser.add_argument("--expect-submits", type=int, default=None,
+                        help="decode submits per token for this route. Default: the frozen control (259). "
+                             "A fused route must pass its own count (e.g. 203) or the run is invalid.")
     parser.add_argument("--thermal-band", nargs=2, type=float, metavar=("MIN_C", "MAX_C"),
                         help="predeclared timed band from the pilot, required for non-pilot oracle runs")
     parser.add_argument("--null-rounds", type=int, default=0, help="run this many full ABBA rounds with identical arms")
@@ -220,7 +223,7 @@ def main(*, replay_installed: bool = False) -> int:
         from npu_linear import packed_weight_bytes, prepare_linears, replace_linears
         from npu_linear import fuse_linears
         fused = fuse_linears(model)
-        print(f"fused {fused} qkv groups (gate/up deliberately not fused)", flush=True)
+        print(f"fused {fused} groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)", flush=True)
         npu_linears = replace_linears(model)
         prepare_linears(model)
         npu_bytes = packed_weight_bytes(model)
@@ -361,7 +364,8 @@ def main(*, replay_installed: bool = False) -> int:
             prefill_samples, decode_samples = samples[:split+1], samples[split-1:]
             problems = []
             if elapsed is None: problems.append(f"expected {n_out} non-stop outputs, got {len(generated)}")
-            if (prefill["submits"] <= 0 or decode["submits"] != (n_out - 1) * dm.CONTROL_SUBMITS_PER_STEP
+            expected_submits = (args.expect_submits or dm.CONTROL_SUBMITS_PER_STEP) * (n_out - 1)
+            if (prefill["submits"] <= 0 or decode["submits"] != expected_submits
                 or decode["fused_submits"] != decode["submits"]):
                 problems.append("unexpected NPU submit counts for the frozen control route")
             if not args.pilot and band:
@@ -520,9 +524,14 @@ def main(*, replay_installed: bool = False) -> int:
             # (4-7) with identical NPU work, so a report without this cannot be compared.
             "affinity": sorted(os.sched_getaffinity(0)),
             "pin_error": dm.PIN_ERROR,
+            "expect_submits_per_step": args.expect_submits or dm.CONTROL_SUBMITS_PER_STEP,
             "clocks_end": clocks_end,
             "total_seconds": round(time.time() - started, 1),
         }
+        # A trial's problems must reach the top level: the fused run reported problems=[] while every
+        # trial carried a thermal trip and a submit-count mismatch. A report whose headline hides its
+        # own invalidators is worse than no report (mistake.md M116/M134).
+        report["problems"] = sorted({f"{t.get('arm', 'trial')}: {p}" for t in trials for p in t.get("problems", [])})
         (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         return report
 
