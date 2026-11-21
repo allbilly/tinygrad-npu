@@ -795,14 +795,27 @@ class GatedDeltaNetBlock(FFNBlock):
 
     # input processing
     x = x.half()
-    _qg = self.attn_qkv_gate(x) if hasattr(self, "attn_qkv_gate") else None
+    # qkv+gate and alpha/beta as one 12352 GEMM when `fuse_linears` ran; slicing reproduces both
+    # exactly, since every output row keeps its own scale.
+    _combined = self.attn_qkv_gate_ab(x) if hasattr(self, "attn_qkv_gate_ab") else None
+    if _combined is not None:
+      _qg = _combined[..., :self._qkv_gate_ab_split]
+    elif hasattr(self, "attn_qkv_gate"):
+      _qg = self.attn_qkv_gate(x)
+    else:
+      _qg = None
     out_gate = ((self.ssm_g(x) if hasattr(self, "ssm_g") else self.ssm_g_b(self.ssm_g_a(x))) if is_kda
                 else (_qg[..., self._qkv_gate_width:] if _qg is not None else self.attn_gate(x)))
     out_gate = out_gate.reshape(B, T, self.num_v_heads, self.head_v_dim)
     # ssm_alpha+ssm_beta are fused to one n=64 GEMM when `fuse_linears` ran (2 submits -> 1 per
     # layer); slicing reproduces the two tensors exactly, since each output row keeps its own scale.
-    if hasattr(self, "ssm_alpha_beta"):
+    if _combined is not None:
+      _ab, _w = _combined[..., self._qkv_gate_ab_split:], self._alpha_beta_width
+    elif hasattr(self, "ssm_alpha_beta"):
       _ab, _w = self.ssm_alpha_beta(x), self._alpha_beta_width
+    else:
+      _ab = None
+    if _ab is not None:
       beta, alpha = _ab[..., :_w].sigmoid().reshape(B, T, self.num_v_heads), _ab[..., _w:]
     else:
       beta = self.ssm_beta(x).sigmoid().reshape(B, T, self.num_v_heads)

@@ -1,5 +1,12 @@
 # Plan — reach 153.20 ms/token on Qwen3.5-4B decode
 
+> **Current state — the status paragraph below is the pre-159 plan and is historical.**
+> Certified decode is **159.295 ms/token** (`docs/rknpu/results/steady-clean8/report.json`, trials
+> 159.30/159.35/158.91, `problems []` at trial and top level), committed at `95d68684d`.
+> Reference 153.20 gives a gap of **+6.10 ms (1.0398x)**. The causal decomposition, with the
+> artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
+> below is a pre-split capture and is not the current number.
+
 **Status: no decode speedup is banked. The 4-way split of seven 512-context CPU kernels was measured
 and then reverted, but its A/B verdict is *invalid*, not refuted: in `results/ab-thread-split.log` the
 control arm also fired the transform (`hits {'E_1024_4': 2, 'E_262144_4': 2, 'E_3072_3': 1,

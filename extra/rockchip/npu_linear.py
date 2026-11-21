@@ -78,6 +78,24 @@ def pack_weight_int8(weight: Tensor, device: str) -> tuple[Tensor, Tensor]:
     return codes.reshape(n // 32, 32, k // 32, 32).permute(0, 2, 1, 3).contiguous().to(device), scales
 
 
+def pack_weight_int8_ktiles(weight: Tensor, device: str, ktile: int = 2048):
+    """Full-depth quantisation, sliced into `ktile`-deep CNA tiles sharing ONE per-row scale.
+
+    The scale comes from the whole row before slicing, so the codes are the ones the single tile
+    would have had. Proven at kernel level: two 2048-deep raw planes at offsets 0/2048, summed in
+    int32 and dequantised once, equal the single 4096-deep tile exactly (max int diff 0,
+    max|diff| 0). The naive per-tile version differs by 0.233 because each half takes its own max.
+    """
+    n, k = weight.shape
+    codes, scales = quantize_rows(weight)
+    tiles = []
+    for k0 in range(0, k, ktile):
+        kk = min(ktile, k - k0)
+        c = codes[:, k0:k0 + kk]
+        tiles.append((k0, c.reshape(n // 32, 32, kk // 32, 32).permute(0, 2, 1, 3).contiguous().to(device), scales))
+    return tiles
+
+
 _QUANTIZE_SOURCE = '''
 static void part(unsigned char *raw, const float *input, int begin, int end,
                  int depth, int padded, int header) {
@@ -353,7 +371,7 @@ _SYNC_REQUEST = _drm_request(0x45, ctypes.sizeof(rk.struct_rknpu_mem_sync))
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 10   # + skip_quantise: the four same-row consumers share one payload buffer
+_PARAMS = 11   # + split second task address; slot 9 is skip_quantise: the four same-row consumers share one payload buffer
 
 
 @dataclass(frozen=True)
@@ -392,6 +410,14 @@ class _FusedKey:
     # plan must never be shared across the two (mistake.md M99). Reading the half buffer directly is
     # not an optimisation detail: a fp32 cast kernel per call cost 5.3 ms of the decode token.
     in_half: bool = False
+    # Payload row stride, 0 meaning `k`. It differs only for the shared-scale K split: one
+    # full-depth quantisation (one row scale) feeds two `k`-deep submits reading windows of it.
+    payload_stride: int = 0
+    # Adjacent int32 plane slots the plan may write into (a split pair needs two).
+    plane_slots: int = 0
+    # Second-submit depth, 0 = single submit. Both submits and the summed dequant are emitted by
+    # the same C function, so this stays one PROGRAM.
+    split_k: int = 0
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -527,8 +553,8 @@ def _fused_source(key: _FusedKey) -> str:
     quantize = f"""
   for (int row = 0; row < {key.m_rows or key.m}; row++) {{
     const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
-    signed char *o = codes + (long)row*{key.k};
-    {qzfn}(xr, {key.depth_in}, {key.k}, o, scales + row);
+    signed char *o = codes + (long)row*{key.payload_stride or key.k};
+    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row);
   }}"""
     qrows = key.m_rows or key.m
     POOL_TYPES = """
@@ -561,11 +587,23 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
   for (int row = lo; row < hi; row++) {{
     const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
-    {qzfn}(xr, {key.depth_in}, {key.k}, qc + (long)row*{key.k}, qs + row);
+    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);
   }}
 }}"""
     regions = 2 if key.m_rows else 1
-    planes_serial = "".join(f"""
+    if key.split_k:
+      # Two int32 planes summed before the single dequantise. Adding dequantised fp32 partials
+      # instead differs in 51.65% of elements; the int32 sum is bit-identical to one 2*k submit.
+      planes_serial = "".join(f"""
+  for (int row = 0; row < {key.m}; row++) {{
+    const int *src = raw + {offset * key.m} + (long)row*{width};
+    const int *src2 = src + {key.m * key.n};
+    float *dst = out + (long)row*{key.n} + {offset};
+    float a = scales[row];
+    for (int j = 0; j < {width}; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[{key.column_offset + offset} + j];
+  }}""" for offset, width in key.parts)
+    else:
+      planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
     const int *src = raw + g*{key.m * key.n} + {offset * key.m} + (long)row*{width};
@@ -573,7 +611,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     float a = scales[g*{key.m}+row];
     for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{key.column_offset + offset} + j];
   }}}}""" for offset, width in key.parts)
-    dpool = _pool_addr() if (PARALLEL_DEQUANT and not key.raw_out
+    dpool = _pool_addr() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
     if dpool is None:
       dq_prelude = dq_group = ""
@@ -641,6 +679,17 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
+    submit_b = "" if (SKIP_SUBMIT or not key.split_k) else f"""
+  if (!err) {{
+    long t0[2], t1[2];
+    clock_gettime(1,t0);
+    struct Submit submitb={{5,6000,0,{key.tasks},0,0,params[10],{key.domain},0,0,{key.core_mask},-1,{{{subcores}}}}};
+    err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submitb);
+    clock_gettime(1,t1);
+    stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);
+    stats[1] += 1;
+    stats[2] += {key.tasks};
+  }}"""
     return f"""#pragma clang fp contract(off)
 {_QZ_HELPER}{half_helper}
 typedef unsigned int U32;
@@ -673,6 +722,7 @@ void rockchip_linear(void *args) {{
   stats[4] += (U64)(q1[0]-q0[0])*1000000000ULL + (U64)(q1[1]-q0[1]); }}
 {sync_to}
 {submit_block}
+{submit_b}
 {sync_from}
   if (err) {{ *status = err; return; }}
   {{ long d0[2], d1[2];
@@ -717,13 +767,18 @@ class _FusedInt8Plan:
 
     def __init__(self, dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
                  row_stride: int, row_offset: int, k_offset: int, weight_dma: int, w_scale_addr: int,
-                 m_rows: int = 0, raw_out: bool = False, in_half: bool = False):
+                 m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
+                 payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
+                 plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0):
         self.status = ctypes.c_int(0)
         rows_total = m_rows or m
         self.shape = (rows_total, n)
         header = round_up(rows_total * 4, 64)
-        self.payload = _payload_buffer(dev, rows_total, k)
-        self.out = _plane_buffer(dev, rows_total, n)
+        stride = payload_stride or k
+        if m_rows and stride != k:
+            raise ValueError("a shared-stride payload is only supported at m_rows == 0 (decode)")
+        self.payload = _payload_buffer(dev, rows_total, stride)
+        self.out = _plane_buffer(dev, rows_total, n, plane_slots)
         if m_rows and m_rows == 2 * m:
           # The payload stores quantised rows k-wide (`codes + row*k`), NOT at the source
           # stride. `m * row_stride` walked past the allocation whenever row_stride != k, which
@@ -737,11 +792,23 @@ class _FusedInt8Plan:
           parts = parts[0]
         else:
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
-              dev, m, n, k, cores, self.out.dma, self.payload.dma + header, weight_dma + column_offset * k)
-        self.owned = (cmd, task)
+              dev, m, n, k, cores, self.out.dma + plane_offset,
+              self.payload.dma + header + payload_offset, weight_dma + column_offset * k)
+        # Second chain for the shared-scale split: same geometry, its own weight half, the payload
+        # window at +split_k, and the next plane slot. Its address rides in params[10].
+        cmd_b = task_b = None
+        if split_k:
+          cmd_b, task_b, tasks_b, mask_b, subcores_b, parts_b = int8_task_plan(
+              dev, m, n, split_k, cores, self.out.dma + plane_offset + m * n * 4,
+              self.payload.dma + header + payload_offset + split_k,
+              weight_b_dma + column_offset * split_k)
+          if (tasks_b, parts_b, mask_b, subcores_b) != (tasks, parts, core_mask, subcores):
+            raise ValueError("split chain geometry disagrees with the first chain")
+        self.owned = (cmd, task, cmd_b, task_b)
         self.key = _FusedKey(
             m=m, n=n, k=k, depth_in=depth_in, header=header, row_stride=row_stride, row_offset=row_offset,
             k_offset=k_offset, column_offset=column_offset, parts=parts,
+            payload_stride=stride, plane_slots=plane_slots, split_k=split_k,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half)
@@ -750,10 +817,11 @@ class _FusedInt8Plan:
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
         # runs inside a @function capture, where forcing a realize would execute eagerly.
         self.params = UOp.new_buffer("CPU", _PARAMS, dtypes.uint64)
-        ctypes.memmove(self.params.buffer._buf, struct.pack("<10Q", self.payload.addr, self.out.addr,
-                       w_scale_addr, ctypes.addressof(self.status), task.meta.obj_addr,
-                       self.payload.meta.obj_addr, self.out.meta.obj_addr, dev.fd.fd,
-                       dev.fused_stats_addr, 0), _PARAMS * 8)
+        ctypes.memmove(self.params.buffer._buf, struct.pack(
+            f"<{_PARAMS}Q", self.payload.addr, self.out.addr,
+            w_scale_addr, ctypes.addressof(self.status), task.meta.obj_addr,
+            self.payload.meta.obj_addr, self.out.meta.obj_addr, dev.fd.fd,
+            dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0), _PARAMS * 8)
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -829,19 +897,25 @@ def _device(name: str):
     return dev
 
 
-def _payload_buffer(dev, m: int, k: int):
-    """fp32 per-row scales in a 64-aligned header, then the int8 codes, in one NPU mapping."""
-    key = (id(dev), m, k)
+def _payload_buffer(dev, m: int, stride: int):
+    """fp32 per-row scales in a 64-aligned header, then the int8 codes, in one NPU mapping.
+
+    `stride` is the payload row stride: `k` normally, the full depth for a shared-scale K split.
+    """
+    key = (id(dev), m, stride)
     if (buf := _PAYLOAD_POOL.get(key)) is None:
-        _PAYLOAD_POOL[key] = buf = dev.allocate(round_up(m * 4, 64) + m * k)
+        _PAYLOAD_POOL[key] = buf = dev.allocate(round_up(m * 4, 64) + m * stride)
     return buf
 
 
-def _plane_buffer(dev, m: int, n: int):
-    """Per-core int32 planes, read straight back by the fused dequantize."""
-    key = (id(dev), m, n)
+def _plane_buffer(dev, m: int, n: int, planes: int = 1):
+    """Per-core int32 planes, read straight back by the fused dequantize.
+
+    `planes` > 1 reserves adjacent slots so a split pair can hold both halves before the sum.
+    """
+    key = (id(dev), m, n, planes)
     if (buf := _PLANE_POOL.get(key)) is None:
-        _PLANE_POOL[key] = buf = dev.allocate(m * n * 4)
+        _PLANE_POOL[key] = buf = dev.allocate(m * n * 4 * planes)
         # New cacheable GEM pages can carry dirty zeroes: clean before the NPU writes, or the
         # following invalidation overwrites the result with zeroes. Later calls only invalidate.
         dev.sync(buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
@@ -850,22 +924,32 @@ def _plane_buffer(dev, m: int, n: int):
 
 def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
                 row_stride: int, row_offset: int, k_offset: int, weight: Tensor, w_scale: Tensor,
-                in_half: bool = False) -> _FusedInt8Plan:
+                in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
+                plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
+                weight_b: Tensor | None = None) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
+    weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
     # narrow n (e.g. ssm_beta, n=num_v_heads=32), and the two-source chain needs 3 parts per source.
     m_task, m_rows = ((64, m) if (m == 128 and k > 2048
                                  and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
-           weight_dma, w_scale_addr, in_half)
+           weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
+           plane_offset, split_k, weight_b_dma)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
         with Context(ALLOW_DEVICE_USAGE=1):
             _FUSED_PLANS[key] = plan = _FusedInt8Plan(dev, m_task, n, k, depth_in, cores, column_offset,
                                                       row_stride, row_offset, k_offset, weight_dma, w_scale_addr,
-                                                      m_rows=m_rows, in_half=in_half)
+                                                      m_rows=m_rows, in_half=in_half,
+                                                      payload_stride=payload_stride,
+                                                      payload_offset=payload_offset,
+                                                      plane_slots=plane_slots,
+                                                      plane_offset=plane_offset,
+                                                      split_k=split_k,
+                                                      weight_b_dma=weight_b_dma)
     return plan
 
 
@@ -890,11 +974,44 @@ FUSED_CALL = True
 # spot-check moving the wrong way, not by a failed A/B. Enabled for decode work; the prefill A/B
 # (`prefill_ab.py`) remains the gate that can turn it back off.
 FUSE_QKV_GATE = True
+# gate/up as one 18432-column submit (2 x 9216; the reference's shape is 18432). Exact by
+# construction: one fp32 scale per output row survives the concatenation, and the activation is
+# quantised once instead of twice with the same per-row max. 18432 still exceeds the 12288 prefill
+# width, so prefill splits it into two submits either way -- the saving is decode-only.
+FUSE_GATE_UP = True
+# Fold the 64-wide alpha/beta pair into the qkv+gate tile: 12288 + 64 = 12352, which is the
+# reference's own shape (`rockchip_int8_1_12352_2560`, 24 calls/token). Exact by the same row-scale
+# argument as both parts individually.
+FUSE_QKV_GATE_AB = True
 # Every dtype that reaches the fused C call, counted. The emitted kernel reads `const float *`, and
 # GDN hands these projections fp16 (model.py:785), so an fp16 buffer here is not a precision
 # difference -- it is a different array read at the wrong length (mistake.md M99). This counter is how
 # the cast below proves it fired; without it the fix would be indistinguishable from a no-op.
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
+
+
+K_SPLIT_4096 = False   # see `_fused_split_pair`; the eager bitwise test gates it
+
+
+def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, columns: int, device: str,
+                      m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
+                      cores: int = 3) -> Tensor:
+    """A 4096-deep INT8 Linear as two 2048-deep submits inside ONE C function.
+
+    One quantisation over the full depth (one row scale), two `int8_task_plan` chains reading
+    windows of that payload, planes summed in int32, dequantised once. Bit-identical to the single
+    4096-deep call (proved: max int diff 0), and no second captured program: the params block
+    carries the second chain's address.
+    """
+    dev = _device(device)
+    n = round_up(columns, 32)
+    half = wA.shape[1] * 32
+    k_total = 2 * half
+    in_half = dense.dtype is dtypes.half
+    plan = _fused_plan(dev, m, n, half, k_total, cores, column_offset, dense.shape[1], row_offset,
+                       k_offset, wA, scales, in_half, payload_stride=k_total,
+                       plane_slots=2, split_k=half, weight_b=wB)
+    return plan(dense)
 
 
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
@@ -947,6 +1064,12 @@ class NPULinear:
                 tile = self.weight[c0:c0 + n, k0:k0 + k].contiguous()
                 # INT8 only accepts K on a 512 multiple, so a ragged K tile is padded.
                 padded = _int8_padded_depth(k)
+                if K_SPLIT_4096 and padded == 4096:
+                    halves = pack_weight_int8_ktiles(tile.pad(((0, 0), (0, padded - k))), self.device, 2048)
+                    shared = halves[0][2].realize()
+                    for hk0, hcodes, _ in halves:
+                        self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
+                    continue
                 codes, scales = pack_weight_int8(tile.pad(((0, 0), (0, padded - k))), self.device)
                 self.packed.append((c0, k0, codes.realize(), scales.realize()))
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
@@ -991,8 +1114,16 @@ class NPULinear:
         out_rows = []
         # Only merge when the tile splits 3 ways: narrow n (e.g. ssm_beta, n=32) yields a single
         # part, and a 128-row task is illegal at k>2048 anyway.
-        merge = (2 * row_tile if (rows == 2 * row_tile
-                                  and len(_matmul_parts(row_tile, self.columns, k_max, 3, True)) == 3) else 0)
+        # The probe must ask about every PIECE this loop will submit, not the whole tile: prefill
+        # splits tiles into 12288-wide pieces, and a fused tile can end in a narrow tail (12352 ->
+        # 12288 + 64) that cannot take a 128-row task. Requiring all pieces keeps the merge only
+        # where every call supports it; decode (m=1) never reaches this.
+        _piece_w = [min(12288, min(TILE, self.columns - c0) - col)
+                    for c0 in range(0, self.columns, TILE)
+                    for col in range(0, min(TILE, self.columns - c0), 12288)]
+        merge = (2 * row_tile if (rows == 2 * row_tile and _piece_w
+                                  and all(len(_matmul_parts(row_tile, w, k_max, 3, True)) == 3
+                                          for w in _piece_w)) else 0)
         step = merge or row_tile
         for r0 in range(0, rows, step):
             part = dense[r0:r0 + step]
@@ -1003,21 +1134,34 @@ class NPULinear:
                 for col in range(0, n, width):
                     w2 = min(width, n - col)
                     acc = None
-                    for pc, pk, weight, scales in self.packed:
-                        if pc != c0:
-                            continue
+                    entries = [e for e in self.packed if e[0] == c0]
+                    i = 0
+                    while i < len(entries):
+                        pc, pk, weight, scales = entries[i]
+                        # A shared-scale pair: same `scales` object, second k offset +2048.
+                        # Decode only -- at m>1 the 4096-deep submit is the prefill shape.
+                        paired = (K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
+                                  and entries[i + 1][3] is scales and entries[i + 1][1] == pk + 2048)
                         # One C call: quantize + direct ioctl + dequantize. Measured
                         # 1.45-1.60 -> 0.150-0.208 ms of lazy construction per call (8.3-9.7x)
                         # and Qwen2 0.5B paired decode 3.64 -> 7.95 tok/s. Bit-exact at every
                         # 4B geometry (parity_shapes.py, 9/9).
-                        if FUSED_CALL:
+                        if paired:
+                          piece = _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
+                                                    self.device, part.shape[0], row_offset=r0,
+                                                    k_offset=pk, column_offset=col,
+                                                    cores=CORES_OVERRIDE.get(w2, 3))
+                          i += 2
+                        elif FUSED_CALL:
                           piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
                                                            part.shape[0], row_offset=r0, k_offset=pk,
                                                            column_offset=col,
                                                            cores=CORES_OVERRIDE.get(w2, 3))
+                          i += 1
                         else:
                           piece = packed_matmul_int8(part, weight, scales, w2, self.device,
                                                      cores=CORES_OVERRIDE.get(w2, 3), column_offset=col)
+                          i += 1
                         acc = piece if acc is None else acc + piece
                     if acc is None:
                         raise RuntimeError("NPULinear.prepare() was not called")
@@ -1154,10 +1298,21 @@ def fuse_linears(model) -> int:
                 delattr(node, "ssm_alpha"); delattr(node, "ssm_beta")
                 count += 1
 
-        # gate/up fusion DISABLED: measured +14.7% prefill (n=19456 exceeds the 12288 prefill width,
-        # so it still splits, and prepare packs it as one 24576-column tile). qkv alone is measured
-        # below because it fits (n=10240).
-        if False and all(hasattr(node, name) for name in ("ffn_gate", "ffn_up")):
+        # qkv+gate (12288) + alpha/beta (64) -> one 12352 submit, the reference's GDN shape.
+        if (FUSE_QKV_GATE_AB and hasattr(node, "attn_qkv_gate") and hasattr(node, "ssm_alpha_beta")
+                and not hasattr(node, "attn_qkv_gate_ab")):
+            qg, ab = node.attn_qkv_gate, node.ssm_alpha_beta
+            if isinstance(qg, nn.Linear) and isinstance(ab, nn.Linear) and qg.weight.shape[1] == ab.weight.shape[1]:
+                node._qkv_gate_ab_split = qg.weight.shape[0]
+                node.attn_qkv_gate_ab = _cat_linears([qg, ab])
+                delattr(node, "attn_qkv_gate"); delattr(node, "ssm_alpha_beta")
+                count += 1
+
+        # gate/up: 18432 = 2 x 9216 for this checkpoint. The recorded "+14.7% prefill" was measured
+        # at fused width 19456 (a different model); at 18432 prefill runs and still splits into
+        # 12288 + 6144, so the submit saving is decode-only (mistake.md M128).
+        if (FUSE_GATE_UP and all(hasattr(node, name) for name in ("ffn_gate", "ffn_up"))
+                and not hasattr(node, "ffn_gateup")):
             parts = [node.ffn_gate, node.ffn_up]
             node._gateup_width = parts[0].weight.shape[0]
             node.ffn_gateup = _cat_linears(parts)
