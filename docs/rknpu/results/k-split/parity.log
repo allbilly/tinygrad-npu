@@ -1,0 +1,6 @@
+PASS  1 raw planes: A+B == 4096-deep plane  max int diff 0
+PASS  2 fused C, fp32, k_offset 0 (shipped decode case)  max|diff| 0
+PASS  3 fused C, fp16, k_offset 4096, stride 9216 (ffn_down)  max|diff| 0
+PASS  4 whole NPULinear, split on vs off (2560x9216)  max|diff| 0
+
+4/4 levels pass
