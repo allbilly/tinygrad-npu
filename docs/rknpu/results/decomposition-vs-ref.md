@@ -1,10 +1,15 @@
 # Decode: ours vs the reference, per component and per kernel
 
-Reference: **153.20 ms/token** (`6.525 tok/s`), measured on this board by `extra/rockchip/run_ref.py`
-— `docs/rknpu/results/threadsplit/ref-oracle.log`: 140 templated prompt tokens, context 512,
-1 warm-up + 3 measured, 79.5–84.1 °C.
+Reference: **153.451 ms/token** (`6.5167 tok/s`, 7-step, reproduced with the verbatim `ref-profile`
+recipe — `ref-profile-repro/report.json`, command in `reproduce-153.md`). The 64-token gated
+artifact is **157.344**. The old 153.20 headline is a 7-step figure, not a 64-token one.
 
-Working plan and current status: **`plan.md`**. This file is the evidence record for the numbers.
+> **This is the pre-fusion evidence record.** Its component and per-kernel rows were captured on the
+> 175.14 ms/token tree, before the `18432` and `12352` groupings and before the post-fusion submit
+> census. The current decomposition is `decomposition-inmodel.md` (203 submits/token, +4.120 ms);
+> sections 5-6 are redirected there. Do not quote a total from this file as current.
+
+Working plan and current status: **`plan.md`**.
 
 ## 0. Read this before quoting anything below
 

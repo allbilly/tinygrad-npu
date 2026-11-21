@@ -38,7 +38,9 @@ depth `{4096}`, private split buffers, `K_SPLIT_LAYERS` as below.
 | `{1}` | `0d7c1118a043e85a` | 377059 | INVALID |
 
 The 32 depth-4096 linears are construction indices `1,5,9,...,125` (129 linears total). One split
-layer changes the logits by ~1.4% in abs-sum; the greedy token diverges only at step 2.
+layer changes the logits by ~1.4% in abs-sum; the greedy token diverges only at step 2. The control
+and `{1}` arms are logged (`k-split/gate-control.log`, `k-split/gate-split1.log`); the intermediate
+bisect arms are recorded in this table only and are not claimed as artefacts.
 
 Ruled out by measurement, in this tree state:
 
@@ -48,17 +50,17 @@ Ruled out by measurement, in this tree state:
 - `PAYLOAD_REUSE=False`: **no-op** — `_row_key` returns `None` unconditionally, so this switch
   never executed and excluded nothing (M138).
 
-## 3. Probe: the split is self-consistent, the unsplit is not equal to it
+## 3. Probe: the split is self-consistent; the off arm was invalid
 
-The probe now runs with `K_SPLIT_LAYERS={1}`, `SPLIT_PROBE=True`, private buffers for the split
-plan, and a params[11] dump of the dequantised output. It compares, after the forward:
+The probe runs with `K_SPLIT_LAYERS={1}`, `SPLIT_PROBE=True`, private buffers for the split plan,
+and a params[11] dump of the dequantised output. It compares, after the forward:
 
 1. the two int32 planes against `W @ codes` from the payload **the split itself read**;
 2. the C's dequantised output against `planes * a_scale * w_scale` (host);
-3. the **deferred off arm**: `packed_matmul_int8_fused` on the **same realized activation**, run
+3. a **deferred off arm**: `packed_matmul_int8_fused` built on the construction-time `dense` tensor
    after the forward (the off arm cannot run inside the `@function` capture).
 
-Result for layer 1's real activation:
+Result for layer 1:
 
 ```
 SPLIT_PROBE layer=1 n=2560 scale=0.0155481054
@@ -66,23 +68,68 @@ SPLIT_PROBE layer=1 n=2560 scale=0.0155481054
   output==expected True max|diff|=0
   unsplit==split    False max|diff|=0.263119
   unsplit==host     False
+  act scale split=0.0155481054 off=0.0156403799 equal=False
+  codes unequal=487/4096 first=0
 ```
+
+Log: `k-split/probe-payloaddiff.log`.
 
 Reading:
 
-- The split's GEMM, sum and dequant are **exactly** the arithmetic the host predicts from the
-  payload the split used. Its own chain is not the defect.
-- The **unsplit** kernel, on the same activation, produces something else (`0.263` max difference,
-  ~1.4% of an output of magnitude ~18 — the same order as the gate's abs-sum change).
-- `unsplit==host False` says the difference is already in the **activation quantisation**: the
-  unsplit does not use the split's codes (or scale), or vice versa.
-- The control gate says the **unsplit** arm is the one that matches the frozen reference. So the
-  split's payload is the diverging input, not its GEMM.
+- `planes==expected` and `output==expected` prove only that the split's GEMM, sum and dequant are
+  consistent with the payload the split itself used. They do not prove the split equals the unsplit.
+- The `unsplit==split` and `unsplit==host` lines are **invalid as a comparison**. The payload diff
+  added after that run shows the off arm's activation scale is **0.0156403799** against the split's
+  **0.0155481054**, with **487/4096** codes differing from index 0. The deferred arm read a
+  different activation (the construction-time tensor, not the replay buffer), so `0.263119` is two
+  activations, not two GEMMs.
+- Therefore the earlier "input side" localisation is **withdrawn**. The gate still says the split
+  changes the logits; the probe no longer says where.
 
-So the remaining defect is on the split's **input side**: the row scale and/or the codes written
-for the 4096-deep payload. The probe's `expected` is built from those same codes, which is why
-"planes==expected" passed while the model diverged; the comparison that breaks the circularity is
-the deferred unsplit arm.
+The corrected probe must compare against the activation the split actually consumed: dump the input
+floats inside the split's C (or materialise a host tensor from that dump) and verify the scale
+matches before comparing outputs.
+
+The reference precedent in section 3b still stands independently: the construction can be exact, and
+the reference's own implementation delivers it as two separate programs with per-part payload copies.
+
+For Qwen3.5-4B specifically, the reference's recorded retime receipt
+(`candidate-retime-20261117-qwen35-4b/receipt.json`) shows:
+
+- no `ONPU_INT8_K_SPLIT` in the command or in the 41-key effective environment;
+- `metrics.measured_ids_identical: true`, which compares the **three measured runs with each other**,
+  not against a stock or reference path;
+- `timing_validity: PASS`.
+
+So its Qwen4B number is **timing-valid, not bitwise-certified**, and its split is off. It has no
+bitwise parity problem there because it runs neither the split nor a bitwise gate; our
+`decode_gate --bitwise` is stricter than the reference's own acceptance.
+
+## 3b. Reference precedent: its split is exact, and rejected for speed
+
+The reference tree has the same construction. `tinygrad/llm/kernels/rockchip_int8.py` splits a padded
+depth into K<=2048 parts when `ONPU_INT8_K_SPLIT` is set, reuses the full-depth quantisation scale,
+copies the payload header plus the part's codes into a stand-alone payload per part
+(`_split_payload`), runs one `raw_int8_matmul` program per part, and sums the int32 tensors before a
+single dequantisation. Its own record (`~/oNPU/plan.md:1132-1134`):
+
+> The exact INT8 K-split candidate was measured against a fresh ChatGLM3-6B control ... **Generated
+> IDs match exactly**, but the candidate is slower: TTFT 2792 ms versus 2750 ms, prefill proxy 45.8
+> versus 46.5 tok/s, decode 3.619 versus 3.708 tok/s. **K-split arithmetic is correct**; the extra
+> two-task submission per projection raises decode submissions from 14,301 to 26,838.
+
+`ONPU_INT8_K_SPLIT` defaults off, is excluded from the ChatGLM recipe, and has no Qwen3.5 entry in
+`onpu/rockchip_options.py`; the published 153.451 run is 96 single `2560_4096` submits.
+
+Consequences for this work:
+
+- The construction **can** be bitwise-exact; the reference measured exact IDs. Our INVALID gate is
+  therefore a **delivery** difference, not an arithmetic one.
+- The reference delivers it as two separate programs with per-part payload copies; ours is one fused
+  C function with two submits into one payload. That is the first place to look.
+- The reference's split lost on **speed** (submissions nearly doubled). Ours is measured at 353.4 us
+  vs 403.4, so it wins on this row — but only an in-model measurement after the gate passes proves
+  it, which is why the gate is not optional.
 
 ## 4. Next discriminator
 

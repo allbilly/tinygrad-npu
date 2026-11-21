@@ -1,5 +1,11 @@
 # Large delta rows, one by one: source and measured decomposition
 
+> **All "ours" figures below are pre-fusion captures** (283/259 submits, 173-176 ms instrumented
+> walls). The shipped tree is **203 submits/token** at **158.021 ms/token** certified. The
+> `ffn_down 2560x4096` row is **+4.901 ms** in the current decomposition (403.4 us ours vs 352.3 us
+> reference), not +5.72, and the next action is not a driver trace — see
+> `decomposition-inmodel.md`. The per-kernel rows remain valid as readings of their own captures.
+
 Ours: four gated captures of the same workload. Three of them (`fast3`, `split3`, `chained`) carry
 283 submits / 801 tasks in the fast state (`cal` 5.37-5.38) with the memory gate passing on both
 sides; the `qkv` capture is structurally different (259 submits / 729 tasks) and read `cal 6.49`
@@ -49,7 +55,7 @@ stand on their own captures: 2.465 -> 0.898 ms, and the 2.052 ms cast kernel abs
 
 | row | ours | ref | delta | status |
 | --- | --: | --: | --: | --- |
-| device `ffn_down` 2560x4096 | 39.68 | 33.96 | **+5.72** | open, needs driver visibility |
+| device `ffn_down` 2560x4096 | 39.68 | 33.96 | **+5.72** (pre-fusion; current **+4.901**) | superseded: 403.4 vs 352.3 us, `decomposition-inmodel.md` |
 | elementwise family | 13.73 | 8.34 | **+5.39** | decomposed, split measured per kernel, reach unknown |
 | attention (post-change, kernel-level) | 0.898 | 0.45 | +0.45 | open: wall unresolved |
 | GDN scan | 5.94 | 4.16 | +1.78 | open, identical source |
@@ -58,7 +64,7 @@ stand on their own captures: 2.465 -> 0.898 ms, and the 2.052 ms cast kernel abs
 
 ---
 
-## 1. `ffn_down` 2560x4096 — +5.72 ms, excess per submit unattributed
+## 1. `ffn_down` 2560x4096 — pre-fusion +5.72; current +4.901, attributed to the row
 
 32 Linears per token (`ssm_out` x24, `attn_output` x8) of shape `(2560, 9216)`. `K_TILE = 4096` is a
 hard CBUF limit, so each Linear is **three K-tiles** -- 4096, 4096, 1024 -- and 32 x 3 = **96 submits**

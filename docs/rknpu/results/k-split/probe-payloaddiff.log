@@ -1,0 +1,5 @@
+# payload-diff probe, captured 2026-11-21T23:45:08+08:00
+constants: K_SPLIT_4096=True K_SPLIT_DEPTHS={4096} K_SPLIT_LAYERS={1} K_SPLIT_PRIVATE=True
+probe tiles prepared: [(1, 0, 0)]
+SPLIT_PROBE layer=1 n=2560 scale=0.0155481054 planes==expected True max|diff|=0 | output==expected True max|diff|=0 | unsplit==split False max|diff|=0.263119 unsplit==host False | act scale split=0.0155481054 off=0.0156403799 equal=False codes unequal=487/4096 first=0
+rc=0

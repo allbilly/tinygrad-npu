@@ -1,0 +1,24 @@
+# split {1} gate log, captured 2026-11-21T23:35:00+08:00
+# constants:
+984:PAYLOAD_REUSE = False
+1011:K_SPLIT_4096 = False   # control gate: unmodified arm against the frozen reference
+1014:K_SPLIT_DEPTHS: set[int] | None = {4096}
+1018:K_SPLIT_LAYERS: set[int] | None = {1}   # diagnostic: single layer
+1019:K_SPLIT_PRIVATE = True   # diagnostic: give split plans private payload/plane buffers
+# command: decode_gate --route logits --bitwise --tokens 128 --steps 3 --context 139 --reference docs/rknpu/results/k-split/ref
+ARM fused  route logits  prefill 128 tokens  steps 3  context 139  sequence legacy
+   prompt ids sha256 c4df755de5548784  prompt len 128  fixture None
+   step 0 (pos 128)   0d7c1118a043e85a  shape (1, 248320)  abs-sum 377059  max 18.2525  argmax 314  finite True
+   step 1 (pos 129)   27f4013ad23834ff  shape (1, 248320)  abs-sum 384929  max 18.6594  argmax 3712  finite True
+   step 2 (pos 130)   1e029d5be363ae34  shape (1, 248320)  abs-sum 401042  max 19.1145  argmax 3712  finite True
+   fused input dtypes: {'dtypes.f16': 284, 'dtypes.f32': 521}  linears 129
+   replay built=1 segs=13 c_calls=823 py_calls=0
+   control zeros              REJECTED  reference logits are ALL ZERO (the defect this gate exists to catch)
+   control wrong_token        REJECTED  GREEDY TOKENS 2/3 agree, first divergence at step 2: reference 3713 vs this run 3712
+   control stale_companion    REJECTED  reference `prompt_ids_sha256` '0000000000000000000000000000000000000000000000000000000000000000' != this run 'c4df755de5548784e2aa4a22992c3c33e2c600b19955c149f743edbd550ff1fc'
+   control good               ACCEPTED
+GATE INVALID: bitwise parity failed: candidate logits differ from the frozen reference
+
+[thread_split] compile_cached calls 81, names [('qz_row', 51), ('E_1966080_8_4', 9), ('E_1024_4', 3), ('E_80_64_32_8_4', 2), ('r_16_32_4', 2), ('E_2_16_32_4', 2), ('E_983040_8_4', 1), ('E_2560_32_2', 1), ('E_7905280_4', 1), ('E_737280_32_2', 1), ('E_819200_8_4', 1), ('E_2560_128_8_4', 1)]
+[thread_split] transforms applied: {'E_8192_4': 1, 'r_16_32_4': 2, 'E_1024_4': 3, 'E_8192_3': 1, 'E_2_16_32_4': 2, 'E_8_32_4_4': 1, 'E_3072_3': 1, 'E_16_64_4': 1}
+rc=2

@@ -3254,3 +3254,5 @@ building an arm.
 | a probe that compares a path against arithmetic derived from that same path's output proves self-consistency, not correctness: the comparison arm must be the other implementation on the same realized input | M139 |
 | an off arm that trips "sibling AFTERs" inside a capture can run after the forward on the held activation; the capture restriction is not a dead end | M139 |
 | a control gate must run before a bisect: one INVALID control would have explained every split arm and named the wrong layer | M138/M139 |
+| a deferred off arm fed by the construction-time tensor is not the replay activation: diff its payload scale before comparing outputs (0.0156404 vs 0.0155481, 487/4096 codes), or the difference is two activations, not two kernels | M140 |
+| a probe that only compares a path against arithmetic derived from that same path's payload cannot detect a wrong payload; the off arm must consume the split's own dumped input | M140 |

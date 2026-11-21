@@ -15,11 +15,15 @@ Paired ratios (ours / reference): **1.05714** (round 1, -9.017 ms) and **1.05989
 
 Reading it:
 
-- The reference's **published** artifact is 6.3555 tok/s (157.344 ms/token) at 69.3-76.7 C.
-- Its **own runner today** measures 5.97-5.99 (166.8-167.4) at 73.9-77.6 C, i.e. it does not reproduce.
-- Ours holds 157.80-157.91 at both 58.2->73.9 C and 77.6->78.5 C, so our arm is the stable one.
+- The reference's **64-token gated artifact** is 6.3555 tok/s (157.344 ms/token) at 69.3-76.7 C.
+- The 5.97-5.99 (166.8-167.4) arms above are the **retime child** (`--tokens 64` through the retime
+  wrapper), run at 73.9-77.6 C. They are not the `ref-profile` recipe and say nothing about whether
+  that recipe reproduces.
+- The `ref-profile` recipe **does reproduce**: 6.5167 tok/s = **153.451 ms/token**
+  (`ref-profile-repro/report.json`, verbatim command in `reproduce-153.md`). Against it, ours at the
+  same 7-step protocol is 157.55, i.e. **+4.10 ms**.
+- Against the 64-token gated artifact, ours at 64 tokens is 157.81, i.e. **+0.47 ms**. The two
+  comparisons use different protocols and both are quoted for that reason.
 
-Consequence: against the validated artifact ours is **+0.462 ms (0.29%)**; against the reference's
-live runner in the same session ours is **5.7-6.0% faster**. The remaining 0.3-0.7 ms cannot be
-attributed without a target decision, because the two reference numbers (157.344 published, ~167 live)
-differ by more than the gap being chased.
+The ABBA table itself remains a valid same-session measurement of the **retime child** arm only; the
+1.057-1.060 ratios are that arm's, not the reference's.

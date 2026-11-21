@@ -1,15 +1,22 @@
 # Decode: the 311 ms per token, line by line, and what to change
 
+> **Superseded numbers and conclusion.** The body below describes the 3.22 tok/s, 307-submit tree
+> and argues that the decode gap is host-side. Current state: **158.021 ms/token** certified and
+> **157.55** at the 7-step protocol against the reproduced reference **153.451**; **203**
+> submits/token; the **+4.120 ms** gap is submit-side (`2560x4096` alone is +4.901 ms) and host is at
+> parity (16.32 vs 16.34) — see `decomposition-inmodel.md`. The reference per-kernel profile table in
+> this document remains the only one in the tree and is still valid as a profile.
+
 *Citations to `split/FINDINGS.md`, `doc-audit.md` or `audit-refdoc.md` resolve via git history; those files were deleted in the docs cleanup because their conclusions were superseded.*
 
 Subject: Qwen3.5-4B, 128-token prompt, 64 greedy tokens, `extra/rockchip/bench_llm.py --npu`
 (host CPU with every `nn.Linear` offloaded to the NPU GEMM), clocks pinned. This document is
 about **decode only**; prefill has its own decomposition in `compare-ours-vs-ref.md`.
 
-The question it answers: the reference decodes at 6.52 tok/s and we decode at 3.22 tok/s, while
-the NPU device time is 143.0 ms/token for us and 137.1 ms/token for them. The device is at
-parity. **Every millisecond of the decode gap is host-side**, and this document locates those
-milliseconds and ranks the fixes.
+The question it answered, for the tree captured here: where the 311 ms went. At the time it located
+the gap in host work; **that conclusion no longer holds**. At the current 158.021 ms/token the
+submit side is the whole +4.120 ms gap and host is at parity, so the ranked fixes below are history,
+not a plan. See the banner and `decomposition-inmodel.md`.
 
 Everything below is quoted from an artifact, with the path and field. Where a number is a
 difference of two measured quantities, or a projection, it says so.

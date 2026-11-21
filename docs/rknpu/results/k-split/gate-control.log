@@ -1,0 +1,24 @@
+# control gate log, captured 2026-11-21T23:38:55+08:00
+984:PAYLOAD_REUSE = False
+1011:K_SPLIT_4096 = False   # control arm for the logged gate
+1014:K_SPLIT_DEPTHS: set[int] | None = {4096}
+1018:K_SPLIT_LAYERS: set[int] | None = {1}   # diagnostic: single layer
+1019:K_SPLIT_PRIVATE = True   # diagnostic: give split plans private payload/plane buffers
+ARM fused  route logits  prefill 128 tokens  steps 3  context 139  sequence legacy
+   prompt ids sha256 c4df755de5548784  prompt len 128  fixture None
+   step 0 (pos 128)   8ea1b032100af4d4  shape (1, 248320)  abs-sum 382432  max 18.5406  argmax 314  finite True
+   step 1 (pos 129)   fbbc97ceaa151b0f  shape (1, 248320)  abs-sum 381441  max 18.5246  argmax 3712  finite True
+   step 2 (pos 130)   648d9f579f305e56  shape (1, 248320)  abs-sum 382887  max 18.9151  argmax 3712  finite True
+   fused input dtypes: {'dtypes.f16': 216, 'dtypes.f32': 497}  linears 129
+   replay built=1 segs=13 c_calls=792 py_calls=0
+   control zeros              REJECTED  reference logits are ALL ZERO (the defect this gate exists to catch)
+   control wrong_token        REJECTED  GREEDY TOKENS 2/3 agree, first divergence at step 2: reference 3713 vs this run 3712
+   control stale_companion    REJECTED  reference `prompt_ids_sha256` '0000000000000000000000000000000000000000000000000000000000000000' != this run 'c4df755de5548784e2aa4a22992c3c33e2c600b19955c149f743edbd550ff1fc'
+   control good               ACCEPTED
+   STRICT reference OK: fused provenance-checked against docs/rknpu/results/k-split/ref/fused.json; 3 ids identical
+   diagnostic (first decode step) fused vs stock: max|diff| 0 (0.00% of |max|)  max rel 0  median rel 0  cosine 1.00000197  argmax 314 vs 314 (agree)
+GATE OK
+
+[thread_split] compile_cached calls 70, names [('qz_row', 42), ('E_1966080_8_4', 9), ('E_1024_4', 3), ('r_16_32_4', 2), ('E_2_16_32_4', 2), ('E_983040_8_4', 1), ('E_2560_32_2', 1), ('E_7905280_4', 1), ('E_737280_32_2', 1), ('E_819200_8_4', 1), ('E_2560_128_8_4', 1), ('E_327680_8_4', 1)]
+[thread_split] transforms applied: {'E_8192_4': 1, 'r_16_32_4': 2, 'E_1024_4': 3, 'E_8192_3': 1, 'E_2_16_32_4': 2, 'E_8_32_4_4': 1, 'E_3072_3': 1, 'E_16_64_4': 1}
+rc=0
