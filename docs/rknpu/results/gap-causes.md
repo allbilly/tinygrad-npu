@@ -45,7 +45,29 @@ same-session control is not fully valid, so the paired figure is 1.3-1.7). The e
 projection was therefore high; the measured effect is at its upper bound only if the control's clean
 trials (159.74) are used as the base.
 
-## Cause 2 — the `2560×4096` GEMM is 26.1 GB/s here, ~30 GB/s there
+## Cause 2 — WITHDRAWN: the `2560×4096` row is at parity under identical conditions
+
+The attribution below (+4.58 ms, "theirs 347.9 us, ours 401.4") does **not** survive a paired
+measurement. Under one session and pinned clocks, the reference's own runtime (`~/tinygrad`,
+`RockchipMatmul`, built from a 40-byte descriptor for m=1, n=2560, k=4096) and ours were alternated
+`ref, our, our, ref`:
+
+| arm | submit median | range | rate |
+| --- | --: | --: | --: |
+| reference runtime | 409.1 us | 406.9-412.7 | 25.6 GB/s |
+| ours | 406.4 us | 404.5-409.8 | 25.8 GB/s |
+| ours | 407.2 us | 404.2-410.1 | 25.8 GB/s |
+| reference runtime | 409.6 us | 407.2-420.0 | 25.6 GB/s |
+
+Ours is ~0.6% **faster** on the exact submit. The 347.9/366.0 us figures come from a profile taken in
+a different state (different capture, adaptive governors), and this board has a documented bimodal
+memory state; they are not reproducible today. Artefact: `results/shape-pair/abba.log`,
+`extra/rockchip/probe_ref_shape.py`, `probe_our_shape.py`.
+
+**Consequence:** the +4.58 ms row is withdrawn from the decomposition. The remaining +4.82 ms
+(158.021 vs 153.20) is **unattributed**; the candidates left are host work (their profile 14.86 ms vs
+our ~17) and the possibility that the published 153.20 was taken in a faster state than this board is
+in now. The text below is the withdrawn derivation, kept only to show what was believed.
 
 This is the largest row and the one that decides the gap.
 
@@ -121,8 +143,10 @@ trials**. The control arm is not fully valid (one thermal trip), so the paired f
 not a single number. Submits fell to 12,789 = 203 x 63, exactly the reference's 203/token, and both
 groupings pass the bitwise gate.
 
-The honest bound: **158.021 measured. The split is a projection, not a booked gain** — it would put
-the median near **153.4** (-4.58 from 158.021), but `K_SPLIT_4096 = False` at HEAD and the in-model
-gate is INVALID. 153.20 additionally needs part of the lm_head row (+0.63). Nothing in any measurement shows 153.20 is unreachable; the
+The honest bound: **158.021 measured, and no measured mechanism accounts for the remaining 4.82.**
+The split would still be worth ~4.6 ms *if the row were slow* — but the paired measurement says it is
+not, so the split is no longer a route to 153 on this evidence. 153.20 may be a state-dependent
+number from another harness; the only way to settle that is a full reference run under our protocol,
+not more optimization. Nothing in any measurement shows 153.20 is unreachable; the
 obstacle is that the split — the only mechanism large enough to matter — has an unexplained in-model
 divergence.
