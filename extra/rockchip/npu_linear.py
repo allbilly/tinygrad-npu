@@ -1020,7 +1020,7 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # shipped: split disabled
+K_SPLIT_4096 = False   # control: verify the frozen reference still matches this tree
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None
@@ -1035,6 +1035,10 @@ _SPLIT_PROBE_ON: list = []
 LAYER1_DUMP: list = []   # control arm: (layer, m, n, ctypes buffer) for the unsplit layer 1
 ALL_LAYER_DUMP = False    # diagnostic: dump every depth-4096 layer in both arms
 SPLIT_ALLOC_ONLY = False   # diagnostic, default off
+# Allocated-but-unsplit control: the shipped full-K weight for a tile whose split plan is also
+# built. Without this the control ran the first 2048-half through a 4096-wide call, which is a
+# different computation (the previous arm was INVALID for that reason).
+_ALLOC_ONLY_FULL: dict[tuple[int, int, int], tuple] = {}
 LAYER_DUMPS: list = []    # (layer, m, n, ctypes buffer) for ALL_LAYER_DUMP
 _SPLIT_PROBE_OFF: list = []
 _SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
@@ -1043,7 +1047,8 @@ _SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
 
 def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, columns: int, device: str,
                       m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
-                      cores: int = 3, private: bool = False, dump_buf=None, in_dump_buf=None) -> Tensor:
+                      cores: int = 3, private: bool = False, dump_buf=None, in_dump_buf=None,
+                      build_only: bool = False):
     """A 4096-deep INT8 Linear as two 2048-deep submits inside ONE C function.
 
     One quantisation over the full depth (one row scale), two `int8_task_plan` chains reading
@@ -1062,7 +1067,9 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
                        in_dump_buf=in_dump_buf)
     if SPLIT_PROBE:
         _SPLIT_PROBE_ON.append((plan, dump_buf, in_dump_buf))
-    return plan(dense)
+    # build_only separates "the plan's buffers exist" from "a split call entered the capture
+    # graph". The previous control built the plan AND called it, so it could not tell them apart.
+    return plan if build_only else plan(dense)
 
 
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
@@ -1118,8 +1125,12 @@ class NPULinear:
                 padded = _int8_padded_depth(k)
                 if (K_SPLIT_4096 and padded == 4096
                         and (K_SPLIT_DEPTHS is None or self.depth in K_SPLIT_DEPTHS)):
-                    halves = pack_weight_int8_ktiles(tile.pad(((0, 0), (0, padded - k))), self.device, 2048)
+                    padded_tile = tile.pad(((0, 0), (0, padded - k)))
+                    halves = pack_weight_int8_ktiles(padded_tile, self.device, 2048)
                     shared = halves[0][2].realize()
+                    if SPLIT_ALLOC_ONLY and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS):
+                        _ALLOC_ONLY_FULL[(self.layer_index, c0, k0)] = tuple(
+                            t.realize() for t in pack_weight_int8(padded_tile, self.device))
                     if SPLIT_PROBE and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS):
                         # The off arm must be the exact pre-split kernel: pack the same padded tile
                         # once with pack_weight_int8. (Tensor.cat on ROCKCHIP would need a renderer,
@@ -1220,8 +1231,12 @@ class NPULinear:
                                               self.device, part.shape[0], row_offset=r0,
                                               k_offset=pk, column_offset=col,
                                               cores=CORES_OVERRIDE.get(w2, 3),
-                                              private=True)
-                            piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
+                                              private=True, build_only=True)
+                            full = _ALLOC_ONLY_FULL.get((self.layer_index, c0, pk))
+                            if full is None:
+                              raise RuntimeError(f"SPLIT_ALLOC_ONLY: no full-K tile for layer {self.layer_index} "
+                                                 f"c0={c0} k0={pk}; the control would be a different computation")
+                            piece = packed_matmul_int8_fused(dense, full[0], full[1], w2, self.device,
                                                              part.shape[0], row_offset=r0,
                                                              k_offset=pk, column_offset=col,
                                                              cores=CORES_OVERRIDE.get(w2, 3))

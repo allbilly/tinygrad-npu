@@ -244,19 +244,45 @@ buffer, so a last-write-wins dump read buffers that were never written. The repo
 divergence at layer 4" was that artefact (layer 4 is a 3-call layer; layer 6, which was equal, is a
 once-called layer). The corrected comparison uses first-wins and is in `k-split/layers2-*.npz`.
 
-### The allocated-but-unsplit gate: INVALID
+### The allocated-but-unsplit arms: the split's arithmetic is not the cause
 
-`SPLIT_ALLOC_ONLY=True` builds layer 1's split plan (private payload, planes, second task array)
-but executes `packed_matmul_int8_fused`. The gate fails:
+The first control ran the **first 2048 half** through a 4096-wide call (`i += 2` skipped the second
+half), which is a different computation, so it tested nothing. It also built and **called** the split
+plan, so "buffers exist" and "a split call entered the graph" were confounded. Both defects are fixed:
+the full-K packed tile is now kept for the control (`_ALLOC_ONLY_FULL`), and `build_only=True`
+constructs the plan without calling it.
+
+With the exact full-K tile executed (`gate-alloc-only2.log`):
 
 ```
-step 0   ebb8622c407a8640  abs-sum 382678  max 16.7311  argmax 314
-GATE INVALID: greedy tokens 2/3, first divergence at step 1: reference 3712 vs this run 314
+step 0   0d7c1118a043e85a  abs-sum 377059  max 18.2525  argmax 314
+GATE INVALID
 ```
 
-So building the split plan — **without executing it** — already perturbs the model. The split's
-arithmetic is exact (layer-1 dump, `max|diff| 0`); the defect is in the **allocation/schedule** the
-plan introduces, not the split execution. Log: `k-split/gate-alloc-only.log`.
+That hash is **identical to the split-`{1}` arm** (`0d7c1118a043e85a`, section 2) while the control is
+`8ea1b032100af4d4`. A full-K GEMM and a 2x2048 split cannot produce identical logits by chance: the
+value that changed the model is the **presence of the split call in the capture graph**, not the
+split's arithmetic. Its own input dump already proved the arithmetic exact (`max|diff| 0`).
+
+`gate-alloc-only3.log` builds the plan buffers **without** a call in the graph, and still produces
+`0d7c1118a043e85a`. Three arms therefore agree exactly while executing two different GEMMs:
+
+| arm | executed | step-0 hash |
+| --- | --- | --- |
+| control | full-K, no plan | `8ea1b032100af4d4` |
+| plan built, no call | full-K | `0d7c1118a043e85a` |
+| plan built + call | full-K | `0d7c1118a043e85a` |
+| split `{1}` | 2x2048 | `0d7c1118a043e85a` |
+
+**The allocation alone changes the model's logits.** The plan allocates 4,160 B of payload and
+20,480 B of planes through `dev.allocate`; nothing else differs. So the gate's INVALID is not
+evidence about the split at all, and it is not safe to say the split is "blocked by its own gate"
+until the address-sensitive consumer is found: any two builds that allocate differently will fail a
+bitwise comparison, whatever the kernel does.
+
+Next: find the first layer whose output differs between the control and the alloc-only arm, keyed by
+call index (the multi-call layers need all calls, M143). A 24 KB allocation shifting it means some
+kernel reads a buffer whose contents depend on where the allocator placed the next mapping.
 
 Only after that: re-gate `{1}`, then all 32, then a paired 3+3 and the 7-step run before any claim
 of 153.

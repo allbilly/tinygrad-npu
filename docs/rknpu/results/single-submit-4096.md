@@ -97,9 +97,15 @@ on a fresh allocation in either tree.
 | contiguous allocation (`RKNPU_CONTIG`) | 397.2 |
 | 1 GB pad before the weight | 392.4 |
 | 2.5 GB pad before the weight | 392.1 |
+| 0 / 256 / 1024 MB pad, re-measured (`probe_submit_elapse.py PAD_MB=`) | 399.2 / 399.3 / 396.3 |
+| preceding `18432x2560` / `12352x2560` / `10240x2560` call | +0.3 / +0.3 / +1.2 us |
+| 1 core instead of 3 | 943.3 |
+| 2 cores | rejected by the layout (`cores not in (1,3)`) |
 
 Allocation flags, register recipe, core split, weight layout and submit path are identical. Domain,
-contiguity and within-domain offset together account for **~6 us**, not 60.
+contiguity, padding (up to 1 GB), the preceding call's shape and the core count together account for
+**<=3 us** of the gap, not 60. The one state variable left untested is what the reference's driver
+does between its own submits; no software knob in this tree reproduces its 340-346 us.
 
 ## 8. The in-model device time is 396 us, and the difference is not queue
 

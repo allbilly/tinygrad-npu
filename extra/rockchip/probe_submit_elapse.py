@@ -48,8 +48,10 @@ w = Tensor(((rng.standard_normal((N, K)) * 0.02).astype(np.float16))).contiguous
 codes, scales = (t.realize() for t in NL.pack_weight_int8(w, DEVNAME))
 x = Tensor(((rng.standard_normal((1, K)) * 0.5).astype(np.float32))).contiguous().realize()
 
-unfused = TinyJit(lambda: NL.packed_matmul_int8(x, codes, scales, N, DEVNAME))
-fused = TinyJit(lambda: NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1))
+CORES = int(os.getenv("CORES", "3"))
+print(f"cores {CORES}", flush=True)
+unfused = TinyJit(lambda: NL.packed_matmul_int8(x, codes, scales, N, DEVNAME, cores=CORES))
+fused = TinyJit(lambda: NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1, cores=CORES))
 for _ in range(3):
     unfused().realize(); fused().realize()
 

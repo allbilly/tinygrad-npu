@@ -20,7 +20,8 @@ figure in the same derivation comes from that artefact's **46-run** profile, so 
 | `ref-profile` / `phase` 64-token re-run | 128 prompt, 64 gen | 6.3715 | 156.95 |
 | gated retime `candidate-retime-...-qwen35-4b` | 1+3, 128/64 | 6.3555 | **157.34** |
 | **`ref-profile-repro` (verbatim recipe, today)** | **2+5 trials, 128 prompt, 8 tokens** | **6.5167** | **153.451** |
-| ours, 7-step shape (`steady-7step`, 2+5) | 7 intervals | 6.3471 | **157.55** |
+| ours, `steady-7step` (2+5) — **not comparable, see below** | 8 decode steps, context 152, `argv`/`context` unrecorded | 6.3471 | 157.55 |
+| ours, `comparable-7step-512` (2+5, pinned clocks) | 7 decode steps (1,421 submits), context 512, `bench_replay_c.py --npu` | 6.1902 | **161.546** (best trial 158.308) |
 | ours, 64-token (`steady-hot-our`, 1+3) | 128/64 | 6.3369 | 157.81 |
 | ours, certified 3+3 | 128/64 | 6.3284 | 158.02 |
 
@@ -29,8 +30,15 @@ Consequences:
 1. **153.20 is not a 64-token decode target.** The reference's own 64-token runs are 156.95-157.34.
    Comparing our 158.02 to 153.30 compares a 64-token run to a 7-step run.
 2. Under the 64-token protocol the two trees are within **0.3-0.5%** (157.34 vs 157.81).
-3. Under the 7-step protocol the reference is **6.5167 vs 6.3471**, i.e. **153.451 vs 157.55**,
-   a **+4.10 ms** gap, and the verbatim recipe reproduced it today.
+3. **The +4.10 ms gap is withdrawn.** It compared the reference's 2+5 run at 7 decode steps and
+   context 512 with `steady-7step`, which ran **8** decode steps (1,624 submits = 203x8, against the
+   reference's 1,421 = 203x7) at context **152** (the code default `prompt+gen+16`; the report recorded
+   no `context` or `argv`). Those are different amounts of work, so no gap may be quoted from them.
+   The matched protocol is 128 prompt, **7** decode steps, context 512, 2 warm-ups + 5 trials through
+   `bench_replay_c.py --npu`; it measures **161.546** median (158.308 best trial, device 142.3-148.0,
+   host 16.0), so the matched gap against 153.451 is **+8.10 ms** at the median and **+4.86** at the
+   best trial. The 5-trial median at 7 steps is dominated by 3-5 ms host/NPU jitter (per-trial
+   158.3-164.0), which is a property of this short window, not of the model.
 4. The reference's own protocol-to-protocol spread is **157.344 - 153.297 = 4.04 ms**, so a
    comparison must name its protocol; the +4.10 gap is quoted only against the 153.451 run.
 

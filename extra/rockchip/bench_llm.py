@@ -282,12 +282,15 @@ def main(*, replay_installed: bool = False) -> int:
         s0 = npu_dev.submit_count if npu_dev else 0
         t0 = npu_dev.task_count if npu_dev else 0
         w0 = npu_dev.submit_seconds if npu_dev else 0.0
-        generated = []
+        generated, step_ms, last = [], [], begin
         for step in range(args.gen):
             # The embedding row for the token this step runs on. `out` is the previous step's sampled
             # token, so reading it here is the same sync the loop already pays to record it.
             embd = embd_of([int(out.item())]) if embd_rows is not None else None
             out = model(out, (v_start.bind(args.prompt + step),), temperature, embd=embd).realize()
+            now = time.perf_counter()
+            step_ms.append(round((now - last) * 1000, 3))
+            last = now
             generated.append(int(out.item()))
             if (step + 1) % 16 == 0:
                 rate = (step + 1) / (time.perf_counter() - begin)
@@ -307,7 +310,8 @@ def main(*, replay_installed: bool = False) -> int:
         th_end = thermal()
         print(f"  {tag} thermal start {th_start['temp_c']} C -> end {th_end['temp_c']} C"
               f"  npu {th_end['npu_cur_hz']} cpu6 {th_end['cpu6_cur_hz']} ddr {th_end['ddr_cur_hz']}", flush=True)
-        return {"ttft_ms": ttft_ms, "decode": rate, "generated_ids": generated, "prefill_submits": prefill_submits,
+        return {"ttft_ms": ttft_ms, "decode": rate, "generated_ids": generated, "step_ms": step_ms,
+                "prefill_submits": prefill_submits,
                 "temp_start_c": th_start["temp_c"], "temp_end_c": th_end["temp_c"],
                 "clocks_at_trial": th_end,
                 "prefill_tasks": prefill_tasks, "decode_submits_per_token": decode_submits / args.gen,
@@ -492,11 +496,19 @@ def main(*, replay_installed: bool = False) -> int:
             "npu_linears": npu_linears,
             "npu_weight_bytes": npu_bytes,
             "npu_weight_mib": round(npu_bytes / 2**20, 1),
+            "argv": sys.argv,
             "prompt_tokens": args.prompt,
             "prompt_source": prompt_source,
             "generated_tokens": args.gen,
+            # The cache size decides attention cost and was unrecorded in steady-7step, so that
+            # report cannot be reproduced (its 157.55 was context 152, not the reference's 512).
+            "context": max_context,
+            # The shipped decode path hoists the embedding lookup; without it every step runs the
+            # in-graph O(vocab) mask and decode is ~250 ms/token instead of ~157.
+            "decode_embd": args.embd,
             "warmups": args.warmups,
             "runs": args.runs,
+            "step_ms": [t["step_ms"] for t in trials],
             "trials_completed": len(trials),
             "complete": len(trials) == args.runs,
             "load_seconds": round(load_seconds, 2),
