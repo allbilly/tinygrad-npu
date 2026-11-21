@@ -840,6 +840,8 @@ class _FusedInt8Plan:
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half)
+        if _SPLIT_PLAN_LOG is not None and split_k:
+            _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
         # payload, planes, w_scale, status, task array, payload obj_addr, planes obj_addr, fd,
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
@@ -956,6 +958,14 @@ def _plane_buffer(dev, m: int, n: int, planes: int = 1):
 # either during the capture moves every later device mapping, and a 24 KB move alone changes the
 # model's logits (mistake.md M150). Both are therefore reserved at model build, in both arms, and
 # the split carves from what is already there.
+_SPLIT_PLAN_LOG: set | None = None
+if os.environ.get("SPLIT_PLAN_LOG"):
+    import atexit
+    _SPLIT_PLAN_LOG = set()
+    atexit.register(lambda: print("SPLIT_PLAN_LOG "
+                                  "(m,n,k,depth_in,split_k,payload_stride,plane_slots,payload_offset) "
+                                  f"distinct {len(_SPLIT_PLAN_LOG)}: {sorted(_SPLIT_PLAN_LOG)}", flush=True))
+
 _BUILD_ARENAS: dict[tuple[int, str], list] = {}
 _BUILD_ARENA_BYTES = {"split": 8 << 20, "cmd": 16 << 20, "task": 8 << 20}
 
@@ -1099,7 +1109,7 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # shipped: split disabled (changes logits by ~0.8%)
+K_SPLIT_4096 = False   # shipped: split disabled (changes logits, ceiling 154.06)
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None

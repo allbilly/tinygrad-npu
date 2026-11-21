@@ -69,6 +69,25 @@ So the split is **not shippable**, and its 3.33 ms is not bankable. The next che
 reopened, is to dump the activation scale of every split tile, not just layer 1's first tile: a
 per-half scale is the only mechanism that produces this size.
 
+### The per-tile geometry dump: uniform, so not the mechanism
+
+Every split plan in the all-32 arm reports the same parameters (`k-split/plan-geometry.log`):
+
+```
+distinct 1: (m=1, n=2560, k=2048, depth_in=4096, split_k=2048, payload_stride=4096,
+             plane_slots=2, payload_offset=0)
+```
+
+So the quantiser scans the full 4096 with one row scale on every tile, both windows are at `+0` and
+`+2048`, and both plane slots exist. There is no per-half scale in the construction, and the
+per-tile hypothesis is refuted. The remaining difference is **execution state introduced by the
+second submit**, which no host-side parameter explains.
+
+**Ceiling, independent of that defect:** even a bitwise-perfect split leaves the row at 35.23 ms
+against the reference's 33.83, i.e. **154.06**, and the whole-call wall saving is 3.33 ms. The
+reference reaches 153.451 with `k_split_layers: 0`. The split is therefore a fallback worth at most
+1.3 ms of the gap, never the route to the target.
+
 Ruled out by measurement, in this tree state:
 
 - standalone `_fused_split_pair` vs `packed_matmul_int8_fused` at exactly 2560x4096, stride 4096:
