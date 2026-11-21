@@ -91,12 +91,35 @@ Reading:
 - Therefore the earlier "input side" localisation is **withdrawn**. The gate still says the split
   changes the logits; the probe no longer says where.
 
-The corrected probe must compare against the activation the split actually consumed: dump the input
-floats inside the split's C (or materialise a host tensor from that dump) and verify the scale
-matches before comparing outputs.
+### The input dump: the split is bitwise correct on its actual input
 
-The reference precedent in section 3b still stands independently: the construction can be exact, and
-the reference's own implementation delivers it as two separate programs with per-part payload copies.
+The split's C now copies the input floats it reads to `params[12]`. Re-running the probe:
+
+```
+SPLIT_PROBE layer=1 n=2560 scale=0.0155481054
+  planes==expected True max|diff|=0
+  output==expected True max|diff|=0
+  input==construction False max|diff|=0.323242
+  unsplit==split True  max|diff|=0
+  unsplit==host  True
+  act scale split=0.0155481054 off=0.0155481054 equal=True
+  codes unequal=0/4096
+```
+
+So:
+
+- the construction-time tensor is **not** the executed activation (0.323 apart); that is why the
+  earlier off arm was invalid, and it confirms the payload-scale mismatch;
+- on the activation the split **actually read**, the unsplit kernel gives **exactly** the split
+  result (`max|diff| 0`) and both equal the host product;
+- the codes are identical (0/4096 differ).
+
+The split's arithmetic, quantisation and delivery are therefore **proven correct**. The gate failure
+is **not** in the split's computation; it must be in the model-level binding/output of the split
+layer, or in the gate reference itself. Log: `k-split/probe-inputdump.log`.
+
+The reference precedent in section 3b still stands: the construction can be exact, and its own
+implementation delivers it as two separate programs with per-part payload copies.
 
 For Qwen3.5-4B specifically, the reference's recorded retime receipt
 (`candidate-retime-20261117-qwen35-4b/receipt.json`) shows:
@@ -165,19 +188,16 @@ consistent with the in-model 403.4/367.0 (0.910), and `full==pair True max|diff|
 
 ## 4. Next discriminator
 
-Dump both payloads after the forward and diff them:
+The split's maths is now excluded. The only untested layer is the **model-level layer-1 output**:
 
-- the split plan's private payload (codes at `+64`, scale in bytes 0-3);
-- the pooled payload left by the deferred unsplit call on the same activation.
+1. dump the split plan's dequantised output (`params[11]`) for layer 1 in the split run;
+2. add the same dump to the **unsplit** plan for layer 1 and run the control (`K_SPLIT_4096=False`)
+   on the same prompt and token;
+3. compare the two layer-1 outputs bitwise.
 
-Expect one of:
-
-| finding | meaning | fix |
-| --- | --- | --- |
-| scales differ | `depth_in` / row addressing differs between the paths | correct the split's row base or depth |
-| first 2048 codes equal, second 2048 differ | the quantiser writes only the first half, or writes at the wrong stride | correct the qz window/stride |
-| all codes differ | a different row or a different dtype path | correct `row_offset` / `in_half` |
-| codes equal, scale equal | the difference is elsewhere in the unsplit arm | re-open the weight/dequant join |
+If they are identical, the gate failure is outside layer 1 (downstream graph or the frozen
+reference) and the split can be re-gated with confidence; if they differ, the model is feeding or
+consuming the split layer differently from the unsplit one, and that binding is the defect.
 
 Only after that: re-gate `{1}`, then all 32, then a paired 3+3 and the 7-step run before any claim
 of 153.

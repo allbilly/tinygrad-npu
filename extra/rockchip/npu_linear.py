@@ -371,7 +371,7 @@ _SYNC_REQUEST = _drm_request(0x45, ctypes.sizeof(rk.struct_rknpu_mem_sync))
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 12   # slot 10 = split second task address, slot 11 = probe output dump; 9 is skip_quantise
+_PARAMS = 13   # 10 = split task address, 11 = probe output dump, 12 = probe input dump; 9 is skip_quantise
 
 
 @dataclass(frozen=True)
@@ -418,8 +418,10 @@ class _FusedKey:
     # Second-submit depth, 0 = single submit. Both submits and the summed dequant are emitted by
     # the same C function, so this stays one PROGRAM.
     split_k: int = 0
-    # Probe-only: copy the dequantised output to the host buffer whose address is params[11].
+    # Probe-only: copy the dequantised output to params[11] and the input floats read by the
+    # quantise to params[12].
     dump: bool = False
+    in_dump: bool = False
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -557,6 +559,8 @@ def _fused_source(key: _FusedKey) -> str:
     const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     signed char *o = codes + (long)row*{key.payload_stride or key.k};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row);
+    if (params[12]) {{ float *d = (float*)params[12];
+      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
   }}"""
     qrows = key.m_rows or key.m
     POOL_TYPES = """
@@ -590,6 +594,8 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   for (int row = lo; row < hi; row++) {{
     const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);
+    if (params[12]) {{ float *d = (float*)params[12];
+      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
   }}
 }}"""
     regions = 2 if key.m_rows else 1
@@ -775,7 +781,7 @@ class _FusedInt8Plan:
                  m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
-                 private: bool = False, dump_buf=None):
+                 private: bool = False, dump_buf=None, in_dump_buf=None):
         self.status = ctypes.c_int(0)
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
@@ -825,6 +831,7 @@ class _FusedInt8Plan:
             k_offset=k_offset, column_offset=column_offset, parts=parts,
             payload_stride=stride, plane_slots=plane_slots, split_k=split_k,
             dump=dump_buf is not None,
+            in_dump=in_dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half)
@@ -838,7 +845,8 @@ class _FusedInt8Plan:
             w_scale_addr, ctypes.addressof(self.status), task.meta.obj_addr,
             self.payload.meta.obj_addr, self.out.meta.obj_addr, dev.fd.fd,
             dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0,
-            ctypes.addressof(dump_buf) if dump_buf is not None else 0), _PARAMS * 8)
+            ctypes.addressof(dump_buf) if dump_buf is not None else 0,
+            ctypes.addressof(in_dump_buf) if in_dump_buf is not None else 0), _PARAMS * 8)
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -944,7 +952,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
-                dump_buf=None) -> _FusedInt8Plan:
+                dump_buf=None, in_dump_buf=None) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -954,7 +962,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                  and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
-           plane_offset, split_k, weight_b_dma, private, dump_buf is not None)
+           plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -968,7 +976,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       plane_offset=plane_offset,
                                                       split_k=split_k,
                                                       weight_b_dma=weight_b_dma,
-                                                      private=private, dump_buf=dump_buf)
+                                                      private=private, dump_buf=dump_buf,
+                                                      in_dump_buf=in_dump_buf)
     return plan
 
 
@@ -1028,7 +1037,7 @@ _SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
 
 def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, columns: int, device: str,
                       m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
-                      cores: int = 3, private: bool = False, dump_buf=None) -> Tensor:
+                      cores: int = 3, private: bool = False, dump_buf=None, in_dump_buf=None) -> Tensor:
     """A 4096-deep INT8 Linear as two 2048-deep submits inside ONE C function.
 
     One quantisation over the full depth (one row scale), two `int8_task_plan` chains reading
@@ -1043,9 +1052,10 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
     in_half = dense.dtype is dtypes.half
     plan = _fused_plan(dev, m, n, half, k_total, cores, column_offset, dense.shape[1], row_offset,
                        k_offset, wA, scales, in_half, payload_stride=k_total,
-                       plane_slots=2, split_k=half, weight_b=wB, private=private, dump_buf=dump_buf)
+                       plane_slots=2, split_k=half, weight_b=wB, private=private, dump_buf=dump_buf,
+                       in_dump_buf=in_dump_buf)
     if SPLIT_PROBE:
-        _SPLIT_PROBE_ON.append((plan, dump_buf))
+        _SPLIT_PROBE_ON.append((plan, dump_buf, in_dump_buf))
     return plan(dense)
 
 
@@ -1199,12 +1209,14 @@ class NPULinear:
                                                     k_offset=pk, column_offset=col,
                                                     cores=CORES_OVERRIDE.get(w2, 3),
                                                     private=(SPLIT_PROBE or K_SPLIT_PRIVATE),
-                                                    dump_buf=((ctypes.c_float * (part.shape[0] * w2))() if SPLIT_PROBE else None))
+                                                    dump_buf=((ctypes.c_float * (part.shape[0] * w2))() if SPLIT_PROBE else None),
+                                                    in_dump_buf=((ctypes.c_float * (part.shape[0] * 4096))() if SPLIT_PROBE else None))
                           if SPLIT_PROBE and (self.layer_index, c0, pk) in _SPLIT_PROBE_TILES:
-                            _pp, _bb = _SPLIT_PROBE_ON[-1]
+                            _pp, _bb, _ib = _SPLIT_PROBE_ON[-1]
                             _pp._probe_full, _pp._probe_scales = \
                               _SPLIT_PROBE_TILES[(self.layer_index, c0, pk)][:2]
                             _pp._probe_layer = self.layer_index
+                            _pp._probe_in = _ib
                             # Deferred off arm: run the unsplit kernel on the SAME realized
                             # activation after the forward. Inside the capture it trips
                             # "sibling AFTERs", outside it the buffer is still held.
@@ -1425,7 +1437,7 @@ def dump_split_probe() -> int:
     dev = _device("ROCKCHIP")
     Ws: dict[int, "np.ndarray"] = {}
     shown = 0
-    for plan, buf in _SPLIT_PROBE_ON:
+    for plan, buf, _in in _SPLIT_PROBE_ON:
         if not hasattr(plan, "_probe_full"):
             continue                      # a layer whose tile was not stored
         full, full_sc = plan._probe_full, plan._probe_scales
@@ -1452,13 +1464,26 @@ def dump_split_probe() -> int:
             line += (f" | output==expected {np.array_equal(got.view(np.uint8), deq.view(np.uint8))}"
                      f" max|diff|={np.abs(got - deq).max():g}")
             ctx = getattr(plan, "_probe_off", None)
+            in_buf = getattr(plan, "_probe_in", None)
             if ctx is not None:
                 act, w2, mm, r0, pk, col, cores = ctx
                 nn = round_up(w2, 32)
                 depth_in = min(4096, act.shape[1] - pk)
+                if in_buf is not None:
+                    dumped = np.ctypeslib.as_array(in_buf).reshape(mm, 4096).astype(np.float32).copy()
+                    ahost = act.numpy().reshape(mm, -1)[:, pk:pk + 4096].astype(np.float32)
+                    same_in = np.array_equal(dumped.view(np.uint8), ahost.view(np.uint8))
+                    line += (f" | input==construction {same_in}"
+                             f" max|diff|={np.abs(dumped - ahost).max():g}")
+                    whole = np.zeros((mm, act.shape[1]), np.float32)
+                    whole[:, pk:pk + 4096] = dumped
+                    feed = Tensor(whole.astype(np.float16) if act.dtype is dtypes.half else whole,
+                                  device="CPU").contiguous().realize()
+                else:
+                    feed = act
                 off_plan = _fused_plan(dev, mm, nn, 4096, depth_in, cores, col, act.shape[1],
                                        r0, pk, full, full_sc, act.dtype is dtypes.half)
-                off = off_plan(act).realize().numpy()
+                off = off_plan(feed).realize().numpy()
                 poff = np.empty(off_plan.payload.size, np.uint8)
                 dev.allocator._copyout(memoryview(poff).cast("B"), off_plan.payload)
                 sc_off = float(np.frombuffer(poff[:4].tobytes(), np.float32)[0])
