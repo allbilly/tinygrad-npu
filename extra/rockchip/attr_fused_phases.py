@@ -34,9 +34,9 @@ pt = Tensor(ids, dtype="int32").reshape(1, 128); tp = Tensor([0.0])
 vs = UOp.variable("start_pos", 0, 150).bind(0)
 hw = Device["ROCKCHIP:0"].hw
 for _ in range(3): model(pt, (vs,), tp).realize()
-b = [hw.fused_stats[i] for i in range(7)]
+b = [hw.fused_stats[i] for i in range(8)]
 t0 = time.perf_counter(); model(pt, (vs,), tp).realize(); wall = (time.perf_counter() - t0) * 1e3
-d = [(hw.fused_stats[i] - b[i]) for i in range(7)]
+d = [(hw.fused_stats[i] - b[i]) for i in range(8)]
 submit, calls, tasks, quant, deq = d[0] / 1e6, d[1], d[2], d[4] / 1e6, d[6] / 1e6
 by_name = json.loads((pathlib.Path(__file__).resolve().parent.parent.parent /
                       "docs/rknpu/results/attr-by-name/inmodel_by_name.json").read_text())

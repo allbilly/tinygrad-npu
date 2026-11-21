@@ -67,10 +67,13 @@ print(f"decoded step: {len(comp.per_call)} calls, {len(comp.names)} names, "
 print(f"{'#':>3} {'kernel':<28}{'args (numel/dtype/offset)':<60}")
 shown = collections.Counter()
 for i, entry in enumerate(comp.per_call):
-  if entry[0] == "store":
+  # `per_call` mixes ("store", ...) tuples with (call, ast, descs) whose first element is a UOp.
+  # Comparing a UOp with the string invokes UOp.__eq__ and tinygrad tries to broadcast "store",
+  # which fails inside `dtypes.from_py`. Test the type, never the value.
+  if isinstance(entry[0], str):
     continue
   call, ast, descs = entry
-  name = comp.names[len([e for e in comp.per_call[:i] if e[0] != 'store'])] if comp.names else "?"
+  name = comp.names[len([e for e in comp.per_call[:i] if not isinstance(e[0], str)])] if comp.names else "?"
   if name not in ("rockchip_linear_1_2560_4096", "rockchip_linear_1_9216_2560") and shown[name] >= 1:
     continue
   shown[name] += 1

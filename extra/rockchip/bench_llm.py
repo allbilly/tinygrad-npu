@@ -389,6 +389,9 @@ def main(*, replay_installed: bool = False) -> int:
                   "source_before": source_before, "prompt_ids": ids, "prompt_provenance": prompt_source,
                   "prompt_fixture_sha256": sha256(args.oracle_prompt), "stop_ids": sorted(workload.stop_ids),
                   "context": args.context, "output_tokens": args.gen, "thermal_band": band, "decode_embd": args.embd,
+                  # Which core class the host half ran on: A55 (0-3) costs 66 ms/token more than A76
+                  # (4-7) with identical NPU work (M118), so a report without this is not comparable.
+                  "affinity": sorted(os.sched_getaffinity(0)), "pin_error": dm.PIN_ERROR,
                   "warmups": [], "trials": [], "rounds": [], "complete": False, "problems": []}
 
         def save():
@@ -513,6 +516,10 @@ def main(*, replay_installed: bool = False) -> int:
                              "decode_tasks_per_token": round(t["decode_tasks_per_token"], 2),
                              "decode_npu_ms_per_token": round(t["decode_npu_ms_per_token"], 1)} for t in trials],
             "clocks_start": clocks_start,
+            # Which core class the host half ran on: A55 (0-3) costs 66 ms/token more than A76
+            # (4-7) with identical NPU work, so a report without this cannot be compared.
+            "affinity": sorted(os.sched_getaffinity(0)),
+            "pin_error": dm.PIN_ERROR,
             "clocks_end": clocks_end,
             "total_seconds": round(time.time() - started, 1),
         }

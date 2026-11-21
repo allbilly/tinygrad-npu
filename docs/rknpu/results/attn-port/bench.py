@@ -154,6 +154,9 @@ def main() -> int:
   res_ph = {k: [] for k in per_arm}
   for _ in range(30):
     for name, fn in fns.items():
+      # phase_ns is a C global that ACCUMULATES across calls; reading it without zeroing printed the
+      # same running total for every arm (identical rows in every earlier run of this table).
+      arr[0] = arr[1] = arr[2] = 0.0
       fn(ctypes.cast(per_arm[name], ctypes.c_void_p))
       res_ph[name].append(tuple(arr))
   print(f"  {'arm':<6}{'score':>9}{'softmax':>9}{'value':>9}{'sum':>9}   us per call")

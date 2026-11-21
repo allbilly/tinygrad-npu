@@ -67,6 +67,15 @@ THREAD_SPLIT: dict[str, int] = {
   "E_8192_3": 0,           # 8192 disjoint triples; 8.8 -> 7.3 us (1.21x)
 }
 
+# MEASURED: the word-load rewrite no longer reaches the decode kernels. `install()` patches
+# `ClangCompiler.compile_cached`, but a replay program already carries its ELF, so no compiler call
+# sees its source. The current in-model E_2_16_32_4 source (the PROGRAM's Ops.SOURCE) has **0**
+# `rk_pack_load4` sites against 17 in the fast3 capture, compiles to 423 instructions against 285,
+# and costs 102 us against 63 us for the same source with the rewrite applied -- 1.79x at kernel
+# level, bit-exact. Two places to apply it were tried and neither fires for these programs: the
+# compile hook (above) and `ClangRenderer.render`, which is never called for them (measured: 0
+# renders). See results/ref-kernels/FINDINGS.md; do not re-attempt either without a new measurement.
+
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8
 

@@ -20,17 +20,32 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 def text_sha(text: str) -> str: return hashlib.sha256(text.encode()).hexdigest()
 
 
+# Two requirements for a source capture, both learned the hard way:
+#   * CACHELEVEL=0 -- with a warm kernel cache the compiled programs never enter
+#     `compile_cached`, so no source is recorded (a warm run saw 91 compiles and dropped
+#     all 20 elementwise rows).
+#   * a quiet host -- a capture at `cal > 5.9` is labelled contended and its wall is
+#     unusable (383.9 ms against a 238.3 ms steady state).
+
+
 class CompilerSources:
   """Join the input and object bytes to the text observed after the compiler transform."""
   def __init__(self):
     self.original: ContextVar[str|None] = ContextVar("compiler_source_input", default=None)
     self.sources: dict[tuple[str, bytes], set[str]] = collections.defaultdict(set)
+    # A PROGRAM carries the source AFTER the compiler transform (WORD_LOAD / THREAD_SPLIT rewrite
+    # it), so the (pre-transform, binary) key never matches and every rewritten kernel was dropped
+    # as "no unique compiler-observed source" -- which is why the steady-state capture had zero
+    # elementwise rows. The binary hash alone is unique per compiled kernel, so index that too.
+    self.by_binary: dict[bytes, str] = {}
 
   def observe_actual(self, compile_cached):
     def capture(compiler, src):
       binary = compile_cached(compiler, src)
+      digest = hashlib.sha256(binary).digest()
+      self.by_binary[digest] = src
       if (original := self.original.get()) is not None:
-        self.sources[(original, hashlib.sha256(binary).digest())].add(src)
+        self.sources[(original, digest)].add(src)
       return binary
     return capture
 
@@ -42,8 +57,10 @@ class CompilerSources:
     return capture
 
   def lookup(self, original: str, binary: bytes) -> str|None:
-    found = self.sources.get((original, hashlib.sha256(binary).digest()), ())
-    return next(iter(found)) if len(found) == 1 else None
+    digest = hashlib.sha256(binary).digest()
+    found = self.sources.get((original, digest), ())
+    if len(found) == 1: return next(iter(found))
+    return self.by_binary.get(digest)   # transformed sources: match on the binary alone
 
 
 def kernel_class(name: str) -> str:

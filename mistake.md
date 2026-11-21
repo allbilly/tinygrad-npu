@@ -9,6 +9,123 @@ Two categories, kept apart on purpose:
 
 Format: **claim** → **reality** → *caught by* → cost → guard.
 
+## Shame scale
+
+Every numbered entry ends with a `**Shame:** N` line, rated from what the entry itself says it cost —
+not from how wrong the claim felt at the time.
+
+| band | definition |
+| --: | --- |
+| **999** | asserted that evidence does not exist while it does (a source tree, an artefact, a log, a measurement), and therefore closed off work. This is **asserted unavailability**, not "worst error": a wrong number is falsifiable by measurement, a false "unavailable" is self-sealing because nobody measures what they are told cannot be measured |
+| **5** | cost a device run, a reboot, or published a wrong conclusion that survived several turns |
+| **4** | published a wrong number or claim into the source of truth (`plan.md` / `delta-rows.md` / `FINDINGS`) |
+| **3** | wasted a run or a turn on something a two-minute read would have settled |
+| **2** | local inefficiency, caught in the same turn |
+| **1** | cosmetic |
+
+## Hall of shame — every entry rated 3 and above
+
+Sorted by shame descending, then by entry number. The full set of ratings lives in the entries.
+
+| shame | entry | sin in one line | cost |
+| --: | --- | --- | --- |
+| 999 | M115 | declared the reference's generated kernels "not diffable" while the complete tree sat on disk | declared the reference's generated kernels undiffable while a complete tree, its renderer and an identical expression sat on disk; a two-command check refuted it |
+| 5 | M22 | hand-built the benchmark command line instead of reading the recorded one | five runs on hand-typed flags; prefill ran eager at 35,200 submits |
+| 5 | M1 | quoted an isolated 0.88 s scan as its in-model cost | hours optimised the Linear path (7.9%) while the scan (85%) went unexamined |
+| 5 | M3 | built a fused kernel before ablating | a day of work the reference had already done, aimed at the wrong phase |
+| 5 | M4 | "k=9216 should work, the reference measured the CBUF wall at 11264" | one reboot and one lost run on a shape the recipe cannot address |
+| 5 | M5 | "The 4B crashed from a bad NPU submit at scale" | reverted a working 1.54x decode win over a misattributed crash |
+| 5 | M17 | ran the reference with its fast recipe gated OFF | every reference attempt measured with the fast recipe gated off |
+| 5 | M18 | ran the wrong source tree | every reference attempt measured an older implementation off the wrong tree |
+| 5 | M19 | enabled a profiler and then compared timings | a run timed under a profiler, so its trials cannot answer the question |
+| 5 | M24 | kept running 1+3 after the 3+3 fix was already confirmed in writing | five runs and a day of hypotheses the archive had already settled in writing |
+| 5 | M48 | ran a timing benchmark while three subagents were compiling on the same four cores | a 2,941 ms "regression" that was my own three subagents on the same four cores, then recurred twice |
+| 5 | M49 | built a threading wrapper on file-scope state, which this loader zeroes | lost runs on a defect stack whose tell line was printed every run |
+| 5 | M55 | quoted a CPU-program wall as device time, and nearly rewrote the driver for it | nearly rewrote the driver for a gap that was host time |
+| 5 | M56 | four investigations built on a component timer that inflated host stages ~1.8x | four investigations built on a timer that inflated host stages ~1.8x |
+| 5 | M59 | toggled a codegen flag in an in-process ABBA after TinyJit had captured | every arm ran the captured kernels; the retraction after a fresh process moved the verdict 27x |
+| 5 | M68 | called a lever "inert" without a counter proving it ran -- it was silently falling back | the largest host lever sat recorded as inert for the whole session |
+| 5 | M71 | let an invalid run occupy the device for 27 minutes: `prefill_submits: 0` | an invalid CPU run held the device for 27 minutes with "0 submits" printed every trial |
+| 5 | M72 | compared a 3+3 against a baseline measured with a different transform set | a 1,858 ms "regression" that was an absent transform line |
+| 5 | M73 | spent the session building levers when the fix was a disabled path in the file under edit | a whole session building levers when the fix was one disabled constant |
+| 5 | M77 | built instruments and optimised components before building the table that says which component matters | twenty-odd turns of work ordered by whatever was in flight, then the table found the find by accident |
+| 5 | M78 | mapped the reference to a dump that is not the measured tree, and drew a wrong conclusion from it | mapped the reference to a dump that is not the measured tree, and drew a conclusion from it |
+| 5 | M83 | every in-process ABBA that toggled emitted source compared an arm against itself | every in-process source-toggling ABBA compared an arm with itself |
+| 5 | M85 | ran two NPU workloads at once and reported both numbers as measurements | two NPU workloads at once, and both numbers reported as measurements |
+| 5 | M97 | accepted a single clean run as proof that a capture-breaking wiring was safe | a single clean run accepted for a capture-breaking wiring; the next run measured 489.64 ms/token |
+| 5 | M102 | the A/B control contained the treatment, so both arms were the same configuration | an A/B whose control contained the treatment, and the first pairs read as a 1-3% effect |
+| 5 | M106 | `transform` returned early after WORD_LOAD, so every split entry for those kernels was dead | every split entry for those kernels was dead, hidden behind a single combined counter |
+| 5 | M109 | the debug flow's own blind spots cost more than the kernel questions | the debug flow's own blind spots cost more than the kernel work |
+| 5 | M111 | ranked the session's work by what was in flight, not by delta x cost | ranked the session by what was in flight; the largest row went unworked for most of it |
+| 5 | M112 | ran an unprecedented device submit shape inside an interleaved sweep, and reset the board | a host reboot on an unprecedented submit shape the reference rejects by construction |
+| 4 | M7 | "22 other recipe vars" | assumed a 23-var set applied cleanly, and five missing vars included GDN ones |
+| 4 | M10 | compared numbers taken across unpinned clocks | at least one false regression taken as a real comparison |
+| 4 | M28 | wrote a predicted result into the findings document as though it were measured | a predicted result written into the findings doc as though measured |
+| 4 | M32 | recorded a "baseline" from a run that had an experimental change enabled | a "baseline" recorded from a modified tree, so the comparison was void both ways |
+| 4 | M41 | compared two runs under different protocols, then retracted a correct conclusion | two wrong statements left in the source of truth for several turns |
+| 4 | M50 | retracted a correct measurement without reading the field that scoped it | retracted a correct measurement from a file field I had already opened |
+| 4 | M51 | put wall time and main-thread time in the same comparison column | hours of per-kernel wall-vs-main-thread comparisons that were never comparisons |
+| 4 | M52 | published a "verbatim" reproduce command that had dropped 14 environment variables | a command labelled verbatim published with 14 vars dropped and two invented |
+| 4 | M53 | trusted a benchmark whose kernel was running a quarter of its work | a benchmark trusted across six 3+3 runs while the kernel ran a quarter of its work |
+| 4 | M54 | built load-bearing conclusions on a micro-probe that never ran the kernel | the load-bearing conclusion behind a whole pool redesign was zeroed memory |
+| 4 | M57 | used sampled token ids as a bitwise parity gate | two "parity FAIL" verdicts from ids, one of which reverted a working emitter |
+| 4 | M63 | used a stochastic model's output as a parity gate -- twice | a stochastic return hashed as a parity gate, which discarded the session's only real speedup |
+| 4 | M64 | compared two execution paths across runs, and wrote off the session's only real win | wrote off the session's only real win by comparing two paths across runs |
+| 4 | M66 | trusted a runner script as the oracle's interface for four attempts | four attempts trusting a runner script instead of the oracle's own source |
+| 4 | M67 | shipped a "reproducible command" whose default arguments cannot run | a command documented as reproducible whose defaults cannot run |
+| 4 | M69 | built a decomposition from overlapping rows, so a phantom 83.13 ms row survived | an 83.13 ms phantom row drove a whole turn of attribution |
+| 4 | M70 | multiplied an isolated per-geometry cost by a call count -- twice the real numbers | two isolated-per-geometry products understated host work ~2x and dismissed the lever that paid |
+| 4 | M82 | reported a 5% gain as "confirmed" from six pairs, after computing p = 0.344 myself | a 5% gain published as confirmed from six pairs, p computed by me |
+| 4 | M84 | re-ran a dump script in its default mode and overwrote the good artifact | overwrote the good 35-row artifact with a 16-row degenerate one |
+| 4 | M87 | set an environment variable the script never reads, and read the unchanged output as a result | read an unset knob's unchanged output as a fact about the system |
+| 4 | M88 | inferred a kernel's wall transfer from an experiment that removed something else | a transfer claim inside a reconciliation built on an experiment that removed something else |
+| 4 | M90 | quoted a 6.6 ms isolated argmax as "6.6 ms still in the path", in the same turn I wrote the rule against it | a 6.6 ms isolated figure published as in-model, against an in-model 0.2 ms |
+| 4 | M91 | called a total "credible" when one of its two terms had no mechanism | a total called credible when one of its two terms had no mechanism |
+| 4 | M92 | summed three parallel tasks and called the sum a GEMM's cost -- twice, in opposite directions | a GEMM's cost summed from parallel parts, then the retraction divided it the wrong way |
+| 4 | M95 | announced host parity from an instrument that cannot see the host | host parity claimed from an instrument that cannot see the host |
+| 4 | M98 | the parity gate hashed an all-zero tensor for the entire session | the parity gate hashed zeros for the whole session, so every numerical claim in it is void |
+| 4 | M99 | bound an fp16 buffer to a kernel that reads `const float *`, and called the result a precision loss | an fp16 buffer reinterpreted as fp32 by a float-typed kernel, called a precision loss |
+| 4 | M101 | printed a "timing decomposition" whose parts could not add up | an impossible decomposition printed into a report: 201 ms of C time inside a 179 ms token |
+| 4 | M107 | divided a whole GEMM's bytes by one part's time and reported 25 GB/s where the truth is 8.7 | 25.1 GB/s published where the truth is 8.7, and it set the order of work |
+| 3 | M2 | "~15 ms per Linear launch" | sent me chasing the Linear path as the prefill bottleneck |
+| 3 | M6 | "The reference run fails from a driver ABI mismatch" | two failed reference runs and a wrong conclusion about the hardware |
+| 3 | M8 | "The model's scan formula is not understood" | port declared blocked when the formula was already settled on disk |
+| 3 | M12 | reported the reference's 4B numbers without reading the source docs | the whole session framed around the wrong 4B cohort |
+| 3 | M16 | wrapped the reference in my own driver instead of running it | three failed reference attempts behind a wrapper I did not need |
+| 3 | M21 | built a whole theory on an affinity misreading | two runs on an affinity theory that a thread listing refuted |
+| 3 | M25 | compared process-wide CPU time against single-thread wall time | one run and one more invalid artifact |
+| 3 | M26 | investigated a framework behaviour for hours without searching its docs or issues | most of a session re-deriving what existed, framing the problem wrongly for the rest of it |
+| 3 | M27 | measured content when the question was identity, and ignored a field already in the data | roughly four runs and five instruments for a question a field in the data answered |
+| 3 | M34 | assumed a typed-argument ABI for a CPU kernel and chased six wrong causes | eight probe runs and the port declared dead once |
+| 3 | M37 | quoted an isolated per-block timing as an in-model cost -- second time in this project | a kernel written and wired for 11 ms end-to-end |
+| 3 | M38 | used `generated_ids` as a parity oracle when the model is not reproducible | two runs chasing a numerics regression that may not exist |
+| 3 | M40 | used `pkill -f` / `pgrep -f` with a pattern that matched my own shell, twice | two lost tool calls and a misleading experimental result |
+| 3 | M43 | launched the wrong reference receipt, then nearly reported its number as parity evidence | a ~10-minute run from the wrong receipt, and the comparison still to make |
+| 3 | M44 | edited the NPU hot path for "progress", then claimed it was neutral without evidence | a wasted 4B run and a revert for "progress" |
+| 3 | M46 | patched blind and ran, four times, instead of reading the four call sites once | most of the work time and four reverts for patches never checked against the call sites |
+| 3 | M47 | nearly shipped a silent-zero configuration as a speedup | a silent-zero configuration nearly shipped as a speedup |
+| 3 | M58 | compared against a `--quick` run | three "results" came from --quick, including a parity failure |
+| 3 | M60 | repeated "we are ahead on CPU kernels" without a counter | a comparison claim repeated without the counter that would date it |
+| 3 | M61 | three of four defects in a new kernel were in my own probe, not the kernel | four defects, three of them in my own probe |
+| 3 | M62 | called a ctypes CFUNCTYPE's cast address as code, and passed unpacked kernel args | a cast address executed as code and kernel args passed unpacked |
+| 3 | M74 | asked twice for a 182-vs-152 decomposition, delivered kernel lists instead | a requested comparison answered twice with something else |
+| 3 | M75 | wrote an ablation run into the shipped artifact path | an ablation written into the shipped artifact path |
+| 3 | M76 | asked three times for the 182-vs-152 table, and kept answering with a different table | the same table requested three times and answered with three different tables |
+| 3 | M79 | presented a non-unique arithmetic match as strong evidence | a non-unique arithmetic match presented as strong evidence |
+| 3 | M80 | counted the same call twice through two wrappers and invented a factor of two | one call counted twice through two wrappers, inventing a factor of two |
+| 3 | M81 | inverted which side forked the model, by diffing against their head as if it were upstream | forks misread by diffing against the wrong side, attributing it to my own hierarchy change |
+| 3 | M86 | wrote timing instrumentation into two struct slots that were already counters | timing written into two live counter slots; the patch would have corrupted the dispatch check |
+| 3 | M89 | hand-counted delimiters in machine-generated code | four iterations of delimiter counting on generated text |
+| 3 | M93 | built a per-name hook harness on a path already known to bypass the hook, and it measured nothing | three turns later, built the same per-name harness on a path known to bypass the hook |
+| 3 | M96 | built a replacement kernel for a graph-root op twice, on wiring forms that cannot work there | a replacement kernel built twice on wiring forms that cannot work at the graph entry |
+| 3 | M100 | reported a `PAYLOAD_REUSE` A/B on a function that always returns `None` | an A/B on a flag guarding a stub that always returns None |
+| 3 | M103 | `attn_native` and `extra.rockchip.attn_native` are different module objects | a toggle flipped on a module object the model never calls |
+| 3 | M104 | a revert left behind the guard for the reverted ABI | a guard for a reverted ABI killed the next capture |
+| 3 | M105 | chased the compile path for two turns while the proof the hook worked was already captured | two turns chasing a compile path whose proof was in an artefact from hours earlier |
+| 3 | M108 | called a 3.19 ms wall win from two captures, and the next capture erased it | a 3.19 ms wall win called from two captures, erased by the next |
+| 3 | M110 | `pkill -f` killed the shell that issued it, and a timing-only switch was left on | a self-pkill lost the edit and run it was meant to precede, and a timing switch made a run 5x longer |
+| 3 | M114 | absolute device numbers taken after the reboot are invalid: the clocks were not pinned | absolute device numbers taken after the reboot, at DDR 528 MHz, from a run nobody started pinned |
+
 ---
 
 # Part B — inherited, not my error
@@ -122,6 +239,8 @@ from outside. There is no escaped thread and no pinning defect.
 priority.
 **Guard:** `AGENTS.md` "Measurement discipline" rule 1 and 2.
 
+**Shame:** 5 — hours optimised the Linear path (7.9%) while the scan (85%) went unexamined
+
 ### M2. "~15 ms per Linear launch"
 
 **Claim:** each NPULinear costs ~15 ms of host time in the captured prefill.
@@ -132,6 +251,8 @@ priority.
 path. The JIT-captured path never pays that.
 **Guard:** rule 1; state eager vs captured with every number.
 
+**Shame:** 3 — sent me chasing the Linear path as the prefill bottleneck
+
 ### M3. Built a fused kernel before ablating
 
 **Claim:** the per-Linear host cost is the problem, so fuse it into one C call.
@@ -141,6 +262,8 @@ was still worth building for **decode** (+54%), but it could never move prefill.
 **Cost:** a day of work that the reference had already done, aimed at the wrong phase.
 **Cause:** optimising locally instead of diffing against a known-good endpoint.
 **Guard:** `AGENTS.md` "Method" rule 5 — ablate, then fix the route, not the kernel.
+
+**Shame:** 5 — a day of work the reference had already done, aimed at the wrong phase
 
 ### M4. "k=9216 should work, the reference measured the CBUF wall at 11264"
 
@@ -154,6 +277,8 @@ board reboots.
 `banks` collapses to its `0x1b` floor at 18 groups.
 **Guard:** `AGENTS.md` "NPU device" — k=4096 is a hard wall, never test above it.
 
+**Shame:** 5 — one reboot and one lost run on a shape the recipe cannot address
+
 ### M5. "The 4B crashed from a bad NPU submit at scale"
 
 **Claim:** the fused kernel submits something invalid with 249 linears.
@@ -162,6 +287,8 @@ board reboots.
 **Cost:** I reverted a working 1.54x decode win.
 **Cause:** inferring a cause from a symptom I had not captured.
 **Guard:** never attribute a crash without its log; the crash-log fix below.
+
+**Shame:** 5 — reverted a working 1.54x decode win over a misattributed crash
 
 ### M6. "The reference run fails from a driver ABI mismatch"
 
@@ -175,6 +302,8 @@ never applied.
 only the base env; the 22-28 recipe vars come from `options["environment"]`.
 **Guard:** `extra/rockchip/run_ref.py` applies all 28 and proves it with `comm -23`.
 
+**Shame:** 3 — two failed reference runs and a wrong conclusion about the hardware
+
 ### M7. "22 other recipe vars"
 
 **Claim:** the 4B recipe has 22 env vars.
@@ -184,6 +313,8 @@ only the base env; the 22-28 recipe vars come from `options["environment"]`.
 the one that fixes M6.
 **Cause:** a number stated from memory instead of counted.
 **Guard:** `AGENTS.md` rule 1b — derive counts with a command and paste the output.
+
+**Shame:** 4 — assumed a 23-var set applied cleanly, and five missing vars included GDN ones
 
 ### M8. "The model's scan formula is not understood"
 
@@ -199,6 +330,8 @@ intermediates and replays the loop with a fresh realize per step.
 **Guard:** verify a subagent's headline claim before acting on it, especially a
 negative one.
 
+**Shame:** 3 — port declared blocked when the formula was already settled on disk
+
 ### M9. "I ran the reference"
 
 **Claim:** the reference had been run.
@@ -210,6 +343,8 @@ invisible.
 **Guard:** `run_ref.py` captures stderr; a run is only "run" when it prints its own
 timings.
 
+**Shame:** 2 — a run reported as executed that never printed its own timings
+
 ### M10. Compared numbers taken across unpinned clocks
 
 **Claim:** several prefill/decode comparisons across the session.
@@ -219,6 +354,8 @@ timings.
 **Cost:** at least one false regression.
 **Guard:** `AGENTS.md` rule 4 — check clocks before and after every measurement.
 
+**Shame:** 4 — at least one false regression taken as a real comparison
+
 ### M11. Reported a median as a regression
 
 **Claim:** the quantize memoisation made prefill worse (31,933 → 40,917 ms).
@@ -227,6 +364,8 @@ trial 3 was an outlier (40.9 s vs 31.8 s).
 *Caught by:* reading the per-trial list instead of the median.
 **Cost:** a wrong conclusion about a change that was in fact neutral.
 **Guard:** `AGENTS.md` rule 5 — >20% disagreement means stop, do not average.
+
+**Shame:** 2 — a neutral change published as a regression from a median
 
 ### M12. Reported the reference's 4B numbers without reading the source docs
 
@@ -239,6 +378,8 @@ marked stale in three documents and MEASURED in two others. The 4B has **never h
 to, twice.
 **Cost:** the whole session's framing.
 **Guard:** `AGENTS.md` "Timing protocol" and "Method" rule 1.
+
+**Shame:** 3 — the whole session framed around the wrong 4B cohort
 
 ### M13. Investigated a fix instead of applying it
 
@@ -253,6 +394,8 @@ response JSON. Any string works. The error message named the missing key.
 investigate only if the value actually matters. Read the call site before the
 caller's caller.
 
+**Shame:** 1 — did not act on the error in front of me before investigating it
+
 ### M14. Killed my own shell with a pattern that matched itself
 
 **Claim:** none — but twice I ran a `kill` loop whose pattern matched my own command
@@ -265,6 +408,8 @@ the invoking shell, because its command line contains those strings. Exit 137, n
 **Guard:** list the PIDs first with a pattern that cannot match the lister (e.g.
 `ps -eo pid,cmd | grep "[o]npu\.worker"`), then kill those explicit PIDs. Never
 `pkill -f` on a string that appears in the command you are running.
+
+**Shame:** 2 — two launches killed by my own pattern
 
 ### M15. Declared a failure before the log showed one
 
@@ -281,6 +426,8 @@ measurement of the thing being measured.
 **Guard:** an unfinished run has no result. Say "still running" and stop. Never
 characterise a number that has not been printed.
 
+**Shame:** 2 — a failure declared before the log showed one
+
 ### M16. Wrapped the reference in my own driver instead of running it
 
 **Claim:** none — but I wrote `run_ref.py`, a Python driver that spawned the archive's
@@ -296,6 +443,8 @@ key, then a false conclusion drawn from wall time.
 **Guard:** when a repo is runnable, run it in its own directory with its own venv and
 its own entry point. Write a driver only when the entry point cannot be driven from a
 shell, and say why.
+
+**Shame:** 3 — three failed reference attempts behind a wrapper I did not need
 
 ### M17. Ran the reference with its fast recipe gated OFF
 
@@ -316,6 +465,8 @@ numbers could not be reproduced.
 any number from it. If a lever you expect is `false`, the run is a different
 configuration and its number is not comparable.
 
+**Shame:** 5 — every reference attempt measured with the fast recipe gated off
+
 ### M18. Ran the wrong source tree
 
 **Claim:** the reference's numbers were not reproducing from `~/tinygrad`.
@@ -334,6 +485,8 @@ entry point, gates. The docstring of `retime_with_profile.py` says outright that
 retime that invents its own env measures a different configuration, which is not a
 retime."* The same applies to inventing your own tree.
 
+**Shame:** 5 — every reference attempt measured an older implementation off the wrong tree
+
 ### M19. Enabled a profiler and then compared timings
 
 **Claim:** the instrumented run would show what changes between trials.
@@ -347,6 +500,8 @@ question (`majflt`, `Rss`) but not the *timing* question.
 the measurement cannot measure it.
 **Guard:** a profiled run and a timing run are separate runs. Never quote a timing
 from a run with `ONPU_REPLAY_PROFILE`, `DEBUG>=2` or `PROFILE` enabled.
+
+**Shame:** 5 — a run timed under a profiler, so its trials cannot answer the question
 
 ### M20. Misread the reference's deliberate thread pinning as a bug, then fought it
 
@@ -362,6 +517,8 @@ back, and the run I then measured was a configuration I had perturbed.
 mask; `psr` is where the scheduler happened to put it.
 **Guard:** read the affinity mask, not the current CPU. If a thread is on a core it is
 not allowed on, that is a bug; if it is allowed there, it was placed there on purpose.
+
+**Shame:** 2 — a run and a hypothesis spent fighting deliberate pinning
 
 ### M21. Built a whole theory on an affinity misreading
 
@@ -380,6 +537,8 @@ masks. Two inferences stacked on one unverified observation.
 **Guard:** before attributing behaviour to a mechanism, find the code that produces it.
 `Cpus_allowed_list` says what is *allowed*; `psr` says where it *is*; neither says
 whether it was *intended* — only the source does.
+
+**Shame:** 3 — two runs on an affinity theory that a thread listing refuted
 
 ### M22. Hand-built the benchmark command line instead of reading the recorded one
 
@@ -416,6 +575,8 @@ being reproduced and use it verbatim. Never retype a flag list — and if a subm
 differs from the reference by more than a few percent, stop: the configuration is
 different, not the machine.
 
+**Shame:** 5 — five runs on hand-typed flags; prefill ran eager at 35,200 submits
+
 ### M23. Swapped the recorded entry point for `-m`, which changed which tree was imported
 
 **Claim:** the probe run used the reference configuration.
@@ -438,6 +599,8 @@ the entry point *decides the import root*. `PYTHONPATH` cannot save it because c
 **Guard:** wrap the recorded command, never rewrite its entry point. Keep the exact argv
 from `receipt.json` and put the wrapper outside it. If an import resolves to the wrong
 tree, that is a cwd bug, not a missing symbol — read the path in the traceback first.
+
+**Shame:** 2 — one launch lost to a cwd/import-root change I made while wrapping
 
 ### M24. Kept running 1+3 after the 3+3 fix was already confirmed in writing
 
@@ -467,6 +630,8 @@ anomaly without first grepping the archive for it.
 the entry point for TTFT trial order. A rule in `AGENTS.md` that names a protocol is a
 result, not a style preference.
 
+**Shame:** 5 — five runs and a day of hypotheses the archive had already settled in writing
+
 ### M25. Compared process-wide CPU time against single-thread wall time
 
 **Claim:** `trial_phase_probe.py` split each trial into host CPU time and time blocked
@@ -495,6 +660,8 @@ use per-thread counters.
 before the table is read. If cores-busy is the interesting quantity, report it as its own
 column -- `cpu_total/wall` -- instead of smuggling it into `host%`. And read the probe's
 output before drawing any conclusion from the run.
+
+**Shame:** 3 — one run and one more invalid artifact
 
 ### M26. Investigated a framework behaviour for hours without searching its docs or issues
 
@@ -531,6 +698,8 @@ one on its issue tracker. For tinygrad specifically: `docs/mnist.md` for the JIT
 platform. Do this **before** building an instrument, because the answer may make the
 instrument unnecessary.
 
+**Shame:** 3 — most of a session re-deriving what existed, framing the problem wrongly for the rest of it
+
 ### M27. Measured content when the question was identity, and ignored a field already in the data
 
 **Claim:** telling whether the capture had been recreated required a custom digest of the
@@ -564,6 +733,8 @@ explicit construction counter -- never a hash of content. And before building an
 instrument, list the fields the program already emits and check whether one of them already
 moves.
 
+**Shame:** 3 — roughly four runs and five instruments for a question a field in the data answered
+
 ### M28. Wrote a predicted result into the findings document as though it were measured
 
 **Claim:** `docs/rknpu/results/split/FINDINGS.md` gained a section titled "Fix" containing a
@@ -583,6 +754,8 @@ Predictions go under "Proposed", labelled *predicted* on the table, and are repl
 measurement in the same turn the measurement lands. A negative result replaces the
 proposal rather than being appended to it.
 
+**Shame:** 4 — a predicted result written into the findings doc as though measured
+
 ### M29. Wrote two different protocols into the same report path
 
 **Claim:** the ported tree's 128-token prefill was a clean measurement.
@@ -600,6 +773,8 @@ prompt length, decode length, warm-up count and run count shared one filename.
 **Guard:** the output directory must encode the protocol -- prompt, gen, warmups, runs -- or
 carry an explicit run label. Never write two protocols to one path, and never read a report
 while its writer is still running; wait for the process to exit first.
+
+**Shame:** 2 — a report path carrying two protocols, and one number nearly discarded
 
 ### M30. Patched one binding when the call site used another
 
@@ -620,6 +795,8 @@ plausible zero.
 module that imported the name -- and assert the hook fired before trusting any output. A
 counter that stays zero is the signal.
 
+**Shame:** 2 — one 5-minute run on a binding the call site does not use
+
 ### M31. Identified a kernel by an arithmetic constant shared by every candidate
 
 **Claim:** `E_2_16_32_32_4_4` was the SwiGLU sigmoid, because its source contains
@@ -637,6 +814,8 @@ constant cannot distinguish them.
 **Guard:** to identify a kernel's call site, vary the call site -- disable one at a time and
 watch which kernel disappears -- or make each site emit a distinguishable name. Do not infer
 identity from an arithmetic constant that more than one candidate must contain.
+
+**Shame:** 2 — one kernel written and one 5-minute run on a constant four sites share
 
 ### M32. Recorded a "baseline" from a run that had an experimental change enabled
 
@@ -656,6 +835,8 @@ is active.
 experimental change off before comparing. If a result matches neither the baseline nor the
 candidate, suspect the baseline first.
 
+**Shame:** 4 — a "baseline" recorded from a modified tree, so the comparison was void both ways
+
 ### M33. Added an accessor, trusted its output, and it returned zeros
 
 **Claim:** `Transformer.logits()` would expose pre-sampling logits so the two GDN paths could
@@ -672,6 +853,8 @@ produced a non-degenerate value on a known input.
 **Guard:** when adding an accessor or any new readout, assert it is non-degenerate before
 using it -- a `scale` or `max|value|` of 0 is a failure signal, not a result. Two
 implementations agreeing to exactly 0.0 is the signature of two failures.
+
+**Shame:** 2 — one run, and the comparison it was built for is still open
 
 ### M34. Assumed a typed-argument ABI for a CPU kernel and chased six wrong causes
 
@@ -695,6 +878,8 @@ the runtime, and two working examples of it were already in the same directory.
 the same tree -- `void entry(void *args)` with manual unpacking, every helper `static`. And when a
 kernel never executes, check the ABI in the runtime before touching the source.
 
+**Shame:** 3 — eight probe runs and the port declared dead once
+
 ### M35. Read a float buffer as `int` and turned a correct kernel into a segfault
 
 **Claim:** `attn.c` unpacked `start_pos` with `const int pos = *(*((const int**)args + 3));`.
@@ -708,6 +893,8 @@ the clue, not a failure message.
 unpacked it with the int cast because the C type looked more natural than the ABI I had chosen.
 **Guard:** when an ABI type is chosen for a reason, unpack it as that type, and test the kernel at a
 **non-zero** position -- position 0 hides every scale and offset error.
+
+**Shame:** 2 — one debug cycle caused by reading a float buffer as int
 
 ### M36. Wrote the reference test with the wrong dimension and blamed the kernel
 
@@ -724,6 +911,8 @@ in the tuple rather than by meaning.
 **Guard:** in a numerical reference, name the dims from the layout comment (`q (B,H,T,D)`) and assert
 `q.shape == (1,16,T,256)` before using them.
 
+**Shame:** 2 — one debug cycle and a wrong "the port is wrong" framing
+
 ### M37. Quoted an isolated per-block timing as an in-model cost -- second time in this project
 
 **Claim:** attention was ~2.48 s of the 5,680 ms prefill, because one block measured 252 ms in
@@ -739,6 +928,8 @@ and ignored it in the reasoning.
 **Guard:** before optimising a component, the first measurement is the **ablation delta**, and the
 isolated number is never quoted as the target. If the ablation is under 10% of the total, do not
 write a kernel for it.
+
+**Shame:** 3 — a kernel written and wired for 11 ms end-to-end
 
 ### M38. Used `generated_ids` as a parity oracle when the model is not reproducible
 
@@ -762,6 +953,8 @@ configuration twice and compare. For kernel parity, compare at the narrowest bou
 (the emitted C function against the code it replaced, bit for bit); that is a proof, an id match is
 not.
 
+**Shame:** 3 — two runs chasing a numerics regression that may not exist
+
 ### M39. Used `a < a` as a NaN test, which is false by definition
 
 **Claim:** `vbslq_f32(vcltq_f32(a, a), zero, a)` drops NaN lanes from the NEON max reduction.
@@ -775,6 +968,8 @@ the broken version. The correct predicate is `a != a`, i.e. `vmvnq_u32(vceqq_f32
 detect, and I did not test the predicate itself before testing the kernel.
 **Guard:** when a guard is silent, assert the predicate on a known input first (NaN in, predicate
 true) before believing a passing test.
+
+**Shame:** 2 — one run and one debug cycle on a NaN test that cannot fail positive
 
 ### M40. Used `pkill -f` / `pgrep -f` with a pattern that matched my own shell, twice
 
@@ -792,6 +987,8 @@ the same substring.
 **Guard:** never use `pkill -f`/`pgrep -f` with a pattern derived from the current task's own
 arguments. Read `ps -eo pid,cmd`, pick the PID by hand, and kill that number. After any step that
 edits files, verify the artefact (`grep`, `ast.parse`) rather than trusting the step's exit status.
+
+**Shame:** 3 — two lost tool calls and a misleading experimental result
 
 ### M41. Compared two runs under different protocols, then retracted a correct conclusion
 
@@ -811,6 +1008,8 @@ had the rule, wrote it into the report, and then compared across protocols anywa
 **Guard:** before any before/after, print both arms' protocol strings side by side (warmups, runs,
 gen, flags) and refuse the comparison if they differ.
 
+**Shame:** 4 — two wrong statements left in the source of truth for several turns
+
 ### M42. Guessed a JSON key instead of printing the keys, and the launcher died
 
 **Claim:** `cwd = d["backend"]["tree"]` would give the reference tree for the replay.
@@ -823,6 +1022,8 @@ script that used `b.get("tree") or b.get("path") or b` -- which is why the path 
 nothing about the schema, so I assumed the field name rather than dumping it.
 **Guard:** before indexing into any recorded JSON, print `sorted(d.keys())` (and one level down) once.
 A `get()`-with-fallback that succeeded earlier is not evidence about the canonical key name.
+
+**Shame:** 1 — one launch cycle from guessing a JSON key
 
 ### M43. Launched the wrong reference receipt, then nearly reported its number as parity evidence
 
@@ -843,6 +1044,8 @@ mapping had to be established and I skipped it.
 `--tokens`, profiler env) and state in one line which recorded figure that combination is supposed to
 reproduce. If the protocols differ, the run is not a reproduction.
 
+**Shame:** 3 — a ~10-minute run from the wrong receipt, and the comparison still to make
+
 ### M44. Edited the NPU hot path for "progress", then claimed it was neutral without evidence
 
 **Claim:** adding `m_rows` to `_FusedKey` and switching two generated-C loops to `key.m_rows or key.m`
@@ -861,6 +1064,8 @@ framed it as groundwork.
 +-4% drift, or it is churn. "Additive" is not a safety argument. At the end of a budget, the correct
 action on a hot path is to leave it at the last verified commit.
 
+**Shame:** 3 — a wasted 4B run and a revert for "progress"
+
 ### M45. Fixed the same bug twice in two files, because I never grepped for the pattern
 
 **Claim:** the m-tile merge failed inside `_FusedInt8Plan` with `IndexError`, then `ValueError:
@@ -875,6 +1080,8 @@ The fused qkv's n=8192 then made it illegal (`n<=4096 when m>1`).
 **Guard:** after fixing a systematic mistake, grep for the same call/pattern elsewhere in the tree before
 running (`grep -n "_int8_matmul_body(" | wc -l`).
 
+**Shame:** 2 — a patch-and-run cycle repeating a bug already in the log
+
 ### M46. Patched blind and ran, four times, instead of reading the four call sites once
 
 **Claim:** each merge failure needed a fresh hypothesis and a fresh benchmark run.
@@ -888,6 +1095,8 @@ running (`grep -n "_int8_matmul_body(" | wc -l`).
 **Guard:** when a change touches more than two sites, print all of them first and check the argument
 lists line up, before the first run. And when a plan/key object exists, **print its fields** -- that one
 line (`plans: [(m, m_rows, tasks)]`) located the fault instantly after four guesses had failed.
+
+**Shame:** 3 — most of the work time and four reverts for patches never checked against the call sites
 
 ### M47. Nearly shipped a silent-zero configuration as a speedup
 
@@ -906,6 +1115,8 @@ parity check before recording the timing, and never let a tight spread substitut
 measures the machine, not the maths.
 
 ---
+
+**Shame:** 3 — a silent-zero configuration nearly shipped as a speedup
 
 ## The one root cause
 
@@ -955,6 +1166,8 @@ record `uptime` and the PIDs of every process on the target cores. While it runs
 write code, do not compile and do not execute anything pinned to those cores. Any number produced
 while `load average` exceeds ~1 must be labelled contaminated and discarded, not published.
 
+**Shame:** 5 — a 2,941 ms "regression" that was my own three subagents on the same four cores, then recurred twice
+
 ### M49. Built a threading wrapper on file-scope state, which this loader zeroes
 
 Two lost in-model runs (2,566 ms and 2,543.8 ms against a 2,532 ms baseline, i.e. both
@@ -981,6 +1194,8 @@ the emitted source as an integer, pool built as `librkpool.so` with real statics
 before any kernel relies on file-scope state. A patch that changes compilation must assert its
 own hit count, and the assertion must be read every run, not only when the result looks wrong.
 
+**Shame:** 5 — lost runs on a defect stack whose tell line was printed every run
+
 ### M50. Retracted a correct measurement without reading the field that scoped it
 
 `ref-profile`'s per-kernel profile is exactly 4x `ref-phase2`'s on every threaded kernel
@@ -996,6 +1211,8 @@ define its scope -- `runs`, `trials`, `warmups`, `N`, `repeats` -- and state the
 A 4x disagreement between two runs of the same configuration is a scope mismatch or a bug, never a
 reason to delete a measurement.
 
+**Shame:** 4 — retracted a correct measurement from a file field I had already opened
+
 ### M51. Put wall time and main-thread time in the same comparison column
 
 For hours I compared our per-kernel **wall** time (the probe times the call, including waiting for
@@ -1007,6 +1224,8 @@ four-way wall.
 **Fix:** a comparison table must name the instrument per column (`wall`, `main-thread CPU`,
 `total CPU`, `device`). If the two sides were measured by different instruments, the row is not a
 comparison and must not carry a delta.
+
+**Shame:** 4 — hours of per-kernel wall-vs-main-thread comparisons that were never comparisons
 
 ### M52. Published a "verbatim" reproduce command that had dropped 14 environment variables
 
@@ -1020,6 +1239,8 @@ two paragraphs earlier.
 **Fix:** a command labelled verbatim must be diffable against the file it came from. Copy it with
 `sed -n` from the source, and if it is re-typed, `diff` the env list against that source and show
 the empty diff. Never introduce an env var that is not in the executed configuration.
+
+**Shame:** 4 — a command labelled verbatim published with 14 vars dropped and two invented
 
 ### M53. Trusted a benchmark whose kernel was running a quarter of its work
 
@@ -1038,6 +1259,8 @@ dispatches inside the callee and require the count to exceed zero, and require t
 CPU to be a fraction of the wall for a pooled call. Compare outputs against the untransformed
 kernel at the function boundary, not token ids.
 
+**Shame:** 4 — a benchmark trusted across six 3+3 runs while the kernel ran a quarter of its work
+
 ### M54. Built load-bearing conclusions on a micro-probe that never ran the kernel
 
 `Tensor.custom_kernel` returns a new tensor. In three probes I called
@@ -1049,6 +1272,8 @@ measurements of untouched zeroed memory. The first of those conclusions justifie
 **Fix:** every micro-probe must have a positive control -- a kernel that writes a known value and
 is required to read back that value -- before any of its other results are believed. "The probe
 returned zeros" is indistinguishable from "the kernel did not run" unless the control passes.
+
+**Shame:** 4 — the load-bearing conclusion behind a whole pool redesign was zeroed memory
 
 ### M55. Quoted a CPU-program wall as device time, and nearly rewrote the driver for it
 
@@ -1063,6 +1288,8 @@ identical INT8 register program.
 Compare that against the reference's NPU row, never a fused-program wall. Counter-check: the
 register programs were later diffed field by field and are the same 30 writes.
 
+**Shame:** 5 — nearly rewrote the driver for a gap that was host time
+
 ### M56. Four investigations built on a component timer that inflated host stages ~1.8x
 
 The `clock_gettime` timer inside the fused kernel reported quantise 107.2 ms and dequantise
@@ -1076,6 +1303,8 @@ compute throughput against a measured ceiling on the same buffer -- not against 
 number. An "impossible" bandwidth (46 GB/s on a 33.79 GB/s bus) is a signal that the element count
 or the timer is wrong, not that the hardware is fast.
 
+**Shame:** 5 — four investigations built on a timer that inflated host stages ~1.8x
+
 ### M57. Used sampled token ids as a bitwise parity gate
 
 `generated_ids` differ between runs of the *same* build: the baseline's own three trials diverge at
@@ -1084,6 +1313,8 @@ therefore meaningless, and one caused a working emitter to be reverted.
 
 **Fix:** the deterministic gates are `logits_sha256_16` and a boundary comparison of the kernel's
 own output. Ground truth for ids is `perplexity`/distribution, never equality.
+
+**Shame:** 4 — two "parity FAIL" verdicts from ids, one of which reverted a working emitter
 
 ### M58. Compared against a `--quick` run
 
@@ -1094,6 +1325,8 @@ a 16-token prompt with no warm-up, and the flag's own help text says never to qu
 **Fix:** a comparison needs `--prompt 128 --warmups 3 --runs 3`; a parity or crash check needs at
 minimum 128 tokens and one warm-up. Run the unmodified control first and only believe a difference
 if the control differs too.
+
+**Shame:** 3 — three "results" came from --quick, including a parity failure
 
 ### M59. Toggled a codegen flag in an in-process ABBA after TinyJit had captured
 
@@ -1107,6 +1340,8 @@ be retracted; a fresh process per arm then measured **-30.5 ms**, a 27x differen
 buffer content). Anything that changes generated source needs one process per arm. Verify the
 toggle took effect by reading a counter that only the flagged path increments.
 
+**Shame:** 5 — every arm ran the captured kernels; the retraction after a fresh process moved the verdict 27x
+
 ### M60. Repeated "we are ahead on CPU kernels" without a counter
 
 The claim traced to a decomposition built from the same discredited timer, and to comparing named
@@ -1116,6 +1351,8 @@ second-largest gap in the tree, and the one row never attacked.
 
 **Fix:** derive each row from a counter over warm reps and state the reference's row definition
 (does it include quantise? copies? dispatch?) before subtracting anything from it.
+
+**Shame:** 3 — a comparison claim repeated without the counter that would date it
 
 ### M61. Three of four defects in a new kernel were in my own probe, not the kernel
 
@@ -1130,6 +1367,8 @@ is 0.
 and the final quantity separately -- before touching the kernel again. Any consumer of plane data
 must take the flat buffer plus `key.parts`, never an `(m, n)` reshape.
 
+**Shame:** 3 — four defects, three of them in my own probe
+
 ### M62. Called a ctypes CFUNCTYPE's cast address as code, and passed unpacked kernel args
 
 The compiled-C replay segfaulted on `CALL 0` for three runs. Two causes: `ctypes.cast(rt.fxn,
@@ -1141,6 +1380,8 @@ callee dereference an address as if it were the buffer.
 **Fix:** emit an unbuffered marker before each call so the last one printed names the crasher; that
 single line turned three runs of guessing into "it fails on call 0". Then match the runtime's actual
 `argtypes`, and pack on the stack exactly as `Program.__call__` does.
+
+**Shame:** 3 — a cast address executed as code and kernel args passed unpacked
 
 ### M63. Used a stochastic model's output as a parity gate -- twice
 
@@ -1158,6 +1399,8 @@ emitter) and a later "replay parity FAILS" (which invalidated the session's only
 **Fix:** gate on a quantity taken *before* sampling -- the hidden state or pre-sampling logits,
 produced by calling the blocks and lm_head directly -- or fix the RNG and assert the seed took
 effect. Never gate on `generated_ids` (M57) or on a hash of the model's return value.
+
+**Shame:** 4 — a stochastic return hashed as a parity gate, which discarded the session's only real speedup
 
 ### M64. Compared two execution paths across runs, and wrote off the session's only real win
 
@@ -1184,6 +1427,8 @@ separate processes" -- it depends on what varies:
 matching way. A cross-run comparison of two paths that could have been run in one process is not
 evidence.
 
+**Shame:** 4 — wrote off the session's only real win by comparing two paths across runs
+
 ### M65. "Quantise duplication is only 2-7 ms" was measured on the wrong denominator
 
 Quantise cost scales with `m*k` (elements read), not with `n` (columns written): every real shape
@@ -1197,6 +1442,8 @@ not against the 96 calls that actually duplicate.
 
 **Fix:** state the denominator when quoting a duplication cost ("X ms across N calls of shape Y"),
 and confirm buffer sharing by identity before claiming a redundancy is free to remove.
+
+**Shame:** 2 — a duplication cost quoted against the wrong call population
 
 ### M66. Trusted a runner script as the oracle's interface for four attempts
 
@@ -1222,6 +1469,8 @@ and stderr are both drained; (c) every flag that changes which engine does the w
 oracle's number is off by more than ~20% (AGENTS rule 5), suspect the **harness** before the
 hardware -- a 41x deviation is a configuration difference, never a machine difference.
 
+**Shame:** 4 — four attempts trusting a runner script instead of the oracle's own source
+
 ### M67. Shipped a "reproducible command" whose default arguments cannot run
 
 `docs/rknpu/reference-run.md` records the command with no `--prompt`, and the runner's default
@@ -1237,6 +1486,8 @@ following the doc verbatim would hit exactly the failure I had just diagnosed.
 documented command that needs an undocumented argument is not reproducible. When a trap is written
 into a doc, encode it in the tool in the same edit -- do not leave it as prose the next caller must
 remember.
+
+**Shame:** 4 — a command documented as reproducible whose defaults cannot run
 
 ### M68. Called a lever "inert" without a counter proving it ran -- it was silently falling back
 
@@ -1289,6 +1540,8 @@ ms, wall +12.55) and is disabled with that verdict in the code. Same pool, same 
 outcomes: telling those apart is exactly what the hit counter buys, and it is why "enabling it
 changed nothing" was never evidence about the *loop*.
 
+**Shame:** 5 — the largest host lever sat recorded as inert for the whole session
+
 ### M69. Built a decomposition from overlapping rows, so a phantom 83.13 ms row survived
 
 The budget was reported as
@@ -1318,6 +1571,8 @@ State which row contains which; if the largest row is "everything else", never a
 back. Always print `sum(rows)` next to `wall` and treat a residual over ~2% as an arithmetic defect
 before treating it as a mechanism.
 
+**Shame:** 4 — an 83.13 ms phantom row drove a whole turn of attribution
+
 ### M70. Multiplied an isolated per-geometry cost by a call count -- twice the real numbers
 
 `dequant_per_geom.py` builds each `(m,n,k)` plan standalone and prints a `calls` column, then sums
@@ -1338,6 +1593,8 @@ dismissed as inert in the same breath (M68).
 from the counter accumulated across one real forward (`fused_stats[4]` and `[6]`), read before and
 after the run.
 
+**Shame:** 4 — two isolated-per-geometry products understated host work ~2x and dismissed the lever that paid
+
 ### M71. Let an invalid run occupy the device for 27 minutes: `prefill_submits: 0`
 
 `bench_replay_c.py` passes argv through to `bench_llm.py`, and I launched it without `--npu`. The
@@ -1356,6 +1613,8 @@ the tell was printed in the line I was reading.
 `npu` ms/token non-zero. A prefill of 312 s is also 4x the slowest valid prefill ever measured here
 (31.7 s on the CPU path in an earlier session), so a >20% outlier should stop the run, not be
 recorded (AGENTS rule 5).
+
+**Shame:** 5 — an invalid CPU run held the device for 27 minutes with "0 submits" printed every trial
 
 ### M72. Compared a 3+3 against a baseline measured with a different transform set
 
@@ -1384,6 +1643,8 @@ checked in argv. And when a new number disagrees with the baseline by more than 
 **log's configuration lines** -- not just the flags -- before treating it as a result. An absent
 line is as much a configuration difference as a wrong one.
 
+**Shame:** 5 — a 1,858 ms "regression" that was an absent transform line
+
 ### M73. Spent the session building levers when the fix was a disabled path in the file under edit
 
 The 1.2 s target was reached by 60.22 ms (1,259.09 -> 1,198.87 ms), and **nothing new was built** for
@@ -1411,6 +1672,8 @@ constant carrying a verdict ("inert", "no gain") is a claim that must have a cou
 Also re-test old verdicts whenever a *different* change removes their premise -- the split above was
 correctly rejected at 149.6 us/program of dispatch, and that price is exactly what the replay removed.
 
+**Shame:** 5 — a whole session building levers when the fix was one disabled constant
+
 ### M74. Asked twice for a 182-vs-152 decomposition, delivered kernel lists instead
 
 The request was a side-by-side table: our decode against the reference's, same classes, same units.
@@ -1427,6 +1690,8 @@ them.
 classes, same units, a delta column, and the provenance of each column. The per-kernel dump is
 evidence behind it, not the answer.
 
+**Shame:** 3 — a requested comparison answered twice with something else
+
 ### M75. Wrote an ablation run into the shipped artifact path
 
 `docs/rknpu/results/decode-kernels/MANIFEST.md` was regenerated while `SKIP_SUBMIT = True`, an
@@ -1441,6 +1706,8 @@ repository, not a number in a message.
 **Fix:** a probe that changes semantics writes to a path that names the ablation (`.../ablation-skip-submit/`),
 never to the canonical artifact directory. The shipped artifact is regenerated only from the shipped
 configuration, and its first line states the configuration that produced it.
+
+**Shame:** 3 — an ablation written into the shipped artifact path
 
 ### M76. Asked three times for the 182-vs-152 table, and kept answering with a different table
 
@@ -1459,6 +1726,8 @@ look like a different story.
 **Fix:** when a comparison is asked for, fix the column set first (same classes, same units, delta,
 provenance per column) and state any protocol difference *inside the table*, not in a later
 paragraph. If two totals exist for the same configuration, the table carries both and names why.
+
+**Shame:** 3 — the same table requested three times and answered with three different tables
 
 ### M77. Built instruments and optimised components before building the table that says which component matters
 
@@ -1484,6 +1753,8 @@ moved the wall not at all).
 **Fix:** build the class table **before** the first optimisation, re-derive it after every change, and
 work strictly down the open deltas. The table is the plan; the ABBA is the judge. Both are now
 mandated in `AGENTS.md`.
+
+**Shame:** 5 — twenty-odd turns of work ordered by whatever was in flight, then the table found the find by accident
 
 ### M78. Mapped the reference to a dump that is not the measured tree, and drew a wrong conclusion from it
 
@@ -1512,6 +1783,8 @@ before drawing a conclusion from them. A dump is evidence only if it is proven t
 revision; `AGENTS.md` already says the measured configuration is identified by its dirty-diff sha,
 not by a path.
 
+**Shame:** 5 — mapped the reference to a dump that is not the measured tree, and drew a conclusion from it
+
 ### M79. Presented a non-unique arithmetic match as strong evidence
 
 Challenged with "u sure?", I answered that the reference's `borrowed_outputs: 65` decomposes exactly
@@ -1533,6 +1806,8 @@ the others fail. If two models produce the same total, the number has no informa
 match is with a quantity you measured yourself, check that your own instrument agrees with the model
 you are fitting (here it did not).
 
+**Shame:** 3 — a non-unique arithmetic match presented as strong evidence
+
 ### M80. Counted the same call twice through two wrappers and invented a factor of two
 
 Explaining why the decode replay holds 48 fill kernels while only 24 `Tensor.zeros` calls appear
@@ -1552,6 +1827,8 @@ explanation connects them (`conv_state` is 96 KB, so "2 states x 24 blocks" is o
 **Fix:** when two instrumented APIs can call each other, count at **one** level only, or assert the
 call graph is disjoint before adding counters. A factor that appears "for free" from two hooks is a
 double-count until proven otherwise.
+
+**Shame:** 3 — one call counted twice through two wrappers, inventing a factor of two
 
 ### M81. Inverted which side forked the model, by diffing against their head as if it were upstream
 
@@ -1577,6 +1854,8 @@ it is two different rewrites.
 --is-ancestor`) and diff each side against that, never against the other side's head. And treat an
 implausible ratio -- changed lines approaching file length -- as a signal that the baseline of the
 comparison is wrong, not that the code is.
+
+**Shame:** 3 — forks misread by diffing against the wrong side, attributing it to my own hierarchy change
 
 ### M82. Reported a 5% gain as "confirmed" from six pairs, after computing p = 0.344 myself
 
@@ -1607,6 +1886,8 @@ Two independent warnings were in front of me and I used both in the wrong direct
 the pair count that makes it significant -- and the pair count must be set before looking. A 6-pair
 ABBA can only confirm a ~15%+ effect; for 5% it needs ~16+ pairs. And when a mechanism says "this
 work is gone" but the wall says "nothing changed", the wall wins; that disagreement is the finding.
+
+**Shame:** 4 — a 5% gain published as confirmed from six pairs, p computed by me
 
 ### M83. Every in-process ABBA that toggled emitted source compared an arm against itself
 
@@ -1640,6 +1921,8 @@ the same shape as `ab_attn` and its conclusion is now marked unmeasured.
 that the arms did different compilation (a hit counter, or the emitted `#if` line) rather than print
 it. A harness that cannot distinguish its arms will report ~1.0 and look like a clean null.
 
+**Shame:** 5 — every in-process source-toggling ABBA compared an arm with itself
+
 ### M84. Re-ran a dump script in its default mode and overwrote the good artifact
 
 `dump_decode_kernels.py` produced the per-kernel `MANIFEST.md` (35 rows, per-kernel names, class
@@ -1661,6 +1944,8 @@ Two things went wrong and only one was caught:
 byte-for-byte in the configuration you intend (or diff its shape first: row count and class names).
 And when a class has more than one number, label the protocol next to each rather than picking the
 one that suits the narrative.
+
+**Shame:** 4 — overwrote the good 35-row artifact with a 16-row degenerate one
 
 ### M85. Ran two NPU workloads at once and reported both numbers as measurements
 
@@ -1688,6 +1973,8 @@ that were not re-run are labelled invalid in `decode-gap.md`.
 turn. When it happens anyway, find every number taken under it and mark it, rather than keeping the
 ones that happen to look plausible.
 
+**Shame:** 5 — two NPU workloads at once, and both numbers reported as measurements
+
 ### M86. Wrote timing instrumentation into two struct slots that were already counters
 
 To attribute the time inside the fused INT8 Linear I wrapped the two `sync_mem` ioctls in
@@ -1712,6 +1999,8 @@ every slot the consumer reads (`grep -n 'stats\['`), and grow the allocation on 
 reusing a slot. Instrumentation that silently overwrites a counter is worse than none: the counter is
 usually a correctness check and the timing is usually diagnostic.
 
+**Shame:** 3 — timing written into two live counter slots; the patch would have corrupted the dispatch check
+
 ### M87. Set an environment variable the script never reads, and read the unchanged output as a result
 
 `MAX_CALLS_PER_SEG=1 python dump_decode_kernels.py` produced 16 `seg*` rows, twice. The constant was a
@@ -1727,6 +2016,8 @@ values and confirm the output *changes*, or grep its definition and see it read 
 attribute being set. An unchanged output is evidence about the knob first, and about the system only
 second.
 
+**Shame:** 4 — read an unset knob's unchanged output as a fact about the system
+
 ### M88. Inferred a kernel's wall transfer from an experiment that removed something else
 
 The greedy-sampler ABBA (ratio 0.9991 over 16 pairs) led me to write that the 248,320-element
@@ -1741,6 +2032,8 @@ does". In both cases the resolution was a direct measurement, not a third infere
 
 **Fix:** transfer is a per-kernel property, measured by ablating *that* kernel (`ab_noop.py`). Never
 carry a transfer factor across experiments, even when the kernels look adjacent.
+
+**Shame:** 4 — a transfer claim inside a reconciliation built on an experiment that removed something else
 
 ### M89. Hand-counted delimiters in machine-generated code
 
@@ -1758,6 +2051,8 @@ Each was caught by a test -- site count, then compile -- and cost about four ite
 captured span, and require consecutive offsets rather than specific ones. Then **compile the
 transformed source** before measuring anything, and keep a bracket-balance fail-safe that falls back to
 the untransformed source. Never transcribe a delimiter count by eye.
+
+**Shame:** 3 — four iterations of delimiter counting on generated text
 
 ### M90. Quoted a 6.6 ms isolated argmax as "6.6 ms still in the path", in the same turn I wrote the rule against it
 
@@ -1786,6 +2081,8 @@ in-model cost is the question, the itemiser (`decode_kernels_by_name.py`) answer
 takes one model load. Use the isolated loop only to prove a kernel *can* be faster, never to claim a
 wall or CPU total.
 
+**Shame:** 4 — a 6.6 ms isolated figure published as in-model, against an in-model 0.2 ms
+
 ### M91. Called a total "credible" when one of its two terms had no mechanism
 
 Asked whether 153.2 ms was reachable, I answered that "161 ms is credible -- it needs the prefill
@@ -1800,6 +2097,8 @@ one term with a mechanism was worth 0.71 ms, not 3.7, and the other term had non
 **Fix:** a reachability claim must list every term with its mechanism. If any term lacks one, the total
 is a *bound*, and the sentence must say which term is missing. Arithmetic that adds to a target is not
 evidence that the target is reachable.
+
+**Shame:** 4 — a total called credible when one of its two terms had no mechanism
 
 ### M92. Summed three parallel tasks and called the sum a GEMM's cost -- twice, in opposite directions
 
@@ -1819,6 +2118,8 @@ isolation at **402 us**, against 418 us in-model -- 4% apart, no penalty.
 increment site) and whether parallel work is being summed. For a 3-core GEMM the wall is `max(part)`,
 never `sum(parts)`.
 
+**Shame:** 4 — a GEMM's cost summed from parallel parts, then the retraction divided it the wrong way
+
 ### M93. Built a per-name hook harness on a path already known to bypass the hook, and it measured nothing
 
 `reconcile_wall.py`'s first attempt had established that patching `CPUProgram.__call__` measures 0.00 ms
@@ -1828,8 +2129,11 @@ reported nothing because a capture flag was never set, and the arm comparison wa
 defect was noticed.
 
 **Fix:** before writing a new instrument, re-read the note that says which instrument does **not** work
-for this path. For device time here: driver `submit_seconds` deltas, or `thread_time_ns` for CPU --
-never a class hook. And a harness must assert it captured something, not silently return zeros.
+for this path (the positive-control rule itself is M54; this is its recurrence). For device time here:
+driver `submit_seconds` deltas, or `thread_time_ns` for CPU -- never a class hook. And a harness must
+assert it captured something, not silently return zeros.
+
+**Shame:** 3 — three turns later, built the same per-name harness on a path known to bypass the hook
 
 ### M94. Compared a profiled component sum against a wall from a different run
 
@@ -1844,6 +2148,8 @@ error M84 recorded for our own numbers, made against theirs.
 **Fix:** a component sum must reconcile to its own wall before it is compared with anything. If
 `sum(components) != wall`, either scale and say so, or do not use the components for absolute deltas.
 
+**Shame:** 2 — the reference's components compared against our wall from a different run
+
 ### M95. Announced host parity from an instrument that cannot see the host
 
 For two turns I reported the host "at parity" (24.85 ms against their 26.32) from the itemiser's
@@ -1856,6 +2162,8 @@ the banked-gains table before it was corrected.
 **Fix:** measure the whole quantity before claiming parity on it. For host time the thread clock is the
 only complete instrument in this tree; anything that wraps one call site measures a subset by
 construction.
+
+**Shame:** 4 — host parity claimed from an instrument that cannot see the host
 
 ### M96. Built a replacement kernel for a graph-root op twice, on wiring forms that cannot work there
 
@@ -1877,6 +2185,8 @@ defeats it.
 which existing binding form is known to work *there*. "The kernel is faster" is not the whole
 condition; the binding has to be capture-safe, and at the graph's entry it is not.
 
+**Shame:** 3 — a replacement kernel built twice on wiring forms that cannot work at the graph entry
+
 ### M97. Accepted a single clean run as proof that a capture-breaking wiring was safe
 
 The embedding gather was wired through `prog.call` and one 5-step itemiser run completed without error,
@@ -1888,6 +2198,8 @@ not captured, and the first clean run had simply not hit the failure.
 **Fix:** for a change that touches JIT capture, one clean run proves nothing. Run it at least twice,
 compare the *total*, and treat "the kernel appeared" as a structural signal only -- it says the op was
 replaced, not that the graph still captures.
+
+**Shame:** 5 — a single clean run accepted for a capture-breaking wiring; the next run measured 489.64 ms/token
 ### M98. The parity gate hashed an all-zero tensor for the entire session
 
 `logits_gate.py` printed `presample_logits_sha256_16 895365e27ed4255b` and was cited in dozens of
@@ -1918,6 +2230,8 @@ decode gate prints the JIT hash beside a no-JIT ground truth so a stale capture 
 remaining defect is upstream: the fused Linear's output buffer is not the one `TinyJit`'s return reads,
 so real logits still need to be recovered before any change can be certified.
 
+**Shame:** 4 — the parity gate hashed zeros for the whole session, so every numerical claim in it is void
+
 ### M99. Bound an fp16 buffer to a kernel that reads `const float *`, and called the result a precision loss
 
 `GatedDeltaNetBlock._attention` starts with `x = x.half()` (`model.py:785`), so `attn_gate`,
@@ -1941,6 +2255,8 @@ sites.
 the patch proves it fired. A dtype a kernel reads is part of its ABI; a parity harness that does not
 cover the dtype the model actually passes has not covered the path.
 
+**Shame:** 4 — an fp16 buffer reinterpreted as fp32 by a float-typed kernel, called a precision loss
+
 ### M100. Reported a `PAYLOAD_REUSE` A/B on a function that always returns `None`
 
 `PAYLOAD_REUSE` was added to gate `_FusedInt8Plan.__call__`'s payload-reuse branch, and both arms were
@@ -1956,7 +2272,9 @@ and `_FusedInt8Plan._row_key` is a stub that returns `None` unconditionally (it 
 
 **Fix:** before attributing anything to a flag, prove the flag changes the path — the same rule as M87,
 applied to an ablation's *control* rather than to a knob. A flag whose guarded code is disabled is not
-an experiment; it is a comment.
+an experiment; it is a comment. (M102 is the same defect one file over.)
+
+**Shame:** 3 — an A/B on a flag guarding a stub that always returns None
 
 ### M101. Printed a "timing decomposition" whose parts could not add up
 
@@ -1982,9 +2300,12 @@ Neither number was used to make a decision, but both were in a report, and a 201
 179 ms wall is exactly the kind of impossible figure a later reader cites instead of re-deriving.
 
 **Fix:** a decomposition is only a decomposition if its parts sum to its total, in the same units, on
-the same steps. `reconcile_wall.py` now prints four disjoint buckets (device / quantise / dequantise /
-other CPU) plus the residual, all as means over the retained steps, with the median wall printed
-separately, and the `replay_c` line carries its whole-run total with the segment count.
+the same steps (the unit rule itself is M92). `reconcile_wall.py` now prints four disjoint buckets
+(device / quantise / dequantise / other CPU) plus the residual, all as means over the retained
+steps, with the median wall printed separately, and the `replay_c` line carries its whole-run total
+with the segment count.
+
+**Shame:** 4 — an impossible decomposition printed into a report: 201 ms of C time inside a 179 ms token
 
 ### M102. The A/B control contained the treatment, so both arms were the same configuration
 
@@ -1999,6 +2320,8 @@ and assert both `not (set(BASE) & set(NEW))` and `set(SPLIT) - set(BASE) == set(
 The rerun printed `hits {}` on every base arm, and the verdict flipped from "noise" to a clean
 0/5 win record.
 
+**Shame:** 5 — an A/B whose control contained the treatment, and the first pairs read as a 1-3% effect
+
 ### M103. `attn_native` and `extra.rockchip.attn_native` are different module objects
 
 `model.py` imports `extra.rockchip.attn_native` and falls back to `attn_native`. A harness that does
@@ -2008,7 +2331,10 @@ calls, while its own `AN._source()` proof line still flips — a self-consistent
 
 **Fix:** put the repo root on `sys.path`, import the package path, and alias
 `sys.modules["attn_native"] = AN` so whichever import the model takes resolves to the toggled object;
-assert every loaded `*attn_native` module `is AN` before reading a pair.
+assert every loaded `*attn_native` module `is AN` before reading a pair. This is M59's "prove the
+toggle took effect", at the import layer rather than the codegen layer.
+
+**Shame:** 3 — a toggle flipped on a module object the model never calls
 
 
 ### M104. A revert left behind the guard for the reverted ABI
@@ -2028,6 +2354,8 @@ supposed to protect — and the next capture died in the prefill with `got dtype
 says so. **Rule:** a revert is not complete until every guard, flag and assertion added for the
 reverted change is removed or inverted with it. A guard that encodes the *new* ABI is a landmine on
 the *old* path.
+
+**Shame:** 3 — a guard for a reverted ABI killed the next capture
 
 
 ### M105. Chased the compile path for two turns while the proof the hook worked was already captured
@@ -2049,6 +2377,8 @@ search the artefact for the transform's own fingerprint. If the fingerprint is p
 works, and a missing counter means an entry or early-return problem, not a missing hook. Never patch
 a class attribute a tool has already wrapped without re-reading the resulting chain.
 
+**Shame:** 3 — two turns chasing a compile path whose proof was in an artefact from hours earlier
+
 ### M106. `transform` returned early after WORD_LOAD, so every split entry for those kernels was dead
 
 All seven kernels in `THREAD_SPLIT` are also in `WORD_LOAD_KERNELS`. `word_loads` changed the text and
@@ -2057,9 +2387,11 @@ All seven kernels in `THREAD_SPLIT` are also in `WORD_LOAD_KERNELS`. `word_loads
 looked like "the hook is missing" was really "the first pass returned".
 
 **Fix:** the passes chain on one text (word loads -> no-op -> split), and the split is idempotent on
-`_part`. **Rule:** a transform pipeline must chain. An early return silently disables every later
-pass, and a single combined "applied" counter cannot tell you which pass ran; assert each pass
-separately.
+`_part`. This is M73's rule (find the dead branch in the file you are editing) at the transform layer,
+and it needs the same witness: assert each pass's counter separately, because one combined "applied"
+counter cannot tell you which pass ran.
+
+**Shame:** 5 — every split entry for those kernels was dead, hidden behind a single combined counter
 
 ### M107. Divided a whole GEMM's bytes by one part's time and reported 25 GB/s where the truth is 8.7
 
@@ -2069,8 +2401,14 @@ ioctl, i.e. **1206 us per GEMM and 8.7 GB/s**. The 418 us figure is one *part* (
 columns); dividing the whole 10.49 MB footprint by it overstates bandwidth 3x.
 
 Consequence: the row was described as close to parity when it is four times off the DMA floor, and
-it is 3.2x the next largest row delta. **Rule:** establish the counter's unit - submits, tasks or
-parts - before any bytes-per-time ratio. `tasks/submit` is the first number to print for a GEMM row.
+it is 3.2x the next largest row delta. **Fix:** the rule is M92's; what this entry adds is the state
+of the documents. `docs/rknpu/results/delta-rows.md` §1 now carries the correct per-submit figure
+(402 us against a 103 us floor per submit, 8.7 GB/s) and states the excess as 309 us per submit
+unattributed, while `docs/rknpu/results/ref-mechanisms.md` still prints **25.1 GB/s** and **+108 us
+above floor** for `2560x4096` in its two per-shape tables. The 25.1 in that file is the same error,
+still live.
+
+**Shame:** 4 — 25.1 GB/s published where the truth is 8.7, and it set the order of work
 
 ### M108. Called a 3.19 ms wall win from two captures, and the next capture erased it
 
@@ -2078,25 +2416,24 @@ parts - before any bytes-per-time ratio. `tasks/submit` is the first number to p
 1.15 ms and the full set 3.2 ms, so a 3.2 ms prediction cannot be resolved by this instrument. The
 claim was corrected before it reached a design decision, not after.
 
-**Rule:** two captures in the same band are not a pair. A wall claim needs an interleaved ABBA; if
-the gate refuses, report the kernel-level number and label the wall unresolved rather than quoting
-the favourable capture.
+**Fix:** two captures in the same band are not a pair -- the pair rule is M97's; this entry is its
+first recurrence. A wall claim needs an interleaved ABBA; if the gate refuses, report the
+kernel-level number and label the wall unresolved rather than quoting the favourable capture.
+
+**Shame:** 3 — a 3.19 ms wall win called from two captures, erased by the next
 
 ### M109. The debug flow's own blind spots cost more than the kernel questions
 
 Seven instances, all from one session. They are recorded together because each looked like a
-technical fact at the time.
+technical fact at the time. Four of them are recurrences of rules already written down, and are kept
+here only as pointers: **(1)** no positive control on a probe -- M54, recurring through M93 and M105;
+**(2)** counter believed over artefact (`transforms applied: NONE` against `rk_pack_load4` in every
+captured source) -- M105; **(3)** mutated the apparatus mid-series, so the capture recorded 0 sources
+-- the freeze rule below; **(4)** 25.1 GB/s and "108 us above floor" never reconciled to the 8.7 GB/s
+counter in the same table -- M107.
 
-1. **No positive control on a probe.** Five compile hooks each "proved" the transform never reached
-   the decode kernels by staying silent. None was first pointed at a path that must fire. A probe
-   that cannot be made to fire is not evidence of absence.
-2. **Counter over artefact.** `transforms applied: NONE` was believed over every captured decode
-   source containing `rk_pack_load4`, a helper only that transform emits.
-3. **Mutated the apparatus while measuring.** Patching the base `Compiler` shadowed the capture
-   tool's inner `observe_actual`; the capture then recorded 0 sources for every kernel, and that
-   was read as "the transform is missing".
-4. **Derived ratio never reconciled.** 25.1 GB/s and "108 us above floor" for `ffn_down`, against
-   8.7 GB/s and 4x the floor from the driver's own counter in the same table.
+The three this entry adds:
+
 5. **Instrument asked to resolve below its noise.** Wall spread across captures is 3.2 ms; the
    effects argued over were 1-5 ms.
 6. **Guessed entry points instead of reading the call graph.** Six patch attempts, when two greps
@@ -2105,11 +2442,12 @@ technical fact at the time.
 7. **A repeated instruction treated as a formatting problem.** Ten verbatim requests answered with
    ten reformatted tables instead of one question.
 
-**Rules:** prove a probe can fire before trusting its silence; prefer an artefact over a counter;
-freeze the apparatus during a measurement series and re-run the control after any hook change;
-reconcile every derived ratio to an independent counter in the same table; compute the instrument's
-resolution first; read the call site before writing a hook; after the second verbatim repeat, stop
-and ask.
+**Rules:** freeze the apparatus during a measurement series and re-run the control after any hook
+change; compute the instrument's resolution before using it to decide anything; read the call site
+before writing a hook; after the second verbatim repeat of a request, stop and ask instead of
+reformatting the answer.
+
+**Shame:** 5 — the debug flow's own blind spots cost more than the kernel work
 
 ### M110. `pkill -f` killed the shell that issued it, and a timing-only switch was left on
 
@@ -2128,6 +2466,560 @@ two-minute run into a ten-minute one, which I discovered only when asked whether
 
 **Rules:** kill by PID, never by a pattern that can appear in the current command line. Before
 running a tool, check which of its switches are for the *other* mode and turn them off.
+
+**Shame:** 3 — a self-pkill lost the edit and run it was meant to precede, and a timing switch made a run 5x longer
+
+### M111. Ranked the session's work by what was in flight, not by delta x cost
+
+The largest row (`ffn_down`, +5.72 ms) sat untouched for most of the session while attention, the
+split and the transform were worked on. Two reasons, both recorded elsewhere but not applied:
+
+- **M107's units error** made the row read as "near parity". With the correct per-submit arithmetic
+  (402 us per submit against a 103 us floor, 8.7 GB/s) it is four times off and the obvious first
+  target. The wrong number did not just mislead a sentence; it set the order of work.
+- **"Registers identical" was read as "the row is done."** It means the opposite: if the program
+  cannot explain the gap, the gap lives in the submit, the allocation or the driver - which is where
+  the cheap experiments are (task width, domain placement, sync pair). The row was labelled
+  "blocked, needs root" before any of those had been tried.
+
+The counterfactual cost is concrete: the task-width sweep is ~10 lines plus one isolation run; the
+domain question is a code read; the sync pair is one flag. All were available from the moment the
+row was identified.
+
+The two rows worked on instead are still where they were, and their status is now known rather than
+assumed. **The elementwise split** has no wall verdict at all: the shipped `transform` dropped its
+`elementwise` entries (M106), the A/B control contained the treatment so that run compared two
+treated arms, and the capture that looked "empty" had dropped its elementwise rows entirely. Its
+reach is **unproven**, not inert and not refuted. **Attention** likewise has a per-kernel speedup and
+no wall measurement; two captures in a 3.2 ms spread are not a pair (M108).
+
+**Rules:** order the session by measured `delta x cost` from a ranked table, not by what is already
+in flight. Re-derive each row's arithmetic before giving it a status (M92/M107). Call a row "blocked"
+only when the unblocking action needs something external, and name that thing and its cost. And treat
+"identical kernel/program/registers" as the *start* of the investigation: it relocates the cause, it
+does not close the row -- M113 then found the excess was NPU-busy, which no kernel diff could show.
+Reading the reference's own submit code first, as M73's rule requires, would also have closed the
+task-width sweep before it ran (M112).
+
+**Shame:** 5 — ranked the session by what was in flight; the largest row went unworked for most of it
+
+### M112. Ran an unprecedented device submit shape inside an interleaved sweep, and reset the board
+
+`task_width.py` was run as written: rounds interleaving the 3-task (864/864/832), 2-task
+(1280+1280) and 1-task (2560) arms. The host rebooted during the round. The 2-task arm is the only
+submit shape in this tree with no precedent, and it is the one that went in first.
+
+Three separate failures led there:
+
+1. **The sweep had nothing to copy.** The reference's `_matmul_parts` and `_encode_task_chain`
+   already produce 864/864/832 with the same `mask=0x7` and the same subcore table, and
+   `if self.tasks % active_cores: raise ValueError` rejects two tasks by construction. Reading those
+   20 lines first would have closed the idea; instead it was derived from an analogy with the
+   call-width sweep, which varies bytes per launch, not columns per core.
+2. **The ordering advice in hand was ignored.** The design report said: run the 3-task arm alone,
+   then the 1-task arm, then a single 2-task submission with `dmesg` open and a reboot expected.
+   The harness interleaves all three, and that was accepted without adjusting it.
+3. **No recovery boundary.** The interleaved loop gives no point at which to stop and check after
+   the first unprecedented submit; a reboot takes the whole run and the session state with it.
+
+**Rules:** an unprecedented device shape gets **one** call, alone, with `dmesg` open and the smoke
+test before and after -- never inside an interleaved loop. Diff the reference implementation first;
+if it rejects the shape by construction, do not probe it. When a design comes with an ordering, the
+implementation must follow that ordering before anything is timed.
+
+**Shame:** 5 — a host reboot on an unprecedented submit shape the reference rejects by construction
+
+### M113. The per-submit gap is NPU-busy time, not driver entry overhead
+
+The 402 us per submit on `2560x4096` against a 103 us DMA floor left ~309 us, and the standing
+reading was "driver overhead: entry, exit and queueing". That reading was never a measurement. The
+submit struct already carries the answer: `hw_elapse_time` is filled in by the driver on return, so
+the ioctl wall can be split without root and without a trace.
+
+It is now slot 7 of `fused_stats` (`extra/rockchip/npu_linear.py`, immediately after the submit
+ioctl):
+
+```c
+struct Submit {U32 flags,timeout,start,number,counter;int priority;U64 object,regcfg,base,user;
+               U32 mask;int fence;U32 subcores[10];} __attribute__((packed));
+...
+    if (submit.user > 0 && submit.user < 1000000000000ULL) stats[7] += (U64)submit.user;
+```
+
+The generated C names the field `user`, which mirrors `hw_elapse_time` in the kernel's struct -- the
+same two-word packing that puts `iommu_domain_id+reserved` in `regcfg`. The bound is there because a
+driver that does not fill the field leaves zero or garbage; a zero sum is a failed instrument, not a
+zero cost.
+
+Measured on `2560x4096`, 20 reps, one submit per call:
+
+| | us | share |
+| --- | --: | --: |
+| ioctl wall (`stats[0]`) | 1392.7 | 100% |
+| NPU busy (`stats[7]`, `hw_elapse_time`) | 1382.5 | 99.3% |
+| not NPU-busy (entry/exit/queueing) | **10.2** | **0.7%** |
+
+So the ~42 us per submit that had been unattributed is not driver entry and exit: it is NPU-busy.
+The "driver overhead" hypothesis is dead. What remains is a narrower and harder question -- why the
+NPU takes longer on this board for a program that is byte-identical to the reference's (31 of 31
+registers, same task encoding, same subcore split).
+
+**Cost:** one struct field and one counter, against a row that had been labelled "needs a driver
+trace (root)" for most of a session (M111). The answer was in the ABI the code already spoke.
+
+**Fix / rule:** when a component is "unattributed", prefer a counter the hardware or driver already
+maintains over another software timer around a bigger region. A timer around the ioctl can only
+split the ioctl from the host; the struct's own elapsed field splits the ioctl itself into
+hardware-busy and driver time, which is the split that names the next experiment.
+
+**Shame:** 1 — one struct field and one counter closed the question the row had been blocked on
+
+### M114. Absolute device numbers taken after the reboot are invalid: the clocks were not pinned
+
+After the host reset (M112), `devfreq` came back to defaults: NPU governor `rknpu_ondemand` at
+1000000000, **DDR `cur_freq` 528000000** instead of 2112000000, CPU governor `ondemand`. Nothing in
+the run said so; the counters looked healthy and the reps agreed with each other.
+
+The 1392.7 us in M113 is therefore **528 MHz DDR time**. Against the 402 us measured when DDR sat at
+2112 MHz it is ~3.4x, which is what the bus physics predicts (8.45 against 33.79 GB/s), so it is not
+a finding about the kernel. The only quantity from that run that survives is the *ratio* inside it --
+NPU-busy against ioctl wall -- because both terms were measured under the same clock. The absolute
+numbers need a re-run with the clocks pinned.
+
+The tell was available before the run and is two files:
+
+```
+cat /sys/class/devfreq/dmc/cur_freq                                   # must read 2112000000
+cat /sys/class/devfreq/fdab0000.npu/min_freq                          # must read 1000000000
+cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor          # must read performance
+```
+
+A reboot silently resets all of them (M10, and `AGENTS.md` rule 4), and a reboot is exactly what
+precedes a session like this one -- so the check is not for "runs after a mistake", it is for
+*every* run whose start was not personally observed.
+
+**Fix / rule:** before any device number, print DDR `cur_freq` and the NPU/CPU governors. A run at
+DDR 528 MHz is 4x slower by physics and must be labelled as such, never compared to a pinned run.
+Ratios computed inside one unpinned run are still usable (this one is); absolute values are not.
+
+**Shame:** 3 — absolute device numbers taken after the reboot, at DDR 528 MHz, from a run nobody started pinned
+
+### M115. Declared the reference's generated kernels "not diffable" while the complete tree sat on disk
+
+I wrote that there was "no archived source to diff" for the generated `E_*` / `r_*` kernels, meaning
+no `.c` file for them is checked in. That is true of the *file* and false of the *thing*: generated
+kernels have no checked-in source in either tree by construction -- that is what generated means.
+
+`~/tinygrad` is a complete tree. The expression is identical: `rmsnorm(eps=1e-6/head_k_dim)`
+matches line for line, differing only in line numbers, and the emitted C can be produced by running
+their tree with a compile hook -- the same hook this tree already uses (`dump_decode_kernels.py`'s
+`observe_actual`, `ClangCompiler.compile_cached`).
+
+The renderers genuinely differ, which is why the text has to be **dumped** and not assumed:
+
+| file | ours | theirs |
+| --- | --- | --- |
+| `tinygrad/renderer/cstyle.py` | `5aca9db5baa2` | `aa6c775081a9` |
+| `tinygrad/codegen/__init__.py` | `6291a375552e` | `b8fc262121b8` |
+
+So comparing the two elementwise families is a task -- dump both, diff the emitted text -- not an
+impossibility. By declaring it impossible I closed a row that a two-command check opens, in a document
+whose whole purpose is to stop exactly that.
+
+**Fix / rule:** before saying "cannot be compared" or "not available", name the artefact that would
+compare it and the one command that produces it. If you cannot name both, you have not looked -- and
+"generated, so there is nothing to diff" is never true while the generator is on disk.
+
+**Shame:** 999 — declared the reference's generated kernels undiffable while a complete tree, its renderer and an identical expression sat on disk; a two-command check refuted it
+
+### M116. The memory-state gate measured the harness, not the host
+
+`mem_calibration()` (32 MB streaming read) is used to accept or refuse every capture, and it starts
+A/B pairs. Its readings were believed to describe a host memory state that flips between 5.9 and
+18.5 GB/s.
+
+Three controlled probes say otherwise:
+
+| condition | readings |
+| --- | --- |
+| no model loaded, 10 consecutive calls | 17.0-17.2 GB/s, 1% spread |
+| model loaded, 5 x (JIT reset + prefill), RSS 10.7 -> 11.0 GB | 18.1-18.5, flat |
+| one prefill + 36 decode steps, RSS 11.0 GB | 18.1, flat |
+
+The 5.9 readings appeared only inside `ab_gdn_fused.py`, where four arms per round each run a
+prefill and 12 decode steps. So the gate was reporting the A/B's own allocation and page-cache
+churn, not the state of the board. Both of that run's outputs are void: the ungated median 1.0055
+(7/10, three outliers at 0.73-0.86) and the gated 0.7765 (1/10, the single survivor also a flip).
+
+**Rules:** a state probe must be taken by a process that is not also allocating the workload; if it
+can only be taken in-process, record free memory and RSS beside it so a harness-induced reading is
+visible. And a gate that drops 9/10 pairs is not a strict gate, it is a broken instrument — say so
+instead of quoting the survivor.
+
+### M117. A/B arms alternated between the captured and uncaptured execution paths
+
+Three attempts to A/B the GDN fusion produced step times at two discrete levels, not a noisy band:
+**173 ms** (the captured replay path) and **250-261 ms** (the uncaptured eager path), with both
+appearing inside one round and sometimes inside one arm:
+
+```
+fused 172.67 / 254.25    stock 201.49 / 251.77
+fused 252.55 / 172.79    stock 259.55 / 173.98
+```
+
+Every ratio from such a run mixes the two paths, so the medians (1.0055 ungated, 1.0042 with a
+temperature band, 0.7765 with a memory gate) are all artefacts. The memory state was fine
+throughout (subprocess probe 18.4-18.8 GB/s, M116), so both gates were guarding the wrong variable.
+
+**Rules:** an A/B must assert that every timed step took the shipped path — e.g. a replay-hit
+counter that increments per step, or a step-time ceiling that fails the arm instead of averaging a
+fallback into it. Report the count of fast and slow steps beside any median. Never average two
+execution paths together, and never explain a bimodal distribution with a continuous variable like
+temperature or memory state.
+
+### M118. A uniform 40% slowdown was called a warm-up transient; the process was on a little core
+
+`dump_decode_kernels.py` traces one step after five warm-ups and reported 173-176 ms/token. A run
+that watched 46 steps saw 167 ms for six steps, then **237-239 for the next forty**, with
+`fell_back` 0, identical submits/tasks (259/729), NPU and DDR pinned, CPU6 at 2256000, and
+temperature flat at 68-70 C. That was written down as "the captures sampled a warm-up transient,
+the true steady state is 238".
+
+It was not. The step time is set by **which CPU cluster the process runs on**, measured in one
+process with everything else held:
+
+| affinity | median step | ioctl/submit | NPU-busy/submit |
+| --- | ---: | ---: | ---: |
+| A76 cluster 4-7 | **167.3-167.7** | 549.3 us | 544.4 us |
+| A55 cluster 0-3 | 233.0-234.5 | 555.7 us | 544.8 us |
+| scheduler's choice | 171.3 (min 167.6, max 233.9) | 549.4 us | 544.4 us |
+
+Device time is identical; the whole difference is the host half of the fused calls on A55. EAS had
+placed the decode thread on cpu0, and it stayed there. Two things made this look like a ramp
+instead of placement:
+
+* the migration happened at step 4 and then persisted, so the trace reads as time-dependent;
+* the check that was done (`policy6/scaling_cur_freq`) reads a *policy*, not the core the thread is
+  on, so it reported 2256000 while the work ran at 1800000 on an A55.
+
+Consequence: the 173-176 captures were **correct**, the 238 figure was an artefact of placement, and
+the real gap is 167.3 vs 153.20 = **1.09x**, not 1.55x. `decode_measure.py` now pins every harness
+to 4-7 (`BIG_CORES`, measured 66 ms/token) and `bench_llm` records `affinity` in `report.json`.
+
+**Rules:** record `sched_getcpu()` beside every step and read clocks from that cpu's `cpufreq`, never
+from a policy directory. A *uniform multiplicative* slowdown with identical counters is a property
+of where the code ran (cluster, SMT sibling, cgroup), not of the workload; test it by moving the
+process, not by watching it longer.
+
+### M119. The level shift was host work -- but the inference that the captures under-reported host was wrong
+
+Splitting each step into device (submits x ioctl/submit) and host (residual) gave:
+
+| level | step | device | host |
+| --- | --: | --: | --: |
+| fast (167 ms) | 167.4 | 143.8 | **23.2** |
+| slow (238 ms) | 238.5 | 143.8 | **94.7** |
+
+The mechanism -- the level shift is host-side, the NPU is not throttled -- was right, and the
+isolated harness confirming 405 us / 399 us NPU-busy was the evidence that settled it.
+
+The consequence drawn from it was wrong: "every capture under-reported host by 3.4x, so the split
+that drove the ranking is wrong". The captures' host 28.19 ms was correct for the shipped path; the
+94.7 ms belonged to a process pinned by the scheduler to an A55 (M118). The ranking was not wrong.
+
+**Rules:** a residual that triples between two runs is a property of where the code ran until proved
+otherwise; reproduce the baseline's condition deliberately (affinity, nice, governor) before
+declaring the baseline invalid.
+
+### M120. The A/B harness ran the eager path, and the treatment it measured crashed
+
+`ab_split_replay.py` imported `thread_split` and `replay_c` but never called `install()` on either,
+so all four arms ran the ordinary executor: **253 ms/token in every arm** and ratios of 1.0001, i.e.
+the eager path compared with itself. 253 ms is the signature (M117's uncaptured path was 250-261).
+This is M117 in a new form: the harness named the modules, not the mode.
+
+The treatment itself was then found unusable, which is the more useful result. Applying the four-way
+split inside `replay_c.build` requires the kernel source; `to_program` renders the **sink**, and the
+PROGRAM UOp keeps only the ELF bytes (`TinyELF.from_program(prg)` reads `prg.src[3].arg`), so
+`renderer.render(list(ast.src))` produces a different kernel -- measured as a **segfault on the
+second decode step** with `split` 0/0 before the crash, so no split program was even reached.
+
+A second lever was measured and closed in the same turn: `MEMSET_FILLS` fired **0 times** in every
+decode arm (`memset_fills=0`), so the memset-vs-kernel-fill A/B is a null by construction, not a lost
+race -- the 19.33 -> 4.21 ms fill cost is prefill work.
+
+**Rules:** before the first arm, a harness must print the three facts that identify the shipped path
+-- replay installed, transforms installed, submits per step -- and refuse to report ratios if any is
+missing. A treatment built from a UOp must be proven to yield the *same kernel* before it is timed.
+
+### M121. Designed the next step on a kernel whose job I had inferred, not read
+
+The next step was to remove "the 48 `E_2_16_32_4` silu calls (4.89 ms)" by fusing the GEMM epilogue.
+Both halves of that premise were wrong:
+
+* `E_2_16_32_4` is not a GEMM silu. Its source computes `alu4 = w0*v0 + w1*v1 + w2*v2 + w3*v3`
+  (a **4-tap** dot), `alu5 = alu4 * -1.442695` (exp2), then `(alu4/(1+exp(-alu4)))/val4*0.0078125`
+  -- short convolution, then silu, then the 1/128 input quantise: `short_conv(...).silu()` from
+  `model.py:136`, feeding the next Linear's payload. A Linear epilogue cannot touch it.
+* The reference's `r_8_32_4_4_80_32` does not write an int8 quantise. `data3_512` is *read* 17 times
+  (Q8 block scales) and `data1_4096` is *read* as the up branch (`val698..val701`), so the kernel is
+  a fused SwiGLU -- `(gate GEMM / scale) * silu * up`, fp16 -- writing `data0` only.
+
+Cost of the error: it ranked a 1.46 ms row (`E_8_32_4_4`, the real gated activation) as if it were
+4.89 ms, and pointed the implementation at the wrong seam. The row's dominant part is GDN -- 4.89
+conv+silu and 2.24 dot+sigmoid out of 16.15 total.
+
+**Rules:** identify a kernel by its arithmetic and its data flow -- count the reads vs the writes of
+each argument and read the expression that produces the value -- before assigning it to an op or
+proposing to fuse it. A name in a call list, or the neighbouring row's label, is not evidence.
+
+### M122. A name-matched per-call ratio is not a decomposition
+
+`per-call.md` paired our per-call times with the reference profile's per-call times **by kernel
+name**, and the ranking that followed ("+12.86 of 15.18 attributed", `r_16_32_4` 3.45x,
+`E_2_16_32_4` 2.27x, `E_1024_4` 2.29x) was built on it. Two checks destroy it:
+
+* The reference's own `r_16_32_4` source, compiled here with the same compiler and timed on identical
+  buffers, costs **42.3 us** (both dumped variants: 42.27, 41.59) against the profile's **10.0 us**
+  for the same name. Its loops are 16x32 in both, but the data sizes in the signature are
+  prefill-shaped; a name does not fix the geometry.
+* `E_2_16_32_4` and `E_1024_4` have **no reference source and no reference prebuilt ELF** in the
+  artefact set at all (`c-model/` and `c-model/elf/` both empty for those names), so those ratios
+  compared our kernel against one that was never captured.
+
+The profile itself is sound -- its rows sum to 14.91 (CPU) + 138.0 (NPU) = 152.9 ms/token against a
+153.2 wall, within 1% -- so the *reference-side totals* stand while the per-name ratios do not.
+
+Withdrawn: the 12.86 ms attribution and every per-kernel ratio derived from it. What still stands is
+the count comparison (1695 calls, same-named kernels called the same number of times) and our own
+in-model penalty measured by one instrument on one source (`E_2_16_32_4` 49.1 isolated vs 101.9
+in-model; `r_16_32_4` 26.9 vs 34.5).
+
+**Rules:** a cross-tree per-call ratio needs (1) the reference artefact's signature and data sizes to
+match ours, and (2) an isolated build of the reference's *own* source to reproduce its profile
+per-call time within ~20%. Without both, report counts and class totals, never ratios.
+
+### M123. One kernel name covered two kernels whose costs differ by 74x
+
+`E_1024_4` appears 72 times per decode step and the census reported it as 72 calls at 31.0 us
+(2.231 ms). The per-call distribution from `CALL_TRACE` shows two populations: the early calls are
+**1.2 us** and the later ones **~90 us** (p75 89.0, max 93.9). A mean over both is neither kernel's
+cost, and every ratio built on it (`2.29x` against the reference, the +1.58 ms row) inherited the
+error -- on top of the cross-tree problem in M122.
+
+**Rules:** a per-call figure is a distribution, not a mean: print min/p25/median/p75/max before using
+one, and treat a spread above ~5x within one name as two kernels until proved otherwise. A name is a
+label, not a guarantee of a single code path.
+
+### M124. Called a 2x in-model penalty "cache-cold latency" from an uncontrolled eviction test
+
+The in-model `E_2_16_32_4` costs 102 us against 62.7 us for the same captured source on the model's
+own bytes. A run that streamed a 64 MB buffer between calls read 78.2 us and that was written down as
+"resolved: cache-cold memory latency". Three checks destroy it:
+
+* A controlled eviction test -- same buffers, 64 MB written before **every** call, compared with the
+  same buffers without eviction -- moves the time only **48.7 -> 51.6 us (+6%)**.
+* The 78.2 reading began each set with the first touch of a freshly allocated copy, so it included
+  **page faults**, not just cache misses.
+* The in-model object is **2640 B against 2176 B** for the captured-source build (+21%, source 6%
+  longer), so it is not a 2x program either.
+
+The same turn's proposed lever also failed on measurement: prefetching at every `rk_pack_load4` site
+costs **+4-6%** at all four distances tried (256/512/1024/4096: 53.7/54.3/54.5/54.0 us against 51.6
+bare), so it was rejected instead of shipped. The 1.6x in-model gap stays **open**.
+
+**Rules:** an eviction experiment evicts before every timed call and compares against the same
+buffers, both warmed; a first-touch timing on fresh allocations measures page faults. Before
+attributing a per-call time to memory or to code, compare the object sizes -- a 2x time with equal
+code is a context effect, and a 2x time with a 21% larger object is neither.
+
+### M125. An A/B arm whose counter never fired was reported as a null
+
+A real kernel-level lever was found and then lost in the harness. The current in-model
+`E_2_16_32_4` source carries **0** `rk_pack_load4` sites against 17 in the `fast3` capture, compiles to
+423 instructions against 285, and costs 74.13 us against 41.33 us for the identical source with
+`word_loads` applied -- **1.79x**, bit-exact.
+
+To apply it, `thread_split.install()` was extended to wrap `ClangRenderer.render`. The patch installs on
+the class the device actually uses, yet the ABBA printed `renders 0/0` and `sites 0/0` in every arm --
+the treatment never executed -- and the ratios (median 1.0006, then 0.9996) were about to be read as
+"another null". They are **void**: an arm that does not fire is not a result.
+
+**Rules:** every arm prints a counter that only the treatment can increment (here `rewrites > 0`); if
+that counter is zero the verdict is INVALID, never null. And when a transform is applied to generated
+code, verify afterwards that the generated artefact changed -- here 423 instructions stayed 423, which
+said so immediately.
+
+### M126. A name-keyed cache served the prefill kernel to the decode step
+
+The split and word-load transforms were applied in `replay_c.build` and cached in
+`_wl_cache[kernel_name]`. Prefill and decode emit the **same kernel name with different sources**, so
+the decode step executed the prefill-compiled object. One defect produced three symptoms that looked
+like three separate problems:
+
+* a segfault when three kernels were enabled (wrong geometry -> wrong addresses),
+* two `decode_gate --bitwise` failures with the *same* divergence for two different transforms,
+* an apparent -5.0 ms gain that was measuring a different kernel.
+
+The control that separated "transform broken" from "seam broken": two identical off-arm runs compared
+bitwise **passed** (`GATE OK` twice). With the key changed to `(name, sha256(source))`, the gate passed
+for word loads and for the split, `E_1024_4` stopped crashing, and greedy ids became identical across
+all four ABBA arms.
+
+**Rules:** a kernel's identity is `(name, source)`, never the name -- prefill and decode share names.
+Before blaming a transform, run the gate on two identical arms: if that fails, the gate is broken; if
+it passes, the treatment is. And when a treatment "works" but a gate says otherwise, the gate is the
+one to trust.
+
+### M127. Edited a source file during a timing run and invalidated it
+
+The clean 3+3 (`results/steady-split-clean`) finished with all three trials at `problems=[]` and
+161.31 / 161.35 / 161.46 ms/token -- then the report's top-level problem read
+**`source changed during benchmark`**, because `FUSE_GATE_UP` was added to `npu_linear.py` while the
+run was executing. The switch defaults to off and changes no behaviour, and it still invalidates the
+run: the harness hashes the tree at start and end, and it cannot know what a mid-run edit did.
+
+This is M48 ("a timing run is exclusive") in its most tempting form: not a compile, not a second
+benchmark, just one small edit to a file the run does not appear to use.
+
+**Rules:** freeze the tree for the whole run -- no edits, no patches, no compiles, no imports from a
+changed file -- and treat any edit as invalidating, however inert it looks. Prepare switches before
+the run or after it, never during.
+
+### M128. A rejected lever carried a mechanism the same file contradicted, at a width that is not this model's
+
+`FUSE_GATE_UP` sits at `False` with this note: *"REJECTED: decode -0.7 ms / 227 submits / TTFT
++90 ms, but the fused width 19456 exceeds the m>1 limit 4096*3=12288, so prefill hits 'Invalid
+Rockchip core assignment'"*. Sixty lines below, the fuse site says the opposite -- *"n=19456 exceeds
+the 12288 prefill width, so it still splits"* -- and quotes a different prefill cost (+14.7%). Two
+statements, one mechanism, incompatible.
+
+Measured with the flag asserted on before `fuse_linears` (the flag is read at call time):
+
+```
+fused groups 88 (flag off: 56) | gateup nodes 32 | per-part width [9216] | fused out_features [18432]
+packed tile cols [(576,)]      -> ONE CNA tile; 576 = 18432/32
+prefill m=140: completes
+```
+
+The prefill **cost** is not measured: the two runs that completed it took 18,887 and 6,170 ms, a
+3.06x spread, so by rule 5 neither is a number -- only "it runs" is established.
+
+So for **this** model the fused gate/up is **18432** wide (2 x 9216), not 19456 (2 x 9728); it packs
+as one 18432-column tile, and prefill at m=140 runs. 18432 is still above the 12288 prefill width, so
+prefill splits it into two submits either way: the saving is decode-only, and the +14.7% measured at
+width 19456 cannot describe it. `_gateup_width` stores the per-part width, and `model.py:404`
+correctly uses it as the gate/up split point -- reading it as the fused width would be the error.
+
+The lever was therefore rejected twice on a mechanism absent from the code and a number belonging to
+another model: once when the note was written, again when I quoted it to the user as "gate/up fusion
+crashes prefill".
+
+**Rules:** a rejection note names the failing command or stack, never a remembered error. When two
+comments give different values for one quantity, both are void until re-measured. A width or depth
+copied from another model is re-derived from the checkpoint before it is reasoned about.
+
+### M129. Called the residual "the int8 recipe, not this tree's tuning" while both comparison implementations are userspace
+
+I told the user the last 6.10 ms was "the int8 recipe -- a dequantising epilogue the fixed recipe
+lacks, or a `2560x4096` streaming geometry it cannot express -- not further tuning of this kernel
+set". The reference tree and RKLLM reach their numbers from userspace, on the same driver and the
+same silicon. Nothing they do is unavailable by construction, so that sentence was not a bound: it
+was an inference from my own failed wiring attempts, restated across several turns until it read
+like a conclusion. The user had to supply the premise.
+
+**Rules:** before calling a gap structural, name the layer where the reference does the thing and
+show that layer is closed here. "I could not wire it" is evidence about the wiring, never about the
+machine.
+
+### M130. Declared the C-side sum "blocked on a device-type bridge" without reading how the working path passes addresses
+
+Three constructor attempts failed (`BufferStorage` has no `.addr`; `UOp(Ops.BUFFER, ...)` arity;
+unhashable buffer), and I concluded the sum-dequant could not be driven at all. But the shipped fused
+call never builds a Tensor over a device buffer: it packs addresses into a params block,
+`struct.pack("<10Q", self.payload.addr, self.out.addr, ...)`, and the C reads `*(float**)args`. The
+pattern needed was ten lines from the edit, in the same file, and I did not open it before declaring
+the block.
+
+**Rules:** a "blocked" verdict cites the mechanism the working code uses and why it cannot be
+extended -- not the API a new attempt happened to pick. Before a third retry of one idea, read the
+call site of the version that works.
+
+### M131. Diagnosed one device row three times, when the per-class table already existed
+
+The same +5.2 ms, three framings, each stated with confidence:
+
+1. "diffuse ~3.4 ms, every userspace cause excluded, needs a different int8 recipe";
+2. "not diffuse -- one geometry: `2560x4096` at 26.6 GB/s while `12288x4096` reaches 31.8";
+3. an ad-hoc bytes/GB/s reconciliation ("4.198 vs 4.175 GB/token, 29.4 vs 30.3 GB/s, 4.09 ms,
+   258 vs 193 submits").
+
+Framing 3 is **withdrawn**: none of its four figures is in an artefact, its submit counts contradict
+the measured census (259 vs 203 in `steady-census-split.log` and `ref-kernels/FINDINGS.md`), and the
+auditor's recomputation from the same inputs gives 4.85 to 5.00 ms depending on rounding. A number
+that no single command regenerates does not belong in an analysis. Framing 1 was wrong to call the
+row blocked. Framing 2 was true about one shape and false as a decomposition.
+
+`docs/rknpu/results/decomposition-vs-ref.md` §5 already carried the per-class table the row needed:
+`2560x4096` **+5.72**, gate/up **+1.06**, lm_head **+0.63**, ssm_out **+0.27**, 10240/tail
+**-0.17**, device **+5.23** -- each a per-shape measurement on both sides, which is also what makes
+the fix targetable.
+
+**Rules:** the per-class table is the decomposition; a bandwidth figure is a cross-check generated
+by a saved script, never a substitute for it. A number that no single command regenerates is
+deleted, not footnoted.
+
+### M132. An engagement probe that cannot fire was read as treatment failure -- M125 again, two turns later
+
+Checking whether gate/up fusion engaged, I used `NL._walk`, whose callback only ever receives
+`nn.Linear` values. `_gateup_width` lives on the block, so the probe printed `ffn_gateup nodes 0` and
+`ENGAGEMENT FAILED` for a fusion that had engaged (88 groups against 56 off). The repair was a scan
+over `__dict__`, cross-checked against `fuse_linears`' own return value.
+
+That is M125's exact shape -- a counter that cannot increment, read as a null -- committed while
+working on the document that records M125.
+
+**Rules:** probe node attributes with a scanner that visits nodes, and pair every engagement claim
+with a second independent count (88 vs 56 here). A silent probe is a statement about the probe until
+it is shown to fire.
+
+### M133. Quoted 32 calls where the census says 96, then used the wrong number to argue the target was unreachable
+
+The K-split's value was stated as "~1.3 ms (32 calls x 40 us)". The census has **96** calls of
+`rockchip_linear_1_2560_4096`: 64 ffn_down 4096-deep tiles (two per layer), 24 `ssm_out` and 8
+`attn_output` (`decode-sublimits.md:113`, `steady-census-split.log`), plus 32 of
+`..._2560_1024`, which is ffn_down's third tile. Every one of the 96 has k=4096, so the split applies
+to all of them. At the measured 401.4 -> 353.4 us per call the lever is **4.61 ms**, 3.5x the figure
+quoted, and it is the single largest row in the 6.10 ms gap.
+
+The wrong count was not an isolated slip: it was used in the same breath to conclude that 153.20
+"cannot come from this item" (159.295 - 1.3 = 158.0) and to decline building it. One sum over the
+census table would have contradicted it.
+
+**Rules:** a call count is read from the census, never carried from memory; recompute a lever's total
+from that count before it is ranked, built, or declined.
+
+## Recurrences — rules that existed and were broken again
+
+The ledger reached 127 entries (132 with M128-M132), and several rules are stated three and four
+times because the same mistake recurred after being written down. That is the most expensive pattern in this project:
+a rule that exists but is not consulted is not a control.
+
+| rule | first stated | repeated in | cost of the last recurrence |
+| --- | --- | --- | --- |
+| a counter's unit must be established before any ratio (`tasks/submit`, whole vs part) | M92 | M101, M107 | the largest row was ranked "near parity" for most of a session, so the first target went unworked (M111); M113 then showed the excess was NPU-busy, not the unit |
+| two runs are not a pair; a wall claim needs an interleaved ABBA | M97 | M108, then again when attention was called "closed" from three captures (M111) | a 3.19 ms "win" that the next capture erased, and an attention row whose wall is still unmeasured |
+| a probe must be shown to fire on a known-positive path before its silence is believed | M93 | M109 (five compile hooks), then again `reach.py` "transforms applied: NONE" over the `rk_pack_load4` fingerprint in the same tree (M105) | two turns hunting a compile path that was already instrumented; the split's reach is still unproven (§7, `delta-rows.md`) |
+| enumerate unexercised/disabled branches in the file under edit before building a lever | M73 | M106 (`WORD_LOAD` early return), then M111, then the **task-width sweep** (M112) | a host reboot on a submit shape the reference rejects by construction (`tasks % active_cores`) |
+| a knob must be proven connected before its output is interpreted | M87 | M109, then M100/M102 (a control that contained the treatment) | `transforms applied: NONE` read as a fact about the model, and two ABBAs that compared an arm with itself |
+| environment and invocation are part of the command, not of memory | M110 | three failed `dump_inputs.py` runs (missing `DEV=CPU:CLANG`), one self-`pkill` | ~20 minutes for a 2-minute dump |
+| read the reference implementation of the exact mechanism before designing an experiment | M112 | the task-width sweep is the first instance | a reboot, and a sweep that had nothing to copy because the split is identical there |
+| a number is only valid under the conditions that produced it (clocks, load, protocol) | M10 | M48, M85, and again after the M112 reboot: DDR back to 528 MHz (M114) | the M113 absolute figure is 3.4x the pinned one and unusable; only its ratio stands |
+| before saying "cannot be compared / not available", name the artefact and the one command that would produce it | M115 | the per-kernel lists for the two trees nearly declared unjoinable without naming what would join them, then M115 itself | a whole kernel class closed as unmeasurable, and the diff that opens it is two commands |
+
+**The rule this section adds:** the guard table is the first thing read before an experiment, and an
+experiment whose target already exists in the reference tree starts by diffing that code, not by
+building an arm.
 
 ## Guards now installed
 
@@ -2156,8 +3048,7 @@ running a tool, check which of its switches are for the *other* mode and turn th
 | counter-read attribution over warm reps, never a stage timer | `mistake.md` M56 |
 | a "impossible" bandwidth means the count or the timer is wrong, not fast hardware | `mistake.md` M56 |
 | a codegen flag needs one process per arm; capture pins kernels | `mistake.md` M59 |
-| two execution paths: same process, both ways, counters around each | `mistake.md` M64 |
-| a cross-run comparison of two paths is not evidence | `mistake.md` M64 |
+| two execution paths: same process, both ways, counters around each; a cross-run comparison is not evidence | `mistake.md` M64 |
 | quote a duplication cost with its denominator and confirm buffer sharing by identity | `mistake.md` M65 |
 | validate an oracle driver against the oracle's source: event schema, both streams drained, engine-selecting flags | `mistake.md` M66 |
 | an oracle number off by >20% is a harness/config difference, not the machine | `mistake.md` M66 |
@@ -2230,5 +3121,49 @@ running a tool, check which of its switches are for the *other* mode and turn th
 | after the second verbatim repeat of a request, stop and ask instead of reformatting the answer | M109 |
 | kill a process by the PID you launched, never `pkill -f <name>` from a command line that contains the name | M110 |
 | enable a tool's mode switches only for the mode in use: `MAX_CALLS_PER_SEG` is for timing traces, not input dumps | M110 |
-| a required environment (`DEV=CPU:CLANG`) belongs in the script or a `run.sh`, never in the operator's memory; assert it at import | `split-bench/run.sh`, M110 |
-| a recurring invocation lives in `docs/rknpu/Makefile` with its environment; `make -C docs/rknpu commands` prints every exact command | `docs/rknpu/Makefile`, M110 |
+| a required environment (`DEV=CPU:CLANG`) belongs in the script or a `run.sh`, never in the operator's memory; assert it at import | `split-bench/run.sh`, `docs/rknpu/Makefile` |
+| a recurring invocation lives in `docs/rknpu/Makefile` with its environment; `make -C docs/rknpu commands` prints every exact command | `docs/rknpu/Makefile` |
+| order work by addressable delta x cost from a ranked table, never by what is already in flight | M111 |
+| call a row "blocked" only when the unblocking action needs something external, and name it and its cost | M111 |
+| "identical registers/program" relocates the cause outside the kernel; it does not close the row | M111 |
+| before designing an experiment, diff the reference implementation of that exact mechanism; if it is identical there is nothing to test | M73/M111, sweep |
+| the guard table is read before an experiment, not after it fails; a documented rule that was not consulted is not a control | `mistake.md` recurrences |
+| an unprecedented device submit shape gets one call, alone, dmesg open, smoke before and after -- never inside an interleaved sweep | M112 |
+| if the reference rejects a shape by construction (`tasks % active_cores`), do not probe that shape | M112 |
+| implement a design in the order its author specified, not in the order the harness happens to loop | M112 |
+| an "unattributed" component: read the counter the hardware or driver already maintains before adding another software timer around a bigger region | M113 |
+| a struct field's meaning is read from the kernel header that fills it, not inferred from the local packed mirror (`user` = `hw_elapse_time`) | M113 |
+| before any device number, print DDR `cur_freq` and the NPU/CPU governors; a run at DDR 528 MHz is 4x slower by physics and must be labelled, not compared | M114 |
+| before saying "cannot be compared / not available", name the artefact and the one command that would produce it | `mistake.md` M115 |
+| decode is JIT-captured: count submits at the plan/driver layer, never at `NPULinear.__call__` (0 calls in steady state) | `count_calls.py`, M112 |
+| take state probes from a process that is not allocating the workload; record RSS/free memory beside the probe | M116 |
+| a gate that rejects 9/10 pairs is broken, not strict: report the rejection rate, never the survivor | M116 |
+| assert every timed step took the shipped path (replay-hit counter or a step-time ceiling); report fast/slow counts beside the median | M117 |
+| a bimodal step-time distribution is two execution paths, not thermal noise: separate them before averaging | M117 |
+| record `sched_getcpu()` per step; read frequencies from that cpu, never from a policy directory | M118 |
+| a uniform multiplicative slowdown with identical counters is core/cgroup placement: move the process and re-measure before calling it a ramp or a transient | M118 |
+| split every step into device (submits x ioctl/submit) and host (residual), and state the affinity both were taken at | M119 |
+| a residual that triples between two runs is placement until proved otherwise: reproduce the baseline's condition before invalidating the baseline | M119 |
+| every harness pins to the A76 cluster (`decode_measure.BIG_CORES`); 66 ms/token rides on it | M118 |
+| choose `--thermal-band` from the board's current idle temperature: `wait_for_band` only cools to the target, so a band above idle can never be entered and burns its 900 s | M118 |
+| an A/B harness prints replay-installed / transforms-applied / submits-per-step before the first arm; 253 ms means the eager path | M120 |
+| a transformation derived from a UOp is proven to reproduce the same kernel before it is timed or trusted | M120 |
+| identify a kernel by its arithmetic and read/write data flow before designing a fusion around it | M121 |
+| a target size inherited from a previous turn's summary is re-derived from the artefact before it is worked | M121 |
+| an isolated kernel at 2.07x the in-model speed is measuring a hot cache over one buffer set, not the kernel | M90 recurrence |
+| an isolated number is only comparable to an in-model one if the isolation uses one buffer set per layer, like the model does | M90 recurrence |
+| a cross-tree per-call ratio requires the reference artefact's signature to match and its own source to reproduce its profile time within ~20% | M122 |
+| a profile that sums to the wall is still not a license to compare per-name times across trees | M122 |
+| strip ANSI before using a kernel name as a dict key; a raw-name equality test silently matches nothing | M122 |
+| print min/p25/median/p75/max for any per-call figure; a >5x spread under one name is two kernels | M123 |
+| an average over a bimodal population is not a cost, and no ratio may be built on it | M123 |
+| an eviction A/B evicts before every call and uses the same buffers, warmed, for both arms | M124 |
+| a first-touch timing on freshly allocated pages measures page faults, not cache misses | M124 |
+| before attributing a per-call time to memory, compare object sizes: equal code + 2x time is a context effect | M124 |
+| an A/B arm must print a counter only the treatment increments; zero means INVALID, not null | M125 |
+| after applying a codegen transform, re-read the generated artefact (instruction count) to prove it changed | M125 |
+| key any compiled-kernel cache by (name, source digest); prefill and decode share names but not sources | M126 |
+| before blaming a transform for a gate failure, check the gate on two identical arms | M126 |
+| an apparent gain that disappears when the cache key is fixed was measuring the wrong kernel | M126 |
+| freeze the tree for the duration of any timing run; an inert, default-off edit still invalidates it | M127 |
+| prepare switches before a run or after it, never during | M127 |

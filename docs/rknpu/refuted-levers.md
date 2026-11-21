@@ -28,7 +28,7 @@ Every row was measured on this board. "Refuted" means measured worse or neutral,
 | parallel dequantise (same pool, same split) | 62.46 → 67.85 ms | bandwidth-bound: writes `m*n` floats |
 | quantise sharing across same-row consumers | **+6.61 ms worse** | duplicate quantise did not reach the clock |
 | NEON dequantise | −0.3% | already at 94% of the 23.8 GB/s ceiling |
-| gate/up fusion | +14.7% prefill | |
+| gate/up fusion | +14.7% prefill | **measured at fused width 19456, not this model's 18432** -- void here; see Re-opened below |
 | float4 SwiGLU | +52 ms | |
 | vector sigmoid standalone | +75 ms | |
 | pthread scan | +100 ms | |
@@ -37,9 +37,16 @@ Every row was measured on this board. "Refuted" means measured worse or neutral,
 | direct dispatch | neutral | |
 | position cache | 318 hits / 371,626 misses | |
 | second IOMMU domain | 0.30x | |
-| K-split | +53% | |
+| K-split (the variant measured here) | +53% | predates the shared-scale int32 variant, which is byte-equal (max int diff 0) and costed at **4.61 ms** from the per-shape table -- do not cite this row against that one |
 | narrow tiling | worse | |
 | FFN pack kernels (three forms) | 22–31% slower | |
+
+## Re-opened — the rejection no longer holds
+
+| lever | status | evidence |
+| --- | --- | --- |
+| gate/up fusion | decode **−0.7 ms** measured; prefill cost **unmeasured** | the +14.7% prefill was measured at fused width 19456 (2 x 9728); this model is 18432 (2 x 9216), prefill runs and still splits into two submits at 12288 (`mistake.md` M128) |
+| K-split at k=4096, shared scale | **proven byte-equal, not yet wired** | int32 plane sum equals the single tile exactly (max diff 0); the reference runs the same shape at 347.9 us against our 401.4, so 96 calls x 48 us = **4.61 ms** (`mistake.md` M133) |
 
 ## Unsafe — never retry
 

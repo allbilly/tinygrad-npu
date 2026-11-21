@@ -618,25 +618,29 @@ Separating bandwidth from per-call overhead using this board's 33.79 GB/s LPDDR 
 | 10240x2560 | 26.21 | 776 | 862 | 30.4 | 11% |
 | 9216x2560 | 23.59 | 698 | 779 | 30.3 | 12% |
 | 8192x2560 | 20.97 | 621 | 692 | 30.3 | 12% |
-| **2560x4096** | 10.49 | 310 | **418** | 25.1 | **35%** |
+| **2560x4096**, per submit | 3.50 | 103 | **402** | **8.7** | **290%** |
+| 2560x4096, per GEMM (isolation, one call = 2560 cols) | 10.49 | 310 | 408 | 25.7 | 32% |
 | 4096x2560 | 10.49 | 310 | 370 | 28.4 | 19% |
 | 2560x2560 | 6.55 | 194 | 240 | 27.3 | 24% |
 | 2560x1024 | 2.62 | 78 | 113 | 23.2 | 46% |
 
-Their two measured shapes sit at **11%** (2560x4096, 345 us) and 30% (2560x1024, 101 us) above the
-same floor. So their k=4096 behaves like one of our *wide* shapes, and ours does not.
+**Unit warning, corrected:** every other row in this table is per *whole GEMM*; the `2560x4096` row is
+per **submit**, and each GEMM is three of them (864/864/832 columns). Dividing the whole 10.49 MB by
+one submit's 402 us is what produced the old "25.1 GB/s / 35%" figure — the same whole-vs-part error
+recorded as M107. The per-GEMM line above (25.7 GB/s, from one isolated call covering all 2560
+columns) is the comparable one, and the in-model submit count for this shape is still disputed
+(96 submits for 32 GEMMs per the capture, ~1 per Linear per the driver count).
 
 The excess over theirs, as overhead:
 
 | shape | ours - floor | theirs - floor | delta |
 | --- | --: | --: | --: |
-| 2560x4096 | 108 us | 35 us | **+73 us** |
+| 2560x4096 (per GEMM, isolation) | 98 us | 35 us | **+63 us** |
 | 2560x1024 | 35 us | 23 us | **+12 us** |
 
-**The delta scales with k** -- 4x the k gives ~6x the excess. That rules out a fixed per-submit cost
-(a fixed cost would be k-independent, and it would also show up as a delta at k=1024 of the same
-size) and points inside the **K loop**: the per-k-block weight fetch. At k=4096 the CNA runs
-`ceildiv(k,64) = 64` blocks; +73 us over 64 blocks is ~1.1 us per block.
+The k-scaling inference that stood here ("~1.1 us per k-block over `ceildiv(k,64)=64` blocks") was
+derived from the withdrawn whole-vs-part arithmetic and is **withdrawn**; it has not been re-derived
+on per-submit time.
 
 That is a much narrower target than "the GEMM is slow", and it is the specific thing a driver-side
 trace should confirm or refute: whether our weight fetches stall on the k-block boundary while
@@ -692,9 +696,11 @@ task *is* the GEMM's wall. Isolation agrees: **402 us** for the whole GEMM. An e
 this section divided the row total by 32 GEMMs, got 1253 us, and concluded a 3.1x model-context
 penalty; that was a summation error, now retracted.
 
-So the published comparison stands as originally written: **418 us against their 345 us, 25.1 against
-30.4 GB/s, +73 us per GEMM.** There is no model-context penalty -- isolation reproduces the model
-within 4%.
+So the comparison, restated with its unit: **one submit of 864 columns takes 402 us here and 354 us
+there (8.7 against 9.9 GB/s of the 3.5 MB it moves); one whole GEMM in isolation takes 408 us (25.7
+GB/s).** `hw_elapse_time` shows the ioctl adds 0.7% on top of NPU-busy, so the difference is inside
+NPU execution, not the submit path. What is *not* settled is the in-model submit count for this
+shape (96 per token per the capture versus ~1 per Linear per the driver).
 
 ### Why the width lever cannot be applied here
 

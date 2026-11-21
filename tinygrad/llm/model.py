@@ -202,9 +202,11 @@ class IndexerConfig:  # select top_k tokens by scoring individual keys or pools 
 ATTN_STUB = False
 ATTN_KERNEL = True
 GDN_SCAN_SIMD = True
-# Fused rmsnorm+gate+cast for GDN decode (extra/rockchip/gdn_norm_gate.py). Numerical, not bitwise:
-# gated by greedy token parity. Set False to A/B it in one process.
-GDN_FUSED = True
+# Fused rmsnorm+gate+cast for GDN decode (extra/rockchip/gdn_norm_gate.py). Reverted: greedy parity
+# passes 16/16, but the paired A/B (10 pairs, ABBA, one process, temps matched, mem 18.5 GB/s) gave
+# median 1.0004 with 7/10 wins -- a null. It replaces ~24 elementwise calls with 24 of 15 us, which
+# is not where the elementwise class actually spends its time. Set True only to re-run that A/B.
+GDN_FUSED = False
 GDN_SCAN = True
 
 @dataclass(frozen=True)

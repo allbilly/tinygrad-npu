@@ -209,9 +209,64 @@ def _expected_args(call, ast, ctx):
 # which is why re-running the dump silently overwrote the per-kernel table with segments.
 MAX_CALLS_PER_SEG = 64
 
+# --- word-load rewrite at replay build -----------------------------------------------------------
+# Measured lever: the current decode kernels carry no `rk_pack_load4` rewrite (0 sites against 17 in
+# the fast3 capture; 423 instructions against 285; 74.13 us against 41.33 us for the same source with
+# the rewrite). Neither the compile hook nor `ClangRenderer.render` fires for these programs, but
+# `build` holds the program UOp and its source is in `src[2]`, so the rewrite is applied here.
+# SHIPPED: bitwise parity proven with `decode_gate --route logits --bitwise` (GATE OK) against a
+# frozen off-arm reference, and greedy ids identical across all four ABBA arms (2/2 rounds).
+# ABBA: off 167.84/167.59, on 161.26/160.94 -- median 1.0421, 4/4 pairs.
+WORD_LOAD_IN_REPLAY = True
+# Empty = every CPU program whose source actually carries the byte-assembly pattern. Matching by name
+# was the defect: the arm reached `build` (patched_seen=3, build_seen=2, 849 calls, flag=True) but the
+# name test never fired, so `wl_stats` stayed zero. The rewrite itself is the filter -- `word_loads`
+# returns the source unchanged when there is nothing to rewrite.
+# The reference splits three kernels; THREAD_SPLIT carries measured 1.62-1.83x for eight, and the
+# post-split census shows the unsplit ones as the largest elementwise rows (E_8_32_4_4 1.47 ms,
+# E_3072_3 1.07, E_8192_4/E_16_64_4/E_8192_3 1.15). Enable every kernel the table proves.
+WL_ONLY: tuple[str, ...] = ("r_16_32_4", "E_2_16_32_4", "E_1024_4", "E_8_32_4_4", "E_3072_3",
+                            "E_8192_4", "E_16_64_4", "E_8192_3")
+_wl_cache: dict[tuple[str, str], object] = {}   # (name, source digest): prefill and decode share names but not sources
+wl_stats = {"rewritten": 0, "kept": 0, "failed": 0, "by_name": {}}
+wl_names: set[str] = set()
+WL_LOG = pathlib.Path("/tmp/opencode/wl_replay.log")
+
+
+def _wl_log(msg: str) -> None:
+  try:
+    WL_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with WL_LOG.open("a") as f: f.write(msg + "\n")
+  except OSError:
+    pass
+
+
+def _wl_program(ast, dev: str):
+  """Compile a word-load-rewritten copy of `ast`'s source and return its loaded program, or None."""
+  from tinygrad.device import Device
+  from tinygrad.renderer import TinyELF
+  import thread_split as TS
+  src = ast.src[2].arg
+  out = TS.transform(src)    # word loads -> four-way split (reference shape)
+  if out == src:
+    _wl_log("no sites"); return None
+  d = Device[dev]
+  obj = d.compiler.compile(out)
+  _wl_log(f"compiled {len(obj)} B")
+  sig = tuple((p.arg.name, p.arg.addrspace, p.dtype, p._shape) for p in ast.kernel_params)
+  target = getattr(ast.arg, "target", None) or getattr(d, "target", None)
+  elf = TinyELF(obj, ast.src[0].arg.function_name, target, sig, ast.key)
+  _wl_log(f"elf target {getattr(target, 'renderer', None)} sig {len(sig)}")
+  prg = d.runtime(elf)
+  _wl_log(f"loaded at 0x{prg.buf.buf:x}")
+  return prg
+
 def build(linear, inputs):
   """Return a Compiled for this (linear, input set) or raise Unsupported."""
   stats["linear"] += 1
+  if wl_stats.get("build_seen", 0) < 3:
+    wl_stats["build_seen"] = wl_stats.get("build_seen", 0) + 1
+    _wl_log(f"BUILD {__file__} flag={WORD_LOAD_IN_REPLAY}")
   n_inputs = len(inputs)
   var_order: list[str] = []
   per_call: list[tuple] = []
@@ -335,6 +390,31 @@ def build(linear, inputs):
         if addr is None:
           _probe_rt(rt)
           raise Unsupported("no code address")
+        wl_names.add(getattr(getattr(ast.src[0], "arg", None), "function_name", "<none>"))
+        if WORD_LOAD_IN_REPLAY and wl_stats.get("seen", 0) < 0:
+          wl_stats["seen"] = wl_stats.get("seen", 0) + 1
+          _seen_nm = getattr(getattr(ast.src[0], "arg", None), "function_name", "<no function_name>")
+          _wl_log(f"MODULE {__file__} flag={WORD_LOAD_IN_REPLAY} WL_ONLY={WL_ONLY} "
+                  f"seen={_seen_nm!r} match={_seen_nm in WL_ONLY}")
+        if WORD_LOAD_IN_REPLAY and (not WL_ONLY or ast.src[0].arg.function_name in WL_ONLY):
+          _nm = ast.src[0].arg.function_name
+          try:
+            # prefill and decode emit the same kernel name with different sources; a name-only key
+            # served the prefill-compiled variant to the decode step (found by a failing bitwise gate)
+            _src = ast.src[2].arg
+            _key = (_nm, __import__("hashlib").sha256(_src.encode()).hexdigest()[:16])
+            if _key not in _wl_cache:
+              _prg = _wl_program(ast, dev)
+              _wl_cache[_key] = _prg
+              wl_stats["rewritten" if _prg is not None else "kept"] += 1
+              if _prg is not None: wl_stats["by_name"][_nm] = wl_stats["by_name"].get(_nm, 0) + 1
+            _prg = _wl_cache[_key]
+            if _prg is not None:
+              addr = _prg.buf.buf
+              _wl_log(f"ADDR {_nm} -> 0x{addr:x} (orig replaced)")
+          except Exception as _exc:
+            wl_stats["failed"] += 1
+            _wl_log(f"EXC {type(_exc).__name__}: {_exc}")
         args = []
         descs_raw: list[tuple] = []
         # exec_kernel merges these LAST, so they override ctx.var_vals; their value is fixed
@@ -410,6 +490,9 @@ def install() -> None:
   cache: dict[tuple, Compiled] = {}
 
   def patched(linear, var_vals=None, input_uops=(), update_stats=True, jit=False, wait=False):
+    if wl_stats.get("patched_seen", 0) < 3:
+      wl_stats["patched_seen"] = wl_stats.get("patched_seen", 0) + 1
+      _wl_log(f"PATCHED {__file__} flag={WORD_LOAD_IN_REPLAY} jit={jit} op={linear.op.name} src={len(linear.src)}")
     if not jit or linear.op is not Ops.LINEAR or len(linear.src) == 0:
       return orig(linear, var_vals, input_uops, update_stats, jit, wait)
     inputs = tuple(input_uops)

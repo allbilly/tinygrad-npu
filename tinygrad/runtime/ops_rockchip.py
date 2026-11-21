@@ -94,11 +94,29 @@ def _matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, row_major:bool=
                for target,registers in _MATMUL_REGISTERS for reg in registers)
 
 
-def _matmul_parts(m:int, n:int, k:int, cores:int, int8:bool=False) -> tuple[tuple[int,int],...]:
-  if cores not in (1,3) or not 0<n<=(8192 if m==1 else 4096)*cores: raise ValueError('Invalid Rockchip core assignment')
-  width = round_up(ceildiv(n,cores),32)
-  parts = tuple((offset,min(width,n-offset)) for offset in range(0,n,width))
-  if len(parts) not in (1,3): parts = ((0,n),)
+def round_up_parts(n:int, width:int) -> tuple[tuple[int,int],...]:
+  """The one column split `_matmul_parts` produces for an explicit per-task width."""
+  return tuple((offset,min(width,n-offset)) for offset in range(0,n,width))
+
+
+# EXP-A (task width). `None` is today's behaviour: the split comes from `cores` and is then forced to
+# 1 or 3 parts. An int from `round_up_parts(n, ROCKCHIP_TASK_PARTS)` is used verbatim, which is the
+# only way to emit 2 parts (1280+1280) or 1 (2560) over distinct core masks without touching the CBUF
+# recipe: `cores` still selects only the core mask and the subcore table, and `_encode_task_chain`
+# derives `per_core = tasks // active_cores`. An int here makes `cores` redundant, because the part
+# count alone fixes active_cores, so callers must not mix the two.
+ROCKCHIP_TASK_PARTS: int|None = None
+
+
+def _matmul_parts(m:int, n:int, k:int, cores:int, int8:bool=False,
+                  parts:tuple[tuple[int,int],...]|None = None) -> tuple[tuple[int,int],...]:
+  if (override := parts if parts is not None else
+      round_up_parts(n, ROCKCHIP_TASK_PARTS) if ROCKCHIP_TASK_PARTS else None) is not None:
+    parts = override
+  else:
+    if cores not in (1,3) or not 0<n<=(8192 if m==1 else 4096)*cores: raise ValueError('Invalid Rockchip core assignment')
+    parts = round_up_parts(n, round_up(ceildiv(n,cores),32))
+    if len(parts) not in (1,3): parts = ((0,n),)
   for _,columns in parts:
     _int8_matmul_body(m,columns,k,0,0,0,columns) if int8 else _matmul_body(m,columns,k,0,0,0)
   return parts
@@ -188,17 +206,19 @@ def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
 
 
 def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma:int, lhs_dma:int,
-                   rhs_dma:int) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
-                                        tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
+                   rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None
+                   ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
+                              tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
   """Command buffer, task array and part table for one INT8 matmul at explicit device addresses.
 
   `lhs_dma` points past the payload's fp32 scale header and `rhs_dma` already includes the
   output-column offset, exactly as `RockchipMatmul.prepare` computes them. The caller owns
-  the returned buffers and must `dev.free` them.
+  the returned buffers and must `dev.free` them. `parts` overrides the split (EXP-A); `cores`
+  then no longer describes the task count, so `_encode_task_chain` takes the part count instead.
   """
-  parts = _matmul_parts(m,n,k,cores,int8=True)
+  parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
   bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
-  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,1 if len(parts)==1 else 3)
+  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,len(parts))
   return cmd, task, tasks, core_mask, subcores, parts
 
 
@@ -224,7 +244,7 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
   per_source: list[list[tuple[int, ...]]] = []
   part_tables: list[tuple[tuple[int, int], ...]] = []
   for m, n, k, lhs_dma, rhs_dma, out_dma in sources:
-    parts = _matmul_parts(m, n, k, 3, int8=True)
+    parts = _matmul_parts(m, n, k, 3, int8=True, parts=round_up_parts(n, round_up(ceildiv(n, 3), 32)))
     # The body takes this PART's width for both `n` and `stride` (the validator requires stride==n).
     # Passing the full n made the fused qkv (n=8192) illegal: n<=4096 when m>1.
     per_source.append([_int8_matmul_body(m, w, k, lhs_dma, rhs_dma + offset*k,
@@ -314,7 +334,8 @@ class RockchipMatmul:
         bodies.extend(_int8_matmul_body(self.m, w, k_i, lhs_b.dma+lhs_off,
                       rhs_b.dma+rhs_off+offset*k_i*self.itemsize,
                       out.dma+out_off+offset*self.m*4, w)
-                      for offset, w in _matmul_parts(self.m, n_i, k_i, self.cores, True))
+                      for offset, w in _matmul_parts(self.m, n_i, k_i, self.cores, True,
+                                                      parts=round_up_parts(n_i, round_up(ceildiv(n_i, 3), 32))))
       self.tasks = len(bodies)
       self.cmd, self.task, self.tasks, self.core_mask, self.subcores = _encode_task_chain(
         self.dev, tuple(bodies), 1 if self.tasks == 1 else 3)
@@ -419,8 +440,15 @@ class _RockchipHardware:
     # syncs, [6] is dequantise.
     # [3] is the rkpool hit counter -- without it a refused dispatch is indistinguishable from a
     # working one, which is how a 64 ms lever sat recorded as "inert" (mistake.md M68).
-    self.fused_stats = (ctypes.c_uint64 * 7)()  # submit_ns, submits, tasks, pool_hits,
-    #                                            quantise_ns, sync_ns, dequantise_ns
+    # [7] is the driver's hw_elapse_time, i.e. NPU-busy, to split the ioctl wall in [0].
+    # [8]-[12] are fused submits per weight shape, chosen in _fused_source from the plan's host
+    # Linear width: [8] 2560, [9] 9216, [10] 24576, [11] 10240, [12] everything else. They sum to
+    # [1] by construction, which is how the capture's per-kernel submit count is checked against the
+    # driver's counter instead of trusted.
+    self.fused_stats = (ctypes.c_uint64 * 16)()  # submit_ns, submits, tasks, pool_hits,
+    #                                             quantise_ns, sync_ns, dequantise_ns, hw_ns,
+    #                                             submits_2560, submits_9216, submits_24576,
+    #                                             submits_10240, submits_other, [13]-[15] spare
 
 _hardware_lifetime_lock = threading.Lock()
 

@@ -1,8 +1,8 @@
 # The split could never have won: `rk_run` waited on `wfe`
 
-The decode thread split was measured at +15% slower (`ab-thread-split-3.log`) and reverted, on the
-conclusion "parallelism does not pay for these kernels". That conclusion was wrong, and the reason
-is in our dispatcher.
+The decode thread split was measured at +15% slower in one clean run (`ab-thread-split-3.log`) and
+reverted, on the conclusion "parallelism does not pay for these kernels". That conclusion was wrong,
+and the reason is in our dispatcher.
 
 ## 1. The dispatch floor, with no work in the parts
 
@@ -95,29 +95,46 @@ Applying the ratios to the fast capture's call counts:
 | `E_8192_3` | 24 | 0.125 | 0.10 | 0.03 |
 | **total** | 232 | **10.86** | **6.18** | **4.68** |
 
-## 4. Blocked: the transform does not reach decode's generated kernels
+## 4. Reach: unproven, not absent
 
 `thread_split.transform` is installed on `Compiler.compile_cached`, and `dump_decode_kernels.py`
-reports per-kernel sources through it — so the entries above looked live. They are not, for decode.
+reports per-kernel sources through it. Whether the eight entries above fire in a decode step is
+**unknown**: nothing in this tree shows them failing to fire, and nothing joins a HITS record to the
+kernel that actually ran.
 
 `reach.py` sets `DUMP_DIR` (so every source the transform sees is written out) and runs prefill plus
 three decode steps. Result, after also wrapping the base `Compiler` and the raw `compile`:
 
 ```
 dumped sources: 9        # qz_row, E_1966080_8_4, argmax, scan, attn_row, 4 others
-transforms applied: NONE # none of the 20 decode E_*/r_* names ever reached the transform
+transforms applied: NONE # none of the 20 decode E_*/r_* names reached the transform
 ```
 
-So the eight decode entries are **dead code in-model**: the split kernels measured below are real,
-but the shipped path never emits them. This also explains the old `+15%` verdict from a different
-angle — that A/B could not have been measuring the split either.
+That output does not establish absence, for two reasons:
 
-What is still unexplained is *where* those sources are produced. They are not compiled through
-`Compiler.compile_cached`, not through the base `Compiler`, and not through raw `compile`; only 102
-prefill-shaped compiles happen in the whole run, while the model executes 20 generated decode
-kernels per token. The capture from before this change (`decode-kernels-fast3`) does hold their exact
-sources, so they come from a route that existed then and is not the three entry points wrapped here.
-Finding that route is the prerequisite for shipping any per-kernel transform at decode.
+- **The transform demonstrably does reach these kernels.** Every captured decode source carries
+  `rk_pack_load4`, the helper only `transform` emits (`row-sources/2-elementwise/*.c`), so a source
+  rewritten by this transform is what ran at least once.
+- **A missing row is ambiguous.** The capture joins a PROGRAM's source to what the compiler saw; a
+  transformed source no longer matches, and the capture drops the row instead of marking it.
+  `reach.py`'s own docstring says so. `decode-kernels-split3/capture.json` has 26 rows and **zero**
+  elementwise rows for exactly this reason, not because the split was off.
 
-The one capture attempted with the split enabled is **not valid** and was deleted: it ran at
+The A/B arm history is where the "it does nothing" impression came from, and both runs are
+uninterpretable:
+
+- `ab-thread-split-3.log`: 5 memory/cal-valid pairs, `median 0.932, wins 0/5`. It was taken while
+  the `wfe` dispatch stall of §1 was live — the split paid up to 150 us of dispatch per call, more
+  than any kernel it split — so it is uninterpretable, not a refutation.
+- `ab-thread-split.log`: the **base arm also reports transform hits** (`hits {'E_1024_4': 2,
+  'E_262144_4': 2, 'E_3072_3': 1, 'E_8192_4': 1}` on the parity base arm and on all 8 measured
+  base arms), so the control contained the treatment and this run compared two treated arms.
+
+So the verdict on the shipped split is **unproven**: the per-kernel ratios in §3 are real and
+bitwise, the in-model ratio is not measured. The old `+15%` verdict does not settle it either — that
+run is the same `ab-thread-split-3.log` taken under the stall.
+
+What is needed is a HITS-to-kernel join that survives the source rewrite (record the transformed
+source in the capture as well), then a 3+3 protocol on the wall with the fixed dispatcher. The one
+capture attempted with the split enabled is **not valid** and was deleted: it ran at
 `cal 6.74` with mem 17.4 -> 8.2 GB/s, wall 205 ms, and no sources matched.

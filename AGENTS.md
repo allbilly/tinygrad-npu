@@ -374,6 +374,7 @@ absolute times are inflated), and direct timers for exact per-phase milliseconds
   real prefill figure. Our runs show the same shape: 67,246 / 31,933 / 31,749 ms,
   so our stabilized TTFT is 31,749 ms.
 - 128-token prompt, 64 greedy decode tokens.
+- **Pin to the A76 cluster.** `decode_measure.pin_big_cores()` runs at import in every harness. Unpinned, EAS places the decode thread on cpu0 and the host half of each fused call is 3.5x slower: measured 167.3 ms/token pinned to 4-7 vs 233.5 pinned to 0-3, with identical 544 us NPU time per submit. A wall number without `affinity` in `report.json` cannot be compared.
 - Report every trial and the median. The oNPU reference tree saw a 6-15x TTFT
   spread from trial order; in this tree the CPU trials were within 6%. Never
   pick a trial post hoc without a pre-registered stabilization rule.
