@@ -75,3 +75,29 @@ So the artifact that produced 153.3 (6.5233) is **not reproducible by its own co
 **Conclusion:** 153.3 is a state-dependent number from a faster 2026 capture. Neither tree reproduces it
 in this session; the reference's live runner is ~5.5% slower than ours in both protocols. The target
 cannot be used as a live benchmark without the state that produced it.
+
+## Reproduction: 153.3 is live, and our remaining gap is device-side
+
+The verbatim `ref-profile` recipe (`benchmark_inference --tokens 8 --warmups 2 --runs 5`, from
+`ref-profile/run.sh`) run today from a copy (`ref-profile-repro/`):
+
+| quantity | value |
+| --- | --: |
+| median tok/s | **6.516734996437895** |
+| ms/token | **153.451** |
+| measured trials | 6.5056 / 6.5410 / 6.4680 / 6.5401 / 6.5167 |
+| decode submits | 1,421 = 203 x 7 |
+| TTFT | 1,196 ms |
+| clocks | NPU 1 GHz, DDR 2112, CPU performance |
+
+So 153.3 is **not stale**. Against it, our 7-step run is 6.3471 = **157.55**, a **+4.10 ms** gap. The
+split of that gap is device, not host:
+
+| per token | reference | ours | delta |
+| --- | --: | --: | --: |
+| NPU device | 137.1 | 141.4 | **+4.3 ms** |
+| host | ~16.2 | ~16.1 | -0.1 ms |
+
+The `2560x4096` shape is at parity (406.4/407.2 vs 409.1/409.6 us), so the +4.3 ms is **not** that shape:
+it is in the other shapes (18432, 12352, 24384, 10240, 1024) or in per-submit overhead. That is the next
+measurement: the fused-tree per-shape census against `ref-profile`'s per-shape table.
