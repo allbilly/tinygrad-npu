@@ -19,6 +19,7 @@ specialisations, and all three are userspace.
 | **reference decode, validated** | **157.345 ms/token** (6.3555 tok/s median) | `candidate-retime-20261117-qwen35-4b/receipt.json` (`timing_validity=PASS`, `COMPLETE`) + `benchmark.json`, 1+3, ctx 512, `taskset 4-7`, NPU 1 GHz / DDR 2112 |
 | **gap, protocol-matched (1+3, ctx 512, 128 prompt / 64 gen)** | **+0.923 ms (1.00586x)**: ours **158.268** (6.3184 tok/s) vs 157.345 | `steady-refproto/report.json`; our trials 6.3382/6.3006/6.3184, temps 72.1-76.7 C, 203 submits/token, `problems []` |
 | gap, certified 3+3 vs the validated reference | +0.676 ms (1.0043x) | `steady-fused2` (158.021) |
+| reference tree, recorded argv, reproduced today | **5.9992 tok/s (166.689 ms/token)** | `ref-repro/benchmark.json`: trials 5.9992/6.0005/5.9864, 12,789 submits, rc 0, clocks pinned -- but at **77.6-83.2 C** vs the artifact's 69.3-76.7 C, so it is not a like-for-like target comparison; it shows the number is strongly state-dependent |
 | 153.20 (the figure this document previously used) | superseded | a headline-table number; its gated artifact says 157.345 (mistake.md M134) |
 
 The decomposition below uses **one** reference artefact, `results/ref-profile/report.json`

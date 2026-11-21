@@ -3022,8 +3022,12 @@ Why it happened: 153.20 came from a published table, and the receipt and benchma
 were never opened. AGENTS already said "use the recorded command, verbatim"; the missing corollary was
 "use the recorded number, from the gated artifact".
 
+The validated number is itself state-dependent: running its recorded argv today measured **5.9992
+tok/s (166.689 ms/token)** at 77.6-83.2 C, against the artifact's 6.3555 at 69.3-76.7 C. So the target
+must be quoted *with its thermal range*, and a comparison outside that range is not a comparison.
+
 **Rules:** a reference target is quoted from the receipt + `benchmark.json` that passed the gates, with
-its protocol and clock basis. A headline-table row is a claim until its artifact is read. Re-derive a
+its protocol, clock basis and measured temperature range. A headline-table row is a claim until its artifact is read. Re-derive a
 target that has driven more than one session before the next experiment.
 
 ### M135. A diagnostic diff built inside the model's capture was read after the capture
