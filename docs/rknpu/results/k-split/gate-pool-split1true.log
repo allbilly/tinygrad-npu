@@ -1,0 +1,21 @@
+# true single-layer split (packing fix), 2026-11-22T03:23:59+08:00
+1102:K_SPLIT_4096 = True   # build-only arm
+1105:K_SPLIT_DEPTHS: set[int] | None = {4096}
+1109:K_SPLIT_LAYERS: set[int] | None = {1}   # true single-layer test: packing honours this
+1116:SPLIT_ALLOC_ONLY = False   # real split arm
+ARM fused  route logits  prefill 128 tokens  steps 3  context 139  sequence legacy
+   prompt ids sha256 c4df755de5548784  prompt len 128  fixture None
+   step 0 (pos 128)   e49f44550e38a365  shape (1, 248320)  abs-sum 379587  max 18.6901  argmax 314  finite True
+   step 1 (pos 129)   7453db3761d9f064  shape (1, 248320)  abs-sum 387879  max 18.7848  argmax 3712  finite True
+   step 2 (pos 130)   ffdacdebd35e9773  shape (1, 248320)  abs-sum 400722  max 19.2359  argmax 3712  finite True
+   fused input dtypes: {'dtypes.f16': 215, 'dtypes.f32': 497}  linears 129
+   replay built=1 segs=13 c_calls=792 py_calls=0
+   control zeros              REJECTED  reference logits are ALL ZERO (the defect this gate exists to catch)
+   control wrong_token        REJECTED  GREEDY TOKENS 2/3 agree, first divergence at step 2: reference 3713 vs this run 3712
+   control stale_companion    REJECTED  reference `prompt_ids_sha256` '0000000000000000000000000000000000000000000000000000000000000000' != this run 'c4df755de5548784e2aa4a22992c3c33e2c600b19955c149f743edbd550ff1fc'
+   control good               ACCEPTED
+GATE INVALID: bitwise parity failed: candidate logits differ from the frozen reference
+
+[thread_split] compile_cached calls 162, names [('qz_row', 45), ('E_1966080_8_4', 10), ('E_1024_4', 6), ('E_8192_3', 5), ('E_640_4', 5), ('E_131072_4', 4), ('E_32_640_4_4', 4), ('r_16_32_4', 4), ('E_2_16_32_4', 4), ('r_128_640_4', 3), ('r_640_4', 3), ('E_2560_128_8_4', 2)]
+[thread_split] transforms applied: {'E_8192_3': 5, 'r_32_16_4_32_4': 2, 'E_32_32_128_4': 1, 'E_2_16_32_32_4_4': 2, 'E_8192_4': 2, 'r_16_32_4': 4, 'E_1024_4': 6, 'E_2_16_32_4': 4, 'E_8_32_4_4': 2, 'E_3072_3': 2, 'E_16_64_4': 2}
+rc=2

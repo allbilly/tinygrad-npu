@@ -1,0 +1,6 @@
+# build-only control, all plan allocations from build-time arenas, 2026-11-22T03:03:21+08:00
+1080:K_SPLIT_4096 = True   # split arm: gate one layer
+1083:K_SPLIT_DEPTHS: set[int] | None = {4096}
+1087:K_SPLIT_LAYERS: set[int] | None = {1}
+1094:SPLIT_ALLOC_ONLY = True   # plan built from the arena, no call in the graph
+rc=137

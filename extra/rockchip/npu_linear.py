@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import os
 import platform
 import struct
 from dataclasses import dataclass, replace
@@ -795,8 +796,10 @@ class _FusedInt8Plan:
         if private:
             # Probe-only: private buffers survive the forward, unlike the shared pools which the
             # next layer overwrites. That is what made the earlier 28.7 probe unreadable (M135).
-            self.payload = dev.allocate(round_up(rows_total * 4, 64) + rows_total * stride)
-            self.out = dev.allocate(rows_total * n * 4 * plane_slots)
+            # Carved from the build-time arena, not dev.allocate: an allocation here moves every
+            # later mapping and changes the model's logits (M150).
+            self.payload = _split_carve(dev, round_up(rows_total * 4, 64) + rows_total * stride)
+            self.out = _split_carve(dev, rows_total * n * 4 * plane_slots)
             dev.sync(self.payload, rk.RKNPU_MEM_SYNC_TO_DEVICE)
             dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
         else:
@@ -949,6 +952,82 @@ def _plane_buffer(dev, m: int, n: int, planes: int = 1):
     return buf
 
 
+# A split plan needs a second plane slot and (for the probe) private payload/planes. Allocating
+# either during the capture moves every later device mapping, and a 24 KB move alone changes the
+# model's logits (mistake.md M150). Both are therefore reserved at model build, in both arms, and
+# the split carves from what is already there.
+_BUILD_ARENAS: dict[tuple[int, str], list] = {}
+_BUILD_ARENA_BYTES = {"split": 8 << 20, "cmd": 16 << 20, "task": 8 << 20}
+
+
+def _build_arena(dev, kind: str) -> list:
+    key = (id(dev), kind)
+    if (state := _BUILD_ARENAS.get(key)) is None:
+        flags = rk.RKNPU_MEM_KERNEL_MAPPING if kind == "task" else 0
+        buf = dev.allocate(_BUILD_ARENA_BYTES[kind], flags)
+        _BUILD_ARENAS[key] = state = [buf, 0]
+    return state
+
+
+def _build_carve(dev, kind: str, nbytes: int):
+    from tinygrad.runtime.ops_rockchip import RockchipBuffer
+    state = _build_arena(dev, kind)
+    arena, offset = state
+    start = (offset + 255) & ~255
+    if start + nbytes > arena.size:
+        raise RuntimeError(f"{kind} arena exhausted: need {nbytes} at {start} of {arena.size}")
+    state[1] = start + nbytes
+    return RockchipBuffer(arena.addr + start, arena.dma + start, nbytes, arena.meta)
+
+
+# Task arrays must be real driver objects with RKNPU_MEM_KERNEL_MAPPING; carving them out of a
+# KERNEL_MAPPING arena produced an invalid submit (job timeout, soft reset num 6). A pool of
+# individually allocated buffers gives the same benefit safely: every allocation happens at
+# model build, so no arm allocates at capture.
+_TASK_POOL: dict[int, list] = {}
+_TASK_POOL_N = 512
+
+
+def _task_pool_reserve(dev) -> list:
+    if (state := _TASK_POOL.get(id(dev))) is None:
+        bufs = [dev.allocate(4096, rk.RKNPU_MEM_KERNEL_MAPPING) for _ in range(_TASK_POOL_N)]
+        _TASK_POOL[id(dev)] = state = [bufs, 0]
+    return state
+
+
+def _plan_task_carve(dev, nbytes: int):
+    if nbytes > 4096:
+        return dev.allocate(nbytes, rk.RKNPU_MEM_KERNEL_MAPPING)
+    state = _task_pool_reserve(dev)
+    bufs, i = state
+    if i >= len(bufs):
+        raise RuntimeError(f"task pool exhausted ({len(bufs)} buffers); raise _TASK_POOL_N")
+    state[1] = i + 1
+    return bufs[i]
+
+
+def _build_reserve(dev) -> None:
+    """Allocate both arenas. Called at model build, unconditionally, so no arm allocates during
+    the capture and the control and split arms see identical device mappings."""
+    _build_arena(dev, "split")
+    _build_arena(dev, "cmd")
+    _task_pool_reserve(dev)
+
+
+def _split_carve(dev, nbytes: int):
+    return _build_carve(dev, "split", nbytes)
+
+
+def _plan_cmd_carve(dev, nbytes: int):
+    return _build_carve(dev, "cmd", nbytes)
+
+
+from tinygrad.runtime import ops_rockchip as _ops_rockchip
+
+_ops_rockchip.PLAN_ALLOC = _plan_cmd_carve
+_ops_rockchip.TASK_ALLOC = _plan_task_carve
+
+
 def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
                 row_stride: int, row_offset: int, k_offset: int, weight: Tensor, w_scale: Tensor,
                 in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
@@ -1020,7 +1099,7 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # control: verify the frozen reference still matches this tree
+K_SPLIT_4096 = False   # shipped: split disabled (changes logits by ~0.8%)
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None
@@ -1116,6 +1195,9 @@ class NPULinear:
             return
         self.packed.clear()
         self.device = domains.place(round_up(self.columns, 32) * round_up(self.depth, 32))
+        # Reserve what a k=4096 split would allocate, unconditionally: enabling the split must not
+        # move the device allocator (M150).
+        _build_reserve(_device(self.device))
         for c0 in range(0, self.columns, TILE):
             n = min(TILE, self.columns - c0)
             for k0 in range(0, self.depth, K_TILE):
@@ -1123,8 +1205,20 @@ class NPULinear:
                 tile = self.weight[c0:c0 + n, k0:k0 + k].contiguous()
                 # INT8 only accepts K on a 512 multiple, so a ragged K tile is padded.
                 padded = _int8_padded_depth(k)
+                # Same pool entry a k=4096 split plan would ask for, created at build in BOTH arms
+                # (outside the K_SPLIT_4096 test): enabling the split must not allocate at capture.
+                if padded == 4096:
+                    # Both pool entries the two arms ask for (unsplit: 1 slot, split: 2), so the
+                    # control and the split arm allocate exactly the same set.
+                    for _slots in (1, 2):
+                        _plane_buffer(_device(self.device), 1, round_up(n, 32), _slots)
                 if (K_SPLIT_4096 and padded == 4096
-                        and (K_SPLIT_DEPTHS is None or self.depth in K_SPLIT_DEPTHS)):
+                        and (K_SPLIT_DEPTHS is None or self.depth in K_SPLIT_DEPTHS)
+                        # A layer outside K_SPLIT_LAYERS must keep its single full-K tile. Packing
+                        # it as halves made it execute 2x2048 with a dequantise per half, which
+                        # sums in fp32 and is NOT bitwise the full-K call -- so a `{1}` gate was
+                        # really testing "layer 1 split + 31 layers re-rounded".
+                        and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS)):
                     padded_tile = tile.pad(((0, 0), (0, padded - k)))
                     halves = pack_weight_int8_ktiles(padded_tile, self.device, 2048)
                     shared = halves[0][2].realize()

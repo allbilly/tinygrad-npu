@@ -27,25 +27,47 @@ This control was missing while the split was bisected. Without it, six INVALID r
 possible cause (a stale reference). With it, **the split is the variable**: the same tree, same
 reference, same command, passes with `K_SPLIT_4096=False` and fails with it on.
 
-## 2. Bisect: one layer is enough to fail
+## 2. Bisect: the per-layer rows were invalid, and why
 
 All gates: `decode_gate.py --route logits --bitwise --tokens 128 --steps 3 --context 139`, split
-depth `{4096}`, private split buffers, `K_SPLIT_LAYERS` as below.
+depth `{4096}`, `K_SPLIT_LAYERS` as below.
 
-| split layers | step-0 hash | abs-sum | result |
+**The per-layer rows in this table were not testing what they claimed.** Packing ignored
+`K_SPLIT_LAYERS`: every depth-4096 tile was packed as two `k=2048` halves, so a layer *outside* the
+selected set executed its two halves as **separate calls**, each dequantised (fp32 multiply by
+`a*w_scale`) and summed afterwards. That sums in fp32 where the fused split sums int32 planes and
+dequantises once, so the unselected layers were re-rounded. A `{1}` arm was therefore "layer 1 split
+plus 31 layers re-rounded", and its INVALID result says nothing about layer 1.
+
+| split layers | step-0 hash | abs-sum | interpretation |
 | --- | --- | --: | --- |
 | none (control) | `8ea1b032100af4d4` | 382432 | **GATE OK** |
-| all 32 (`1,5,...,125`) | `6d68a3eb0343050d` | 382062 | INVALID |
-| first 16 | `071b5cd2f1f00661` | 380658 | INVALID |
-| first 8 | `a58e8a0cbd42fc78` | 384633 | INVALID |
-| first 4 (`1,5,9,13`) | `3ed33e5b9230ea05` | 380365 | INVALID |
-| `{1,5}` | `2c9c2306bac8af13` | 380542 | INVALID |
-| `{1}` | `0d7c1118a043e85a` | 377059 | INVALID |
+| all 32 (`1,5,...,125`) | `6d68a3eb0343050d` | 382062 | the only arm where every 4096 tile used the fused split; still INVALID |
+| first 16 / first 8 / first 4 / `{1,5}` / `{1}` | see logs | — | **VOID**: unselected layers re-rounded (packing bug above) |
 
-The 32 depth-4096 linears are construction indices `1,5,9,...,125` (129 linears total). One split
-layer changes the logits by ~1.4% in abs-sum; the greedy token diverges only at step 2. The control
-and `{1}` arms are logged (`k-split/gate-control.log`, `k-split/gate-split1.log`); the intermediate
-bisect arms are recorded in this table only and are not claimed as artefacts.
+The all-32 row is deterministic across allocation regimes: `6d68a3eb0343050d` before the build-time
+arenas and again after them (`gate-pool-split32.log`), so it is not an allocation effect. With
+`K_SPLIT_LAYERS` now honoured by packing, the single-layer test is `gate-pool-split1true.log`.
+
+### The true single-layer test: still INVALID, and the size says arithmetic
+
+With packing honouring `K_SPLIT_LAYERS`, the `{1}` arm splits layer 1 and leaves the other 31 on their
+single full-K tile (`gate-pool-split1true.log`):
+
+```
+step 0   e49f44550e38a365  abs-sum 379587  max 18.6901  argmax 314
+control  8ea1b032100af4d4  abs-sum 382432  max 18.5406  argmax 314
+```
+
+The abs-sum moves **0.74%** and the max logit **0.81%**. That is not an allocation effect (the
+all-32 arm is byte-identical across two allocation regimes), and it is far too large for fp32
+summation order (which is ~1e-6). A one-layer change that shifts logits by ~1% means the split's
+*quantisation* is not the single full-depth scale on every layer, i.e. the exactness proved on the
+layer-1 dump does not hold for the arm as a whole.
+
+So the split is **not shippable**, and its 3.33 ms is not bankable. The next check, if it is ever
+reopened, is to dump the activation scale of every split tile, not just layer 1's first tile: a
+per-half scale is the only mechanism that produces this size.
 
 Ruled out by measurement, in this tree state:
 

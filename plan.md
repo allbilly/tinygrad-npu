@@ -85,7 +85,7 @@ Use clean replay for wall time, not the traced census.
 
 | lever | size | status |
 | --- | --: | --- |
-| k=4096 split, whole-call wall (379.9 vs 414.6 us, 96 calls) | **−3.33 ms** | measured same-tree; blocked by the allocation defect in step 3 |
+| k=4096 split, whole-call wall (379.9 vs 414.6 us, 96 calls) | −3.33 ms | **not bankable**: the true single-layer arm shifts logits 0.74%, so its arithmetic is not the full-depth quantisation it was proved to be on one tile |
 | gated-delta scan, ours 210.9 us x 24 vs reference 172.7 x 24 | −0.91 ms | cross-tree names differ (M122); needs an in-process A/B before it is counted |
 | attention, ours 120.2 us x 8 vs reference 56.2 x 8 | −0.51 ms | same caveat |
 | **sum** | **−4.75 ms** | lands at 153.3-153.6, i.e. at the 7-step noise floor (5 trials span 3-6 ms) |
@@ -93,6 +93,14 @@ Use clean replay for wall time, not the traced census.
 So even the full sum does not clear the target with margin: the decisive lever is the missing 4.9 ms
 of `2560x4096` device time, and no software knob found reproduces it. Report that as the bound
 rather than a promise.
+
+**Split status after the gate audit.** A 24 KB device allocation changes logits (M150), so the gate
+compared allocation regimes until the plan's buffers were moved to build-time arenas and a
+build-time task pool. With allocation eliminated, the all-32 arm is byte-identical across both
+regimes (`6d68a3eb0343050d`), and the **true** single-layer arm — after fixing packing to honour
+`K_SPLIT_LAYERS` (M152) — shifts abs-sum by **0.74%** (`e49f44550e38a365`). That size rules out fp32
+summation order (~1e-6) and leaves a per-half quantisation scale. Dump every split tile's scale
+before calling the split exact again; until then it stays off and its 3.33 ms is not counted.
 
 **Hardware constraint:** keep `k≤4096` per submitted tile; `ffn_down` at logical `k=9216` stays
 tiled. Do not submit `k=9216` or reopen the task-width sweep.

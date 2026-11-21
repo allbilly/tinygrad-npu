@@ -173,6 +173,11 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   return tuple(_cmd(t,r,values.get((t,r),0)) for t,registers in _MATMUL_REGISTERS for r in registers)
 
 
+ALLOC_LOG: list[tuple[int, int]] | None = None   # set by a diagnostic to trace device allocations
+PLAN_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
+TASK_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
+
+
 def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
                        active_cores:int) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int, tuple[tuple[int, int], ...]]:
   """Lay `bodies` out as one command buffer plus one task array.
@@ -185,8 +190,13 @@ def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
   if tasks%active_cores: raise ValueError('Unbalanced Rockchip matrix task chains')
   per_core = tasks//active_cores
   total_words = sum(round_up(len(b)+4,2) for b in bodies)
-  cmd = dev.allocate(round_up(total_words*8,4096))
-  task = dev.allocate(max(4096,tasks*ctypes.sizeof(rk.struct_rknpu_task)),rk.RKNPU_MEM_KERNEL_MAPPING)
+  # Optional build-time arena for the command buffer. Its size depends on the task count, so a
+  # split plan (6 bodies) and an unsplit plan (3) would otherwise ask the device allocator for
+  # different sizes at capture time, moving every later mapping (mistake.md M150).
+  alloc, talloc = PLAN_ALLOC, TASK_ALLOC
+  cmd = alloc(dev, round_up(total_words*8,4096)) if alloc else dev.allocate(round_up(total_words*8,4096))
+  task = (talloc(dev, max(4096,tasks*ctypes.sizeof(rk.struct_rknpu_task))) if talloc else
+          dev.allocate(max(4096,tasks*ctypes.sizeof(rk.struct_rknpu_task)),rk.RKNPU_MEM_KERNEL_MAPPING))
   ctypes.memset(cmd.addr,0,cmd.size)
   words, offset = to_mv(cmd.addr,cmd.size).cast('Q'), 0
   descs = (rk.struct_rknpu_task*tasks).from_address(task.addr)
@@ -507,6 +517,7 @@ class RockchipDevice(Compiled):
 
   def allocate(self, size:int, flags:int=0) -> RockchipBuffer:
     self.check_healthy()
+    if ALLOC_LOG is not None: ALLOC_LOG.append((size, flags))
     size = max(4096,round_up(size,4096))
     meta = rk.DRM_IOCTL_RKNPU_MEM_CREATE(self.fd,size=size,flags=flags|rk.RKNPU_MEM_NON_CONTIGUOUS|
                                       rk.RKNPU_MEM_CACHEABLE|rk.RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT,iommu_domain_id=self.domain)

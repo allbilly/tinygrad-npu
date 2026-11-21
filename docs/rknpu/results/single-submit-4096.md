@@ -123,7 +123,24 @@ field; its 2.4% below the ioctl wall was the correct hw-vs-wall relationship all
 So our in-model device time is **~396 us** against the reference's **340.95 us**. The 403.4 census
 wall is 396 device + ~7 submit/sync, not queue. The difference is inside the device's weight stream.
 
-## 9. The bound
+## 9. The remaining untested layer: physical page placement
+
+Every userspace lever is now measured: registers/CBUF identical, domain/contiguity/IOVA/page size
+~6 us, a 0/256/1024 MB allocation pad <=3 us, a preceding shipped-shape call <=1.2 us, one core 943
+us, two cores not a legal layout. What is still untested is how the *physical* pages backing the
+weight tile are laid out, which needs `CAP_SYS_ADMIN`:
+
+```
+sudo .venv/bin/python extra/rockchip/pagemap_probe.py
+```
+
+It allocates the same 10.5 MB tile, reports PFN range, longest contiguous run and 2 MB-aligned page
+count, then the 4096 submit's device time. Run the equivalent inside the reference tree and compare;
+2 MB backing on its tile against 4 KB on ours would be the mechanism, and the fix would be an
+allocation hint rather than a kernel change. Without that comparison the 340-346 us row stays
+**unexplained**, not solved.
+
+## 10. The bound
 
 Controlled placement accounts for at most ~6 us:
 
