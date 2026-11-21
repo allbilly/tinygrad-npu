@@ -132,3 +132,28 @@ The remaining **~55 us/call** is a physical-memory/state property of the referen
 arena that domain, contiguity, offset and alignment do not reproduce. No identified code change
 closes it. The path to 153 is therefore blocked on that property, not on the kernel, the split, the
 submit path, or the allocator knobs tested here.
+
+## 10. Page size is ruled out
+
+`/proc/self/smaps` at the end of each model's run:
+
+| | mappings >=1 MiB | weight buffers | page size |
+| --- | --: | --: | --- |
+| ours | 519 (all 4/4) | 203 (all 4/4) | 4 kB |
+| reference | 283 (all 4/4) of 2,260 | — | 4 kB |
+
+Both trees map the weights with 4 kB pages, so the DMA burst explanation is excluded.
+
+## 11. The software levers are exhausted
+
+Measured and excluded: submit path (~4 us), IOMMU domain, allocation contiguity, IOVA offset
+(1-2.5 GB pads), page size, register/CBUF recipe, core split, weight layout, kernel binary
+(standalone 395-397 in both trees), clocks (NPU 1 GHz, DDR 2112, CPU performance) and temperature
+(56 C).
+
+What remains is the **physical PFN placement** of the weight pages, which cannot be inspected
+without root (`/proc/self/pagemap` PFNs require CAP_SYS_ADMIN; `sudo -n` needs a password on this
+host). Until that is measured, the 340.95 vs 396.2 us difference has no identified software cause.
+
+**Bound:** with the levers in hand, 153.451 is not reachable. The split's ceiling is 3.49 ms
+(154.06), and the remaining ~55 us/call requires the unexplained in-model memory state.
