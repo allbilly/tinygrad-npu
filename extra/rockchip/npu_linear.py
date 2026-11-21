@@ -371,7 +371,7 @@ _SYNC_REQUEST = _drm_request(0x45, ctypes.sizeof(rk.struct_rknpu_mem_sync))
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 11   # + split second task address; slot 9 is skip_quantise: the four same-row consumers share one payload buffer
+_PARAMS = 12   # slot 10 = split second task address, slot 11 = probe output dump; 9 is skip_quantise
 
 
 @dataclass(frozen=True)
@@ -418,6 +418,8 @@ class _FusedKey:
     # Second-submit depth, 0 = single submit. Both submits and the summed dequant are emitted by
     # the same C function, so this stays one PROGRAM.
     split_k: int = 0
+    # Probe-only: copy the dequantised output to the host buffer whose address is params[11].
+    dump: bool = False
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -650,6 +652,8 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     rkq_dispatch_t *dfp = (rkq_dispatch_t *)daddr;
     if (dfp(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[5] += 1;
   }}"""
+    dump_block = "" if not key.dump else f"""
+  if (params[11]) {{ float *d = (float*)params[11]; for (int i = 0; i < {key.m * key.n}; i++) d[i] = out[i]; }}"""
     # The two cache-maintenance syncs are the only part of the fused call that was never timed.
     # Slot 5 of `fused_stats` was reserved for it; timing it there splits the fused non-submit row
     # into quantise / sync / dequantise instead of one aggregate (ops_rockchip.py:421).
@@ -676,6 +680,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submit);
     clock_gettime(1,t1);
     stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);
+    stats[7] += (U64)submit.user;
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
@@ -726,7 +731,7 @@ void rockchip_linear(void *args) {{
 {sync_from}
   if (err) {{ *status = err; return; }}
   {{ long d0[2], d1[2];
-  clock_gettime(1,d0);{planes}
+  clock_gettime(1,d0);{planes}{dump_block}
   clock_gettime(1,d1);
   stats[6] += (U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1]); }}
 }}{qz_group}{dq_group}
@@ -769,16 +774,26 @@ class _FusedInt8Plan:
                  row_stride: int, row_offset: int, k_offset: int, weight_dma: int, w_scale_addr: int,
                  m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
-                 plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0):
+                 plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
+                 private: bool = False, dump_buf=None):
         self.status = ctypes.c_int(0)
+        self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
         self.shape = (rows_total, n)
         header = round_up(rows_total * 4, 64)
         stride = payload_stride or k
         if m_rows and stride != k:
             raise ValueError("a shared-stride payload is only supported at m_rows == 0 (decode)")
-        self.payload = _payload_buffer(dev, rows_total, stride)
-        self.out = _plane_buffer(dev, rows_total, n, plane_slots)
+        if private:
+            # Probe-only: private buffers survive the forward, unlike the shared pools which the
+            # next layer overwrites. That is what made the earlier 28.7 probe unreadable (M135).
+            self.payload = dev.allocate(round_up(rows_total * 4, 64) + rows_total * stride)
+            self.out = dev.allocate(rows_total * n * 4 * plane_slots)
+            dev.sync(self.payload, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+            dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+        else:
+            self.payload = _payload_buffer(dev, rows_total, stride)
+            self.out = _plane_buffer(dev, rows_total, n, plane_slots)
         if m_rows and m_rows == 2 * m:
           # The payload stores quantised rows k-wide (`codes + row*k`), NOT at the source
           # stride. `m * row_stride` walked past the allocation whenever row_stride != k, which
@@ -809,6 +824,7 @@ class _FusedInt8Plan:
             m=m, n=n, k=k, depth_in=depth_in, header=header, row_stride=row_stride, row_offset=row_offset,
             k_offset=k_offset, column_offset=column_offset, parts=parts,
             payload_stride=stride, plane_slots=plane_slots, split_k=split_k,
+            dump=dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half)
@@ -821,7 +837,8 @@ class _FusedInt8Plan:
             f"<{_PARAMS}Q", self.payload.addr, self.out.addr,
             w_scale_addr, ctypes.addressof(self.status), task.meta.obj_addr,
             self.payload.meta.obj_addr, self.out.meta.obj_addr, dev.fd.fd,
-            dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0), _PARAMS * 8)
+            dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0,
+            ctypes.addressof(dump_buf) if dump_buf is not None else 0), _PARAMS * 8)
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -926,7 +943,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 row_stride: int, row_offset: int, k_offset: int, weight: Tensor, w_scale: Tensor,
                 in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
-                weight_b: Tensor | None = None) -> _FusedInt8Plan:
+                weight_b: Tensor | None = None, private: bool = False,
+                dump_buf=None) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -936,7 +954,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                  and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
-           plane_offset, split_k, weight_b_dma)
+           plane_offset, split_k, weight_b_dma, private, dump_buf is not None)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -949,7 +967,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       plane_slots=plane_slots,
                                                       plane_offset=plane_offset,
                                                       split_k=split_k,
-                                                      weight_b_dma=weight_b_dma)
+                                                      weight_b_dma=weight_b_dma,
+                                                      private=private, dump_buf=dump_buf)
     return plan
 
 
@@ -963,7 +982,7 @@ FUSE_ALPHA_BETA = True
 # A/B: reuse the pooled activation payload when the same row was already quantised. Suspected of
 # feeding stale codes to a second consumer of the same activation (block 0 explodes when several
 # Linears are fused). Set False to always quantise.
-PAYLOAD_REUSE = True
+PAYLOAD_REUSE = False
 # A/B switch: False routes NPULinear through the raw `packed_matmul_int8` (separate quantise,
 # submit, dequantise) instead of the fused C wrapper, so the k-proportional excess on
 # 2560x4096 can be attributed to the wrapper or to the device submit.
@@ -990,21 +1009,26 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # see `_fused_split_pair`; the eager bitwise test gates it
+K_SPLIT_4096 = False   # shipped config for the in-model hw census
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None
 # Diagnostic: on the first paired 4096-deep Linear, also run the single-tile path on the same real
 # activation and keep the difference. The off arm is built at prepare() from the two halves
 # concatenated back into the full CNA tile, so it is the exact pre-split kernel.
+K_SPLIT_LAYERS: set[int] | None = None
+K_SPLIT_PRIVATE = False
+_LAYER_SEQ = [0]
 SPLIT_PROBE = False
+_SPLIT_PROBE_ON: list = []
+_SPLIT_PROBE_OFF: list = []
 _SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
 _SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
 
 
 def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, columns: int, device: str,
                       m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
-                      cores: int = 3) -> Tensor:
+                      cores: int = 3, private: bool = False, dump_buf=None) -> Tensor:
     """A 4096-deep INT8 Linear as two 2048-deep submits inside ONE C function.
 
     One quantisation over the full depth (one row scale), two `int8_task_plan` chains reading
@@ -1019,7 +1043,9 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
     in_half = dense.dtype is dtypes.half
     plan = _fused_plan(dev, m, n, half, k_total, cores, column_offset, dense.shape[1], row_offset,
                        k_offset, wA, scales, in_half, payload_stride=k_total,
-                       plane_slots=2, split_k=half, weight_b=wB)
+                       plane_slots=2, split_k=half, weight_b=wB, private=private, dump_buf=dump_buf)
+    if SPLIT_PROBE:
+        _SPLIT_PROBE_ON.append((plan, dump_buf))
     return plan(dense)
 
 
@@ -1056,6 +1082,7 @@ class NPULinear:
     """Drop-in nn.Linear replacement; weights packed once, rows, columns and K tiled."""
 
     def __init__(self, linear: nn.Linear):
+        self.layer_index = _LAYER_SEQ[0]; _LAYER_SEQ[0] += 1
         self.weight, self.bias = linear.weight, linear.bias
         self.columns, self.depth = self.weight.shape
         self.packed: list[tuple[int, int, Tensor, Tensor]] = []
@@ -1077,13 +1104,15 @@ class NPULinear:
                         and (K_SPLIT_DEPTHS is None or self.depth in K_SPLIT_DEPTHS)):
                     halves = pack_weight_int8_ktiles(tile.pad(((0, 0), (0, padded - k))), self.device, 2048)
                     shared = halves[0][2].realize()
-                    if SPLIT_PROBE and not _SPLIT_PROBE_TILES:
+                    if SPLIT_PROBE and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS):
                         # The off arm must be the exact pre-split kernel: pack the same padded tile
                         # once with pack_weight_int8. (Tensor.cat on ROCKCHIP would need a renderer,
                         # and ROCKCHIP has none -- the copy path only.)
                         full, full_scales = pack_weight_int8(
                             tile.pad(((0, 0), (0, padded - k))), self.device)
-                        _SPLIT_PROBE_TILES[(c0, k0)] = (full.realize(), full_scales.realize())
+                        a_codes = halves[0][1].realize()   # lazy COPY until realized
+                        _SPLIT_PROBE_TILES[(self.layer_index, c0, k0)] = (
+                            full.realize(), full_scales.realize(), a_codes.uop.buffer._buf.dma)
                     for hk0, hcodes, _ in halves:
                         self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
                     continue
@@ -1158,6 +1187,7 @@ class NPULinear:
                         # A shared-scale pair: same `scales` object, second k offset +2048.
                         # Decode only -- at m>1 the 4096-deep submit is the prefill shape.
                         paired = (K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
+                                  and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS)
                                   and entries[i + 1][3] is scales and entries[i + 1][1] == pk + 2048)
                         # One C call: quantize + direct ioctl + dequantize. Measured
                         # 1.45-1.60 -> 0.150-0.208 ms of lazy construction per call (8.3-9.7x)
@@ -1167,15 +1197,19 @@ class NPULinear:
                           piece = _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
                                                     self.device, part.shape[0], row_offset=r0,
                                                     k_offset=pk, column_offset=col,
-                                                    cores=CORES_OVERRIDE.get(w2, 3))
-                          probe = _SPLIT_PROBE_TILES.get((c0, pk))
-                          if SPLIT_PROBE and probe is not None:
-                            full, shared_sc = probe
-                            off = packed_matmul_int8_fused(dense, full, shared_sc, w2, self.device,
-                                                           part.shape[0], row_offset=r0, k_offset=pk,
-                                                           column_offset=col,
-                                                           cores=CORES_OVERRIDE.get(w2, 3))
-                            _SPLIT_PROBE_RESULTS[(c0, pk)] = ((piece - off).abs().max(), (piece == off).all())
+                                                    cores=CORES_OVERRIDE.get(w2, 3),
+                                                    private=(SPLIT_PROBE or K_SPLIT_PRIVATE),
+                                                    dump_buf=((ctypes.c_float * (part.shape[0] * w2))() if SPLIT_PROBE else None))
+                          if SPLIT_PROBE and (self.layer_index, c0, pk) in _SPLIT_PROBE_TILES:
+                            _pp, _bb = _SPLIT_PROBE_ON[-1]
+                            _pp._probe_full, _pp._probe_scales = \
+                              _SPLIT_PROBE_TILES[(self.layer_index, c0, pk)][:2]
+                            _pp._probe_layer = self.layer_index
+                            # Deferred off arm: run the unsplit kernel on the SAME realized
+                            # activation after the forward. Inside the capture it trips
+                            # "sibling AFTERs", outside it the buffer is still held.
+                            _pp._probe_off = (dense, w2, part.shape[0], r0, pk, col,
+                                              CORES_OVERRIDE.get(w2, 3))
                           i += 2
                         elif FUSED_CALL:
                           piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
@@ -1378,10 +1412,64 @@ def packed_weight_bytes(model) -> int:
 
 
 def dump_split_probe() -> int:
-    """Realise and print the in-model split-vs-single differences recorded by SPLIT_PROBE."""
-    if not _SPLIT_PROBE_RESULTS:
+    """In-model split check: planes vs the exact integer product, and the C's dequantised output
+    vs plane_sum * a_scale * w_scale computed offline.
+
+    The plan is built with private buffers and a private dump buffer (params[11]), so both the
+    planes and the output survive the forward (M135).
+    """
+    import numpy as np
+    if not _SPLIT_PROBE_ON:
         print("SPLIT_PROBE: no paired call was reached")
         return 0
-    for (c0, pk), (mx, eq) in _SPLIT_PROBE_RESULTS.items():
-        print(f"SPLIT_PROBE c0={c0} k_offset={pk} max|diff|={float(mx.numpy()):g} elementwise_equal={bool(eq.numpy())}")
-    return len(_SPLIT_PROBE_RESULTS)
+    dev = _device("ROCKCHIP")
+    Ws: dict[int, "np.ndarray"] = {}
+    shown = 0
+    for plan, buf in _SPLIT_PROBE_ON:
+        if not hasattr(plan, "_probe_full"):
+            continue                      # a layer whose tile was not stored
+        full, full_sc = plan._probe_full, plan._probe_scales
+        if id(full) not in Ws:
+            Ws[id(full)] = full.numpy().transpose(0, 2, 1, 3).reshape(
+                full.shape[0] * 32, 4096).astype(np.int32)
+        W = Ws[id(full)]
+        m, n = plan.shape
+        praw = np.empty(m * n * 2, np.int32)
+        dev.allocator._copyout(memoryview(praw).cast("B"), plan.out)
+        pay = np.empty(plan.payload.size, np.uint8)
+        dev.allocator._copyout(memoryview(pay).cast("B"), plan.payload)
+        scale = float(np.frombuffer(pay[:4].tobytes(), np.float32)[0])
+        codes = pay[64:64 + m * 4096].view(np.int8).astype(np.int32)
+        planes = praw[:m * n].astype(np.int64) + praw[m * n:]
+        expected = W @ codes
+        wsc = full_sc.numpy().astype(np.float32)
+        deq = (planes.astype(np.float32) * np.float32(scale) * wsc).reshape(m, n)
+        line = (f"SPLIT_PROBE layer={getattr(plan, '_probe_layer', -1)} n={n} scale={scale:.9g} planes==expected "
+                f"{np.array_equal(planes, expected.astype(np.int64))} "
+                f"max|diff|={int(np.abs(planes - expected).max())}")
+        if buf is not None:
+            got = np.ctypeslib.as_array(buf).reshape(m, n)
+            line += (f" | output==expected {np.array_equal(got.view(np.uint8), deq.view(np.uint8))}"
+                     f" max|diff|={np.abs(got - deq).max():g}")
+            ctx = getattr(plan, "_probe_off", None)
+            if ctx is not None:
+                act, w2, mm, r0, pk, col, cores = ctx
+                nn = round_up(w2, 32)
+                depth_in = min(4096, act.shape[1] - pk)
+                off_plan = _fused_plan(dev, mm, nn, 4096, depth_in, cores, col, act.shape[1],
+                                       r0, pk, full, full_sc, act.dtype is dtypes.half)
+                off = off_plan(act).realize().numpy()
+                poff = np.empty(off_plan.payload.size, np.uint8)
+                dev.allocator._copyout(memoryview(poff).cast("B"), off_plan.payload)
+                sc_off = float(np.frombuffer(poff[:4].tobytes(), np.float32)[0])
+                codes_off = poff[64:64 + m * 4096].view(np.int8)
+                neq = int((codes != codes_off).sum())
+                first = int(np.argmax(codes != codes_off)) if neq else -1
+                line += (f" | unsplit==split {np.array_equal(off.view(np.uint8), got.view(np.uint8))}"
+                         f" max|diff|={np.abs(off - got).max():g}"
+                         f" unsplit==host {np.array_equal(off.view(np.uint8), deq.view(np.uint8))}"
+                         f" | act scale split={scale:.9g} off={sc_off:.9g} equal={scale == sc_off}"
+                         f" codes unequal={neq}/{m * 4096} first={first}")
+        print(line)
+        shown += 1
+    return shown

@@ -9,6 +9,7 @@ geometry the reference calls 346.0/365.6 us.
 Runs the unfused RockchipMatmul path (which goes through the instrumented ioctl) and the fused
 C path (whose ioctl is inside C) for wall comparison.
 """
+import os
 import pathlib
 import statistics as st
 import sys
@@ -38,8 +39,11 @@ def _wrapped(*args, **kwargs):
 rk.DRM_IOCTL_RKNPU_SUBMIT = _wrapped
 
 DEVNAME = sys.argv[1] if len(sys.argv) > 1 else "ROCKCHIP"
+PAD_MB = int(os.getenv("PAD_MB", "0"))
 N, K = 2560, 4096
 rng = np.random.default_rng(3)
+dummy = NL._device(DEVNAME).allocate(PAD_MB * 1024 * 1024) if PAD_MB else None
+print(f"pad {PAD_MB} MB -> {getattr(dummy, 'dma', None)}", flush=True)
 w = Tensor(((rng.standard_normal((N, K)) * 0.02).astype(np.float16))).contiguous().realize()
 codes, scales = (t.realize() for t in NL.pack_weight_int8(w, DEVNAME))
 x = Tensor(((rng.standard_normal((1, K)) * 0.5).astype(np.float32))).contiguous().realize()
@@ -63,3 +67,7 @@ if hw:
     print(f"hw_elapse_time median {st.median(hw):.1f} us  min {min(hw):.1f}  max {max(hw):.1f}", flush=True)
     print(f"unfused wall - hw {st.median(wall_u) - st.median(hw):.1f} us", flush=True)
 print("hw samples us:", [round(v, 1) for v in hw[:10]], flush=True)
+fs = NL._device(DEVNAME).hw.fused_stats
+if fs[1]:
+    print(f"fused stats: hw/submit {fs[7]/1000/fs[1]:.1f} us, ioctl/submit {fs[0]/1e6/fs[1]:.1f} us, submits {fs[1]}", flush=True)
+

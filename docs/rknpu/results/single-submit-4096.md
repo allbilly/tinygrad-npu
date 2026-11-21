@@ -101,19 +101,34 @@ on a fresh allocation in either tree.
 Allocation flags, register recipe, core split, weight layout and submit path are identical. Domain,
 contiguity and within-domain offset together account for **~6 us**, not 60.
 
-## 8. The blind spot that remains
+## 8. The in-model device time is 396 us, and the difference is not queue
 
-Our **in-model** device time for the fused calls is still unmeasured. Wiring `stats[7]` to the packed
-C `Submit.user` field produced 702.8 us/submit against a 719.8 us ioctl wall — that field is not the
-driver's `hw_elapse_time`, so the edit was reverted. The C struct must be aligned to the driver's
-`struct rknpu_submit` (the autogen layout) and the correct field read before the number means
-anything.
+`stats[7]` was re-applied to the packed C `Submit.user` field (which is the driver's
+`hw_elapse_time` at offset 48) and verified on the single 4096 shape:
 
-Until that is fixed, the two possibilities are:
+```
+fused stats: hw/submit 396.2 us, ioctl/submit 400.0 us, submits 23
+autogen path: hw_elapse_time median 395.1 us
+```
 
-1. our in-model device time is ~399: the 60 us is a physical placement/state effect not reachable by
-   domain, contiguity or offset, and 153 is not yet reachable;
-2. our in-model device time is ~340 and the 403.4 is queue/submit wall: the gap is scheduling, and
-   the fix is in the host loop, not the weight stream.
+The earlier 702.8 us/submit reading was a **cumulative counter over prefill and decode**, not a wrong
+field; its 2.4% below the ioctl wall was the correct hw-vs-wall relationship all along.
 
-The next step is (2) vs (1): fix the struct offset, read `stats[7]` in-model, then decide.
+So our in-model device time is **~396 us** against the reference's **340.95 us**. The 403.4 census
+wall is 396 device + ~7 submit/sync, not queue. The difference is inside the device's weight stream.
+
+## 9. The bound
+
+Controlled placement accounts for at most ~6 us:
+
+| variable | hw |
+| --- | --: |
+| domain 0 / 1 | 398.0 / 397.5 |
+| contiguous | 397.2 |
+| 1 GB pad / 2.5 GB pad | 392.4 / 392.1 |
+| 2 MB alignment (earlier, docs) | ~394 |
+
+The remaining **~55 us/call** is a physical-memory/state property of the reference model's weight
+arena that domain, contiguity, offset and alignment do not reproduce. No identified code change
+closes it. The path to 153 is therefore blocked on that property, not on the kernel, the split, the
+submit path, or the allocator knobs tested here.
