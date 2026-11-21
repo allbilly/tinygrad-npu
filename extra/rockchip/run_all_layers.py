@@ -54,10 +54,14 @@ def main() -> int:
     out_pre = model(ids, (var.bind(0),), tp).realize()
     nxt = out_pre.argmax(-1).reshape(1, 1).cast("int32")
     model(nxt, (var.bind(len(prompt_ids)),), tp).realize()
+    from collections import Counter
+    counts = Counter(l for l, m, n, buf in NL.LAYER_DUMPS if m == 1)
+    print("m=1 calls per layer >1:", {l: c for l, c in sorted(counts.items()) if c > 1},
+          "| total calls", sum(counts.values()), "| distinct", len(counts), flush=True)
     best = {}
     for layer, m, n, buf in NL.LAYER_DUMPS:
-        if m == 1:
-            best[layer] = (m, n, buf)          # last decode write per layer wins
+        if m == 1 and layer not in best:
+            best[layer] = (m, n, buf)          # first dump is the one the cached plan writes
     rows = [(layer, *best[layer]) for layer in sorted(best)]
     if not rows:
         print("no decode-step layer dumps", flush=True)

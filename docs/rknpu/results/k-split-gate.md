@@ -237,6 +237,13 @@ buffer effect induced by the split plan's presence. The next two checks decide:
    branch. If it reproduces the tiny divergence, allocation/schedule is the cause; if it passes,
    split execution is.
 
+The first 129-layer comparison was invalid, and the call-count check found why: layers
+`0,4,8,...,124` are called **3 times** at m=1 (capture/replay) and layer 128 (lm_head) **22 times**
+(vocab pieces), while the 32 split layers are called once. The plan cache bakes the **first** dump
+buffer, so a last-write-wins dump read buffers that were never written. The reported "first
+divergence at layer 4" was that artefact (layer 4 is a 3-call layer; layer 6, which was equal, is a
+once-called layer). The corrected comparison uses first-wins and is in `k-split/layers2-*.npz`.
+
 Only after that: re-gate `{1}`, then all 32, then a paired 3+3 and the 7-step run before any claim
 of 153.
 
