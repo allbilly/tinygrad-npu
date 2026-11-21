@@ -991,6 +991,15 @@ FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
 K_SPLIT_4096 = False   # see `_fused_split_pair`; the eager bitwise test gates it
+# Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
+# fails while every isolated test passes, so this narrows the failing shape family.
+K_SPLIT_DEPTHS: set[int] | None = None
+# Diagnostic: on the first paired 4096-deep Linear, also run the single-tile path on the same real
+# activation and keep the difference. The off arm is built at prepare() from the two halves
+# concatenated back into the full CNA tile, so it is the exact pre-split kernel.
+SPLIT_PROBE = False
+_SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
+_SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
 
 
 def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, columns: int, device: str,
@@ -1064,9 +1073,17 @@ class NPULinear:
                 tile = self.weight[c0:c0 + n, k0:k0 + k].contiguous()
                 # INT8 only accepts K on a 512 multiple, so a ragged K tile is padded.
                 padded = _int8_padded_depth(k)
-                if K_SPLIT_4096 and padded == 4096:
+                if (K_SPLIT_4096 and padded == 4096
+                        and (K_SPLIT_DEPTHS is None or self.depth in K_SPLIT_DEPTHS)):
                     halves = pack_weight_int8_ktiles(tile.pad(((0, 0), (0, padded - k))), self.device, 2048)
                     shared = halves[0][2].realize()
+                    if SPLIT_PROBE and not _SPLIT_PROBE_TILES:
+                        # The off arm must be the exact pre-split kernel: pack the same padded tile
+                        # once with pack_weight_int8. (Tensor.cat on ROCKCHIP would need a renderer,
+                        # and ROCKCHIP has none -- the copy path only.)
+                        full, full_scales = pack_weight_int8(
+                            tile.pad(((0, 0), (0, padded - k))), self.device)
+                        _SPLIT_PROBE_TILES[(c0, k0)] = (full.realize(), full_scales.realize())
                     for hk0, hcodes, _ in halves:
                         self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
                     continue
@@ -1151,6 +1168,14 @@ class NPULinear:
                                                     self.device, part.shape[0], row_offset=r0,
                                                     k_offset=pk, column_offset=col,
                                                     cores=CORES_OVERRIDE.get(w2, 3))
+                          probe = _SPLIT_PROBE_TILES.get((c0, pk))
+                          if SPLIT_PROBE and probe is not None:
+                            full, shared_sc = probe
+                            off = packed_matmul_int8_fused(dense, full, shared_sc, w2, self.device,
+                                                           part.shape[0], row_offset=r0, k_offset=pk,
+                                                           column_offset=col,
+                                                           cores=CORES_OVERRIDE.get(w2, 3))
+                            _SPLIT_PROBE_RESULTS[(c0, pk)] = ((piece - off).abs().max(), (piece == off).all())
                           i += 2
                         elif FUSED_CALL:
                           piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
@@ -1350,3 +1375,13 @@ def packed_weight_bytes(model) -> int:
 
     _walk(model, measure)
     return total
+
+
+def dump_split_probe() -> int:
+    """Realise and print the in-model split-vs-single differences recorded by SPLIT_PROBE."""
+    if not _SPLIT_PROBE_RESULTS:
+        print("SPLIT_PROBE: no paired call was reached")
+        return 0
+    for (c0, pk), (mx, eq) in _SPLIT_PROBE_RESULTS.items():
+        print(f"SPLIT_PROBE c0={c0} k_offset={pk} max|diff|={float(mx.numpy()):g} elementwise_equal={bool(eq.numpy())}")
+    return len(_SPLIT_PROBE_RESULTS)

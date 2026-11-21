@@ -1,0 +1,2 @@
+probe tiles prepared: [(0, 0)]
+SPLIT_PROBE c0=0 k_offset=0 max|diff|=28.6952 elementwise_equal=False
