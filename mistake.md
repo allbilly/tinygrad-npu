@@ -3257,3 +3257,5 @@ building an arm.
 | a deferred off arm fed by the construction-time tensor is not the replay activation: diff its payload scale before comparing outputs (0.0156404 vs 0.0155481, 487/4096 codes), or the difference is two activations, not two kernels | M140 |
 | a probe that only compares a path against arithmetic derived from that same path's payload cannot detect a wrong payload; the off arm must consume the split's own dumped input | M140 |
 | a cumulative counter compared across a mixed workload is not a per-call value: 702.8 us looked like a wrong field but was prefill-dominated; verify on one shape (396.2 vs 395.1) before declaring an offset wrong | M141 |
+| a cross-config comparison must use the exact prompt, context and token of the gate it is meant to explain: the 140-token oracle at context 512 is not the gate's 128-token suffix at context 139 | M142 |
+| before comparing a layer across arms, print both sides' prompt length, context and first ids and assert they are equal; a "bitwise equal" result on the wrong input is evidence of nothing | M142 |

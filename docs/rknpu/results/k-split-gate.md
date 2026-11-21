@@ -115,8 +115,20 @@ So:
 - the codes are identical (0/4096 differ).
 
 The split's arithmetic, quantisation and delivery are therefore **proven correct**. The gate failure
-is **not** in the split's computation; it must be in the model-level binding/output of the split
-layer, or in the gate reference itself. Log: `k-split/probe-inputdump.log`.
+is **not** in the split's computation. Log: `k-split/probe-inputdump.log`.
+
+The layer-1 output comparison confirms it on the **gate's own prompt** (128 tokens, context 139;
+the earlier oracle-prompt run was the wrong input, M142):
+
+```
+layer1 split   (1, 2560)
+layer1 control (1, 2560)
+bitwise equal True   max|diff| 0   equal 2560/2560
+```
+
+So the gate's INVALID result is **not** layer 1's output. The split's presence must perturb another
+layer or the executor (buffer aliasing/schedule), or the gate reference is at fault. Files:
+`k-split/layer1-gate-split.npy`, `k-split/layer1-gate-control.npy`.
 
 The reference precedent in section 3b still stands: the construction can be exact, and its own
 implementation delivers it as two separate programs with per-part payload copies.
