@@ -17,7 +17,8 @@ specialisations, and all three are userspace.
 | **current decode, this tree** | **158.021 ms/token** | `steady-fused2/report.json`, trials 158.02/158.14/157.86, `problems []`, `valid True`, 12,789 submits |
 | previous certified base (pre-grouping) | 159.295 ms/token | `steady-clean8/report.json` |
 | **reference decode, validated** | **157.345 ms/token** (6.3555 tok/s median) | `candidate-retime-20261117-qwen35-4b/receipt.json` (`timing_validity=PASS`, `COMPLETE`) + `benchmark.json`, 1+3, ctx 512, `taskset 4-7`, NPU 1 GHz / DDR 2112 |
-| **gap against the validated reference** | **+0.676 ms (1.0043x)** | |
+| **gap, protocol-matched (1+3, ctx 512, 128 prompt / 64 gen)** | **+0.923 ms (1.00586x)**: ours **158.268** (6.3184 tok/s) vs 157.345 | `steady-refproto/report.json`; our trials 6.3382/6.3006/6.3184, temps 72.1-76.7 C, 203 submits/token, `problems []` |
+| gap, certified 3+3 vs the validated reference | +0.676 ms (1.0043x) | `steady-fused2` (158.021) |
 | 153.20 (the figure this document previously used) | superseded | a headline-table number; its gated artifact says 157.345 (mistake.md M134) |
 
 The decomposition below uses **one** reference artefact, `results/ref-profile/report.json`

@@ -7,7 +7,8 @@
 > measured 159.736 (`valid False`, one thermal trip). **The validated reference is 157.345 ms/token**,
 > not 153.20: `candidate-retime-20261117-qwen35-4b` (`timing_validity=PASS`, 1+3, ctx 512,
 > `taskset 4-7`) measured 6.3555 tok/s median on the same clock basis. Against it, 158.021 is
-> **+0.676 ms (1.0043x)**. The paired same-shape test (`results/shape-pair/abba.log`) also has the
+> **+0.676 ms (1.0043x)** on our certified 3+3, and **+0.923 ms (1.00586x)** protocol-matched
+> (1+3, ctx 512, 128 prompt / 64 gen: ours 6.3184 tok/s, 158.268). The paired same-shape test (`results/shape-pair/abba.log`) also has the
 > reference runtime at 409.1/409.6 us against our 406.4/407.2, i.e. at parity; the 153.20 figure was
 > a headline-table number (mistake.md M134). The causal decomposition, with the
 > artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
