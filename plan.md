@@ -1,9 +1,10 @@
 # Plan — reach 153.20 ms/token on Qwen3.5-4B decode
 
 > **Current state — the status paragraph below is the pre-159 plan and is historical.**
-> Certified decode is **159.295 ms/token** (`docs/rknpu/results/steady-clean8/report.json`, trials
-> 159.30/159.35/158.91, `problems []` at trial and top level), committed at `95d68684d`.
-> Reference 153.20 gives a gap of **+6.10 ms (1.0398x)**. The causal decomposition, with the
+> Certified decode was **159.295 ms/token** (`steady-clean8`); the two bitwise-gated groupings
+> (gate/up `18432`, GDN `12352`) now measure **158.021 ms/token** (`steady-fused2`, trials
+> 158.02/158.14/157.86, `problems []`, 12,789 = 203x63 submits, `valid True`). A same-session control
+> measured 159.736 (`valid False`, one thermal trip). Reference 153.20 gives **+4.82 ms**. The causal decomposition, with the
 > artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
 > below is a pre-split capture and is not the current number.
 

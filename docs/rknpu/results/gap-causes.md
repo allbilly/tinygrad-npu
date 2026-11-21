@@ -1,8 +1,12 @@
 # Why the reference reaches 153.20 ms/token and this tree does not (yet)
 
-Short answer: both trees run the **same int8 kernel recipe** on the same driver — for the shapes
-compared the registers are byte-identical (31/31) — but the reference's decoder runtime issues a
-**fixed per-layer shape plan**: 203 submits per token, one per GEMM, with gate/up and
+Short answer: both trees issue int8 GEMMs on the same driver, but their kernels are **not
+identical**: 33 vs 31 decode-geometry C kernels, 3209 vs 3301 instructions, one shared name in 31/36,
+and the reference's int8 linear exports as a one-line stub, so it has never been compared. The
+same-geometry `2560×4096` row (347.9 us there, 401.4 here) is direct evidence that the programs or
+their invocation differ; the "registers byte-identical 31/31" result is within this tree, not
+cross-tree. What is documented is that the reference's decoder runtime issues a **fixed per-layer
+shape plan**: 203 submits per token, one per GEMM, with gate/up and
 qkv+alpha/beta pre-fused, and its `2560×4096` GEMM streaming at ~30 GB/s. This tree derives shapes at
 runtime through a generic fused-Linear wrapper: 259 submits, K re-tiled at 4096, and 26.1 GB/s on
 that same GEMM. The difference is the orchestration and one command geometry, not the kernel ISA. Every millisecond of the gap is one of those three
@@ -97,7 +101,20 @@ must not be added twice.
 | alpha/beta into `12352` | −0.5 | 153.5 |
 | exactly 153.20 | needs ~0.3 of the lm_head row (+0.63, no mechanism) | 153.2 |
 
-The honest bound: **~154.0 from the two groupings alone, ~153.5 with the split, 153.20 only if part
-of the lm_head row closes too.** Nothing in any measurement shows 153.20 is unreachable; the
+## Measured after the two groupings (first win since certification)
+
+| arm | median | submits/token | valid | notes |
+| --- | --: | --: | --- | --- |
+| certified baseline | 159.295 | 259 | True | `steady-clean8` |
+| same-session control (flags off) | 159.736 | 259 | **False** | trials 159.68 / 159.74 / 159.75; the first tripped at 75 C |
+| **both groupings on** | **158.021** | **203** | **True** | trials 158.02 / 158.14 / 157.86, `problems []` |
+
+Gain: **-1.27 ms against the certified 159.295**, or **-1.72 ms against the control's two clean
+trials**. The control arm is not fully valid (one thermal trip), so the paired figure is 1.3-1.7 ms,
+not a single number. Submits fell to 12,789 = 203 x 63, exactly the reference's 203/token, and both
+groupings pass the bitwise gate.
+
+The honest bound: **~158.0 measured; ~153.5 with the split; 153.20 only if part of the lm_head row
+closes too.** Nothing in any measurement shows 153.20 is unreachable; the
 obstacle is that the split — the only mechanism large enough to matter — has an unexplained in-model
 divergence.
