@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Split the 4096 submit into NPU-busy vs submit-path overhead.
+
+The driver returns `hw_elapse_time` in the submit struct: NPU-busy nanoseconds for the whole
+submit. The census's 403.4 us is the ioctl wall, which contains device time plus driver/queue
+overhead. Wrapping the ioctl records the returned field, so the two can be separated for the same
+geometry the reference calls 346.0/365.6 us.
+
+Runs the unfused RockchipMatmul path (which goes through the instrumented ioctl) and the fused
+C path (whose ioctl is inside C) for wall comparison.
+"""
+import pathlib
+import statistics as st
+import sys
+import time
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from tinygrad import Tensor  # noqa: E402
+from tinygrad.engine.jit import TinyJit  # noqa: E402
+from tinygrad.runtime.autogen import rockchip as rk  # noqa: E402
+
+import npu_linear as NL  # noqa: E402
+
+elapsed_ns: list[int] = []
+_orig = rk.DRM_IOCTL_RKNPU_SUBMIT
+
+
+def _wrapped(*args, **kwargs):
+    made = _orig(*args, **kwargs)
+    elapsed_ns.append(int(made.hw_elapse_time))
+    return made
+
+
+rk.DRM_IOCTL_RKNPU_SUBMIT = _wrapped
+
+DEVNAME = sys.argv[1] if len(sys.argv) > 1 else "ROCKCHIP"
+N, K = 2560, 4096
+rng = np.random.default_rng(3)
+w = Tensor(((rng.standard_normal((N, K)) * 0.02).astype(np.float16))).contiguous().realize()
+codes, scales = (t.realize() for t in NL.pack_weight_int8(w, DEVNAME))
+x = Tensor(((rng.standard_normal((1, K)) * 0.5).astype(np.float32))).contiguous().realize()
+
+unfused = TinyJit(lambda: NL.packed_matmul_int8(x, codes, scales, N, DEVNAME))
+fused = TinyJit(lambda: NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1))
+for _ in range(3):
+    unfused().realize(); fused().realize()
+
+wall_u, wall_f = [], []
+elapsed_ns.clear()
+for _ in range(20):
+    t0 = time.perf_counter(); unfused().realize(); wall_u.append((time.perf_counter() - t0) * 1e6)
+    t0 = time.perf_counter(); fused().realize(); wall_f.append((time.perf_counter() - t0) * 1e6)
+hw = [v / 1000 for v in elapsed_ns if v > 0]
+print(f"device {DEVNAME}", flush=True)
+print(f"unfused wall median {st.median(wall_u):.1f} us  (n={len(wall_u)})", flush=True)
+print(f"fused   wall median {st.median(wall_f):.1f} us  (n={len(wall_f)})", flush=True)
+print(f"ioctls recorded {len(elapsed_ns)}, hw_elapse>0 {len(hw)}", flush=True)
+if hw:
+    print(f"hw_elapse_time median {st.median(hw):.1f} us  min {min(hw):.1f}  max {max(hw):.1f}", flush=True)
+    print(f"unfused wall - hw {st.median(wall_u) - st.median(hw):.1f} us", flush=True)
+print("hw samples us:", [round(v, 1) for v in hw[:10]], flush=True)
