@@ -35,3 +35,21 @@ Consequences:
 The target must therefore be stated with its protocol. The two defensible candidates are the 7-step
 153.30 and the 64-token 157.34; they are not interchangeable, and the 153.20 quoted in the objective is
 the former, rounded.
+
+## The 2.7% short-loop difference is a start-up effect
+
+Both protocols count **203 submits per step** (`ref-profile`: 1,421 = 203 x 7; ours 7-step: 1,624 =
+203 x 8; 64-token: 12,789 = 203 x 63), so the step counts are comparable and the per-step times can be
+put side by side:
+
+| run | steps | tok/s | ms/step |
+| --- | --: | --: | --: |
+| `ref-profile` 7-step | 7 | 6.5233 | **153.3** |
+| ours, 7-step shape | 8 | 6.3471 | **157.6** |
+| reference, 64-token | 63 | 6.3555 | **157.3** |
+| ours, 64-token | 63 | 6.3369 | **157.8** |
+
+The reference's advantage is 4.3 ms/step at 7 steps but 0.5 ms/step at 63: it decays with length. That
+is a start-up or cache effect in the short loop, not a sustained-rate deficit, and it is the reason
+153.3 cannot be a 64-token target. Explaining the 4.3 ms would need the reference's per-step trace from
+that 2026 run, whose trial temperatures were not recorded.
