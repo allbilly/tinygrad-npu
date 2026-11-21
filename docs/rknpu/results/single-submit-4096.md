@@ -72,3 +72,48 @@ tiles sit in a region ours never use, the fix is allocator placement, not kernel
 
 This also means the +4.90 row is not a kernel deficit; it is a memory-context deficit that the
 standalone comparisons could not see. That is the measurement blind spot this document closes.
+
+## 6. The reference's in-model device time is 340.95 us, unimodal
+
+A `sitecustomize` injected into the reference's own benchmark run (`ref-profile-elapse/`) wrapped its
+`DRM_IOCTL_RKNPU_SUBMIT` and recorded `hw_elapse_time` for all 2,034 submits of one run:
+
+```
+calls in 300-460 us: 301
+bins: 300:4  310:3  340:261  350:25  360:1  370:4  380:3
+fast<380 n 301 median 340.954 ; slow>=380 n 0
+by domain: {0: 200, 1: 101}
+```
+
+So its 347 us profile is **real device time**, not a profiling artefact, and there is no hidden slow
+mode. The same kernel, same layout, same flags spends **340 us** on its model's weights and **397 us**
+on a fresh allocation in either tree.
+
+## 7. Ruled out for the ~60 us
+
+| variable | measurement |
+| --- | --: |
+| domain 0 vs 1, fresh weight | 398.0 vs 397.5 |
+| contiguous allocation (`RKNPU_CONTIG`) | 397.2 |
+| 1 GB pad before the weight | 392.4 |
+| 2.5 GB pad before the weight | 392.1 |
+
+Allocation flags, register recipe, core split, weight layout and submit path are identical. Domain,
+contiguity and within-domain offset together account for **~6 us**, not 60.
+
+## 8. The blind spot that remains
+
+Our **in-model** device time for the fused calls is still unmeasured. Wiring `stats[7]` to the packed
+C `Submit.user` field produced 702.8 us/submit against a 719.8 us ioctl wall — that field is not the
+driver's `hw_elapse_time`, so the edit was reverted. The C struct must be aligned to the driver's
+`struct rknpu_submit` (the autogen layout) and the correct field read before the number means
+anything.
+
+Until that is fixed, the two possibilities are:
+
+1. our in-model device time is ~399: the 60 us is a physical placement/state effect not reachable by
+   domain, contiguity or offset, and 153 is not yet reachable;
+2. our in-model device time is ~340 and the 403.4 is queue/submit wall: the gap is scheduling, and
+   the fix is in the host loop, not the weight stream.
+
+The next step is (2) vs (1): fix the struct offset, read `stats[7]` in-model, then decide.
