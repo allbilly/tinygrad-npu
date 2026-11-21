@@ -140,7 +140,9 @@ must not be added twice.
 | arm | median | submits/token | valid | notes |
 | --- | --: | --: | --- | --- |
 | certified baseline | 159.295 | 259 | True | `steady-clean8` |
-| same-session control (flags off) | 159.736 | 259 | **False** | trials 159.68 / 159.74 / 159.75; the first tripped at 75 C |
+| same-session control (flags off), **valid** | **160.505** | 259 | **True** | `steady-nofuse4`: 160.50 / 160.30 / 161.34, `problems []`, cooled start 51.8 C |
+| same-session control (flags off), earlier, invalid | 159.736 | 259 | False | 159.68 / 159.74 / 159.75; first trial tripped at 75 C |
+| **groupings vs the valid control** | **-2.484 ms (1.0157x)** | 203 vs 259 | | fused 158.021 (valid) vs control 160.505 (valid), same protocol and band |
 | **both groupings on** | **158.021** | **203** | **True** | trials 158.02 / 158.14 / 157.86, `problems []` |
 
 Gain: **-1.27 ms against the certified 159.295**, or **-1.72 ms against the control's two clean

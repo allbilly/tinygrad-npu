@@ -4,7 +4,9 @@
 > Certified decode was **159.295 ms/token** (`steady-clean8`); the two bitwise-gated groupings
 > (gate/up `18432`, GDN `12352`) now measure **158.021 ms/token** (`steady-fused2`, trials
 > 158.02/158.14/157.86, `problems []`, 12,789 = 203x63 submits, `valid True`). A same-session control
-> measured 159.736 (`valid False`, one thermal trip). **The validated reference is 157.345 ms/token**,
+> now has a **valid** control: `steady-nofuse4` measured **160.505** (160.50/160.30/161.34,
+> `problems []`, cooled start 51.8 C), so the groupings are worth **-2.484 ms (1.0157x)** on a valid
+> pair. An earlier control (159.736) was invalid on a thermal trip. **The validated reference is 157.345 ms/token**,
 > not 153.20: `candidate-retime-20261117-qwen35-4b` (`timing_validity=PASS`, 1+3, ctx 512,
 > `taskset 4-7`) measured 6.3555 tok/s median on the same clock basis. Against it, 158.021 is
 > **+0.676 ms (1.0043x)** on our certified 3+3, and **+0.923 ms (1.00586x)** protocol-matched
