@@ -4,7 +4,10 @@
 > Certified decode was **159.295 ms/token** (`steady-clean8`); the two bitwise-gated groupings
 > (gate/up `18432`, GDN `12352`) now measure **158.021 ms/token** (`steady-fused2`, trials
 > 158.02/158.14/157.86, `problems []`, 12,789 = 203x63 submits, `valid True`). A same-session control
-> measured 159.736 (`valid False`, one thermal trip). Reference 153.20 gives **+4.82 ms**. The causal decomposition, with the
+> measured 159.736 (`valid False`, one thermal trip). Reference 153.20 gives **+4.82 ms**, but the
+> paired same-shape test (`results/shape-pair/abba.log`) has the reference's own runtime at
+> 409.1/409.6 us against our 406.4/407.2 for `2560x4096` — that row is at parity, so the remaining
+> 4.82 is **unattributed**, not a GEMM deficit. The causal decomposition, with the
 > artefact behind every number, is `docs/rknpu/results/gap-causes.md`. The 175.14 figure quoted
 > below is a pre-split capture and is not the current number.
 
