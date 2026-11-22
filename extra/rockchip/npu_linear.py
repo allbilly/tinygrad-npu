@@ -693,6 +693,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);
   }}"""
     subcores = ",".join(str(value) for value in key.subcores)
+    shape_slot = _SHAPE_IDS.get((key.n, key.k), -1)
     submit_block = "" if SKIP_SUBMIT else f"""
   if (!err) {{
     long t0[2], t1[2];
@@ -702,6 +703,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     clock_gettime(1,t1);
     stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);
     stats[7] += (U64)submit.user;
+    if ({shape_slot} >= 0) {{ stats[16 + {shape_slot}] += (U64)submit.user; stats[32 + {shape_slot}] += 1; }}
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
@@ -1145,6 +1147,13 @@ SPLIT_ALLOC_ONLY = False   # diagnostic, default off
 _ALLOC_ONLY_FULL: dict[tuple[int, int, int], tuple] = {}
 LAYER_DUMPS: list = []    # (layer, m, n, ctypes buffer) for ALL_LAYER_DUMP
 _SPLIT_PROBE_OFF: list = []
+# Per-geometry device attribution slots (see `fused_stats`): instrumentation only, two stores per
+# submit. A geometry not listed reports -1 and is skipped.
+_SHAPE_IDS: dict[tuple[int, int], int] = {
+    (12288, 2048): 0, (24384, 2048): 1, (8224, 2048): 2, (2048, 2048): 3,
+    (2048, 4096): 4, (5120, 2048): 5, (2560, 2048): 6, (4480, 2048): 7,
+}
+
 _SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}
 _SPLIT_PROBE_RESULTS: list[tuple[int, int, Tensor, Tensor]] = {}
 

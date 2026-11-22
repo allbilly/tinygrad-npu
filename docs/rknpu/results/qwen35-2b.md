@@ -163,6 +163,41 @@ official 3+3 TTFT             512.3     467.3 ms   (reference reproduced 478.85,
 Prefill is now **11.5 ms ahead of the reproduced reference** and the 63-token greedy sequence is
 identical, as is the 4B fused-vs-stock gate (8/8). Device is unchanged at 151-152 ms.
 
+## Decode: the 0.23% residual is not device-per-shape, not pages, not domains
+
+`fused_stats[7]` is one cumulative total, so per-geometry device time did not exist. Slots
+`[16+slot]` (driver NPU-busy ns) and `[32+slot]` (calls) now attribute it by `(n, k)`
+(`probe_device_shapes.py`). Against the reference's own decode rows at 63 intervals:
+
+| geometry | calls | ours device us/call | ref call wall us/call | delta |
+| --- | --: | --: | --: | --: |
+| 12288x2048 | 24 | 808.3 | 812.9 | -4.6 |
+| 24384x2048 | 10 | 1576.4 | 1583.7 | -7.3 |
+| 8224x2048 | 18 | 539.8 | 543.0 | -3.2 |
+| 2048x2048 | 48 | 146.1 | 149.5 | -3.4 |
+| 2048x4096 | 24 | 280.3 | 283.5 | -3.2 |
+| 5120x2048 | 6 | 341.8 | 346.9 | -5.1 |
+| 4480x2048 | 1 | 301.5 | 305.7 | -4.2 |
+
+**No shape carries the residual.** Ours is 3.2-7.3 us/call *below* the reference's call wall on every
+one of the seven, and the reference's wall still contains its own host. The residual is therefore a
+per-call constant outside the driver's busy time: `wall - busy - counted host` is 6.9 us/call on
+12288 and 18.2 on 24384, i.e. it grows with the output width, which is why it sums to ~0.2 ms over
+131 calls.
+
+Two device hypotheses die with it:
+
+- **Pages / 2 MiB alignment.** This kernel has no transparent huge pages at all
+  (`/sys/kernel/mm/transparent_hugepage` does not exist; `smaps` reports **0 MiB** of anon huge pages
+  for the model's 135 MiB of anonymous memory), so both trees run 4 KiB pages and there is nothing to
+  align. The weight payload is one 1,794 MiB anonymous region.
+- **IOMMU domain switching.** The 2B fits a single domain: `_DOMAINS.used = [1881276416]` (1,794 MiB
+  against a 3 GiB budget), so no submit switches domain. The `RKNPU: switch iommu domain` lines in
+  `dmesg` are from the 4B, whose 3.76 GB of weights does not fit one domain.
+
+So the decode deficit is 0.226 ms of per-call submit-path cost that the driver's busy counter does not
+attribute, spread evenly rather than concentrated, and no lever for it has been found.
+
 ## The three host fixes, all verified
 
 1. **Attention was not using the fused kernel at all.** `attn_native` baked `H=16, KVH=4, D=256`
