@@ -102,9 +102,20 @@ the 0.4 ms the wall gap implies, and the difference must be coming from somewher
 **The source is identical and the dispatch is excluded.** `recurrent.c` is byte-identical (491 lines,
 empty diff), the pool handshake is 61 us, and sending the scan through `AttentionPool` changes the
 step by 0.2 ms at most. A 2x per-call difference with the same source, the same 18 calls and the same
-4-way split is not explained by anything measured here; the next instrument would be `clock_gettime`
-inside `cpu_gated_delta_scan_part` per head, in-model, to see whether our heads take twice as long or
-whether some calls are running more than once.
+4-way split is not explained by anything measured here. JIT-captured scaling (`probe_scan_heads.py`,
+which removes the 11.8 ms eager overhead):
+
+```
+heads 16: 160.7 / 145.4 us per call   (~9-10 us/head)
+heads  8: 121.6 us per call           (15.2 us/head)
+```
+
+Doubling the heads costs only ~40 us, so **~100 us per call is fixed entry/dispatch, not arithmetic**;
+the reference's 88.7 is near our floor for 16 heads. The remaining question is therefore what that
+fixed cost is, and it cannot be answered from Python: it needs a timestamp inside the kernel, which
+requires exporting a symbol from the loaded `.so` — a mechanism this kernel loader does not expose
+(the library is dlopen'd under a hashed name by `CPUProgram`, and a second `ctypes.CDLL` would get a
+separate copy of the statics).
 
 ### Why the scan is still 18% behind, with the same source
 
