@@ -122,10 +122,20 @@ pooled=False  72.30 ms   [72.30, 72.30, 72.23, 72.33, 72.26]
 ```
 
 That probe also shows a protocol effect worth recording: its **5-step** pooled arm reads **68.99**,
-at the target, while the same code under the 63-step harness reads 69.36. The steps degrade over a
-longer run in this tree, and not from heat (our trials end at 69-73 C; the reference's own runs were
-taken at 77-78 C and still read 68.77). Any comparison must therefore be at equal step counts, and
-the 63-step figure is the one the objective is measured on. The remaining question is therefore what that
+at the target, while the same code under the 63-step harness reads 69.36. The step profiles are flat
+(first7 vs last7: 69.2 vs 69.3-69.5), so this is not drift inside a run. A 63-step model loop with no
+`.item()` and no harness bookkeeping measures **median 69.18 / mean 69.25** (first7 69.12, last7 69.60):
+
+| measurement | ms/token |
+| --- | --: |
+| model loop, 63 steps, no extraction | 69.18 (mean 69.25) |
+| harness, 63 steps | 69.36 |
+| model loop, 5 steps | 68.94-68.99 |
+| reference harness, 63 steps | 68.95 |
+
+So the harness adds ~0.15-0.2 ms and the **model itself is ~69.2** — a gap of **~0.25 ms** against the
+reference, smaller than the harness-to-harness 0.4. The 5-step figure is a warm-start artefact, not a
+comparable measurement. The remaining question is therefore what that
 fixed cost is, and it cannot be answered from Python: it needs a timestamp inside the kernel, which
 requires exporting a symbol from the loaded `.so` — a mechanism this kernel loader does not expose
 (the library is dlopen'd under a hashed name by `CPUProgram`, and a second `ctypes.CDLL` would get a
