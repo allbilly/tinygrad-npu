@@ -146,9 +146,13 @@ def supported(x: Tensor, half: int) -> bool:
     folds them.
     """
     r = _rows(x, half)
+    # `r >= THREADS`: with one row there is nothing to split, and the native serial loop measures
+    # **29.1 us/call against the graph expression's 21.7** (24 decode calls, +0.2 ms/token, seen as a
+    # decode regression in the ABBA arms). The vector-typing win only exists when the row loop can
+    # be shared, which is prefill.
     return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
             and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
-            and r is not None and 1 <= r <= 512)
+            and r is not None and THREADS <= r <= 512)
 
 
 def gated(gateup: Tensor, half: int) -> Tensor:

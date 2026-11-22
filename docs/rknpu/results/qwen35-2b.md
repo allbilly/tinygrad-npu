@@ -9,9 +9,9 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.77-68.87** (68.858 / 68.865 / 69.140 last run) | 68.95 (reproduced) |
 | TTFT, 128-token prompt | **467.3** (467.1 / 467.3 / 467.5) | 478.85 (reproduced); 544.88 published |
-| ms/token, ABBA arms (6 rounds) | median 68.99 (68.80-69.44) | median 68.86 (68.69-70.60) |
-| paired ABBA, ours/reference | **1.0016** (+0.16%, 0.13 ms) over 11 usable pairs, 2/11 favour ours | — |
-| campaign start -> now | decode 77.01 -> 68.77 (**-10.7%**); prefill 905.4 -> 467.3 (**-48%**) | — |
+| ms/token, ABBA arms (12 rounds, 48 arms) | median **69.045** (68.82-69.44) | median **68.818** (68.69-70.69) |
+| paired ABBA, ours/reference | **1.00229** (+0.23%, 0.226 ms) over 22 usable pairs, 4/22 favour ours | — |
+| campaign start -> now | decode 77.01 -> 68.82 (**-10.6%**); prefill 905.4 -> 467.6 (**-48%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
 DDR 2112 MHz, CPU4/6 2256000), affinity [4,5,6,7], 2 warm-ups + 3 measured trials. The reference is
@@ -258,10 +258,12 @@ round   ref1   ours1   ours2    ref2     r1      r2
 ```
 
 Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
-thermal window. Set A (3 rounds) medians 1.0020, set B (3 rounds) 1.0006 — the spread between two
-equal-sized sets is itself 0.14%, which is the honest resolution of this comparison. The campaign
-moved **+1.14% -> +0.16%**, and +0.16% (0.13 ms) is where the two trees sit: a small, consistently
-signed deficit, not a win and not a loss that a single-tree median can see.
+thermal window. Four sets of three rounds now, 48 arms and 22 usable pairs (pairs whose reference arm
+is >1% off its own median are dropped): **1.00203, 1.00059, 1.00417, 1.00213 -> median 1.00229**,
+4/22 favouring ours, arm medians 68.818 (reference) against 69.045 (ours). The campaign moved
+**+1.14% -> +0.23%** on decode, and 0.226 ms is where it stopped: every row is at parity or in our
+favour, the device is 61.5 against 61.4, and no mechanism for the last 0.3% has been found
+(CBUF neutral at k=2048, tiling matched to the reference's, packed bytes identical at 1,881,276,416).
 
 Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
 thermal window. The first ABBA is the campaign's reference point; the second is this tree. **The gap
