@@ -283,10 +283,13 @@ Measured in one process, same weights, only the override changed (`cbuf-340-repl
 | `0xb1` | `0xb1` | 340.2 / 340.1 us |
 
 Bitwise identical (`GATE OK`, hash `8ea1b032100af4d4`, `k-split/gate-cbuf-fix.log`). The shipped
-condition is now `m==1 and k==4096 and n>=512` — wider than the reference's (no env, no width list),
-because every 4096-deep part of this model is at least 512 wide. Prefill is untouched: the clause is
-`m==1` only, so `m=64` keeps the `0x48` formula and `m=128` clamps to `0x1b`. Do not port the
-width-list form back; there is nothing left for it to change.
+condition is now `m==1 and k=4096 and n>=512`. It is **not** a superset of the reference's: on this
+model every executed part is 864/864/832, where the two agree exactly, but off-model ours also grants
+`0xb1` at widths 544/672/736/800/928/992 (which the reference does not) and withholds it at
+128/192/256/320/352/416/448 (which the reference grants under its env). The width-list form is kept
+in the port list for those narrow linears, not for this model. Prefill is untouched: the clause is
+`m==1` only, so `m=64` keeps the `0x48` formula; `m=128` at `k=4096` is refused by the validator
+(`m<=64` when `k>2048`), not clamped.
 
 ### 4.6 `decode_tile_columns` is not in the reference's row
 

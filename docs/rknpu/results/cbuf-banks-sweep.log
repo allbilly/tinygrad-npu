@@ -1,3 +1,8 @@
+# INVALID ARTEFACT - do not cite. This sweep ran with an inverted weight field: the probe then
+# printed CBUF=(12-w)<<4|1, so "w=11" emitted 0x11 (weight 1) and "w=12" emitted 0x01 (weight 0).
+# Only the w=8 arm (0x41, weight 4) was timed (398.7 us); the 0x11/0x01 arms are the probable
+# source of the `soft reset, num: 6` at 14:42. The corrected encoding is (w<<4)|1 and the valid
+# measurements are in cbuf-340-replicate.log (0x48 397.8/398.6 us, 0xb1 340.2/340.1 us).
 # CBUF weight-bank sweep, 2560x4096, pinned clocks
 2026-11-22T14:41:36+08:00
 == weight_banks=8

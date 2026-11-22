@@ -164,15 +164,17 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   # The reference splits identically and reaches 0xb1 through its narrow-width clause
   # (`n in NARROW_DECODE_WIDTHS` plus ONPU_INT8_DECODE_NARROW_CBUF=1), which this port dropped;
   # that, not a different split, is why the "same CBUF" claim was wrong (M163/M164). Its prefill
-  # rows keep the formula (0x48 at m=64, 0x1b at m=128) because the override is m==1 only.
+  # rows keep the formula (0x48 at m=64; m=128 is refused at k=4096) because the override is m==1 only.
   if m==1 and k==4096 and n>=512: banks = 0xb1
   # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
   if CBUF_BANKS_OVERRIDE is not None and m==1 and k==4096:
     w = CBUF_BANKS_OVERRIDE
-    # Field layout is (weight banks)<<4 | (data banks): 0xb1 is 11 weight, 1 data. Measured:
-    # 4 weight banks (0x41) 398.7 us vs 11 (0xb1) 399.0 us, so the count is not the limiter.
-    # Weight banks < 4 wedge the NPU (job timeout, soft reset num 6), so they are refused.
+    # Field layout is (weight banks)<<4 | (data banks): 0xb1 is 11 weight, 1 data. The only
+    # bank values observed to wedge at k=4096 were weight 1 and 0 (a mis-encoded sweep emitted
+    # 0x11/0x01 and the driver logged `soft reset, num: 6`); weight 4 (0x41) ran at 398.7 us.
+    # Weight 3 is untested, so the knob is held to the range that has actually run: 4..12.
+    # (This is a guard around a diagnostic global, not a claim about the register's limits.)
     if not 4 <= w <= 12: raise ValueError(f"weight banks must be 4..12, got {w}")
     banks = (w << 4) | 1
   C, O, D = 0x201, 0x801, 0x1001

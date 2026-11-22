@@ -29,9 +29,10 @@ Same process, same weights, same input, only `CBUF_BANKS_OVERRIDE` changed
 | `0xb1` | `0xb1` | 340.2 / 340.1 µs |
 
 Bitwise parity at the kernel: `max|diff| 0.0`, `equal True` (`/tmp` probe, reproduced in-model by the
-gate below). The bank field is `(weight banks)<<4 | (data banks)`; values with fewer than 4 weight
-banks are invalid and wedge the NPU (`job timeout`, `soft reset, num: 6`), which is why the A/B knob
-in `ops_rockchip.py` refuses them.
+gate below). The bank field is `(weight banks)<<4 | (data banks)`. The only values observed to wedge
+at `k=4096` are weight 1 and 0 — emitted by a mis-encoded sweep, with the driver logging `soft reset,
+num: 6` — and weight 4 ran at 398.7 us, so 4..12 is the range the A/B knob permits. Weight 3 is
+untested; the guard is around a diagnostic global, not a claim about the register's limits.
 
 In-model, with the frozen reference captured at `0x48`:
 

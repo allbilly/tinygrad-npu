@@ -95,7 +95,8 @@ or n in NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF', 0)   # 8
 
 with `ONPU_INT8_DECODE_NARROW_CBUF=1` exported in its `run.sh` (mistake.md M164). So the cause is a
 dropped clause plus the env it reads, not a different part split. The override is `m==1` only, by design:
-prefill at `m=64` uses the formula (`0x48`) and `m=128` clamps to `0x1b` in **both** trees, so prefill was
+prefill at `m=64` uses the formula (`0x48`) in **both** trees while `m=128` at `k=4096` is refused by the
+validator, so prefill was
 never part of this. Measured in one process, same weights, only the override changed
 (`cbuf-340-replicate.log`, alternating arms):
 
@@ -105,8 +106,9 @@ never part of this. Measured in one process, same weights, only the override cha
 | `0xb1` | `0xb1` | 340.2 / 340.1 us |
 
 Bitwise identical at the kernel (`max|diff| 0.0`) and in-model (`GATE OK`, hash `8ea1b032100af4d4`
-against the reference frozen at `0x48`). The bank field is `(weight banks)<<4 | (data banks)`; values
-with fewer than 4 weight banks are invalid and wedge the NPU, which is why the A/B knob refuses them.
+against the reference frozen at `0x48`). The bank field is `(weight banks)<<4 | (data banks)`; the only
+values observed to wedge at `k=4096` are weight 1 and 0 (a mis-encoded sweep), so the A/B knob permits
+the 4..12 range that has actually run.
 
 ## 5. The K-split of this row is retired
 
@@ -115,7 +117,7 @@ than the shipped path and cannot ship at all:
 
 | quantity | value | nature |
 | --- | --: | --- |
-| shipped row, in-model, post-fix | 340.2 us/call, 32.659 ms | measured (`cbuf-340-replicate.log`) |
+| shipped row, in-model, post-fix | 346.9 us/call, 33.302 ms | measured (`steady-census-cbuf-fix.log`) |
 | split pair, all 96 tiles, in-model | 367.0 us/call, 35.232 ms | measured (`k-split/census-split-all.log`) |
 | delta | **+26.8 us/call, +2.57 ms** | measured, against the single submit |
 

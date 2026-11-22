@@ -14,7 +14,8 @@ and 2560 splits into `864/864/832`, so neither clause fired.
 The reference splits identically (`864/864/832`) and reaches `0xb1` through a **third clause our port
 dropped**: `n in NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF', 0)`, with 832 and 864 in
 that set and `ONPU_INT8_DECODE_NARROW_CBUF=1` exported in its `run.sh` (mistake.md M164). The override is
-`m==1` only, so prefill (`0x48` at `m=64`, `0x1b` at `m=128`) is the formula in both trees. Measured in
+`m==1` only, so prefill is the formula in both trees: `0x48` at `m=64`, and `m=128` is rejected outright at
+`k=4096` (`m<=64` when `k>2048`), so no `0x1b` prefill value exists for this depth. Measured in
 one process, alternating arms (`cbuf-340-replicate.log`):
 `0x48` = 397.8 / 398.6 us, `0xb1` = 340.2 / 340.1 us, bitwise identical, and in-model `GATE OK` with
 hash `8ea1b032100af4d4` (`k-split/gate-cbuf-fix.log`; mistake.md M163).
@@ -77,7 +78,7 @@ strictly worse and cannot ship:
 
 | quantity | value | nature |
 | --- | --: | --- |
-| single submit, in-model, post-fix | 340.2 us/call, 32.659 ms | measured (`cbuf-340-replicate.log`) |
+| single submit, in-model, post-fix | 346.9 us/call, 33.302 ms | measured (`steady-census-cbuf-fix.log`) |
 | split pair, all 96 tiles, in-model | 367.0 us/call, 35.232 ms | measured (`k-split/census-split-all.log`) |
 | delta | **+26.8 us/call, +2.57 ms** | measured, split against single |
 

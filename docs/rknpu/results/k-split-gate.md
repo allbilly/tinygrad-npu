@@ -183,7 +183,7 @@ measurement:
 
 | configuration | 4096-family calls | us/call | total ms/token | nature |
 | --- | --- | --: | --: | --- |
-| shipped, no split, post-fix | 96 x `2560_4096` | **340.2** | **32.659** | measured, `cbuf-340-replicate.log` |
+| shipped, no split, post-fix | 96 x `2560_4096` | **346.9** | **33.302** | in-model `steady-census-cbuf-fix.log`; the standalone probe reads 340.2 |
 | split **every** 4096-deep tile | 96 x `2560_2048` | 367.0 (2 submits) | 35.232 | measured, `k-split/census-split-all.log` |
 | split depth-4096 Linears only | 64 x `2560_4096` + 32 x `2560_2048` | 404.7 / 370.6 (2 submits) | 143.316 (96 calls) | measured on the **pre-fix** 403.4 row, `k-split/census-split.log`; historical, not a candidate |
 
