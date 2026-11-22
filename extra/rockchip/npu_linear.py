@@ -995,7 +995,7 @@ def _build_carve(dev, kind: str, nbytes: int):
 # individually allocated buffers gives the same benefit safely: every allocation happens at
 # model build, so no arm allocates at capture.
 _TASK_POOL: dict[int, list] = {}
-_TASK_POOL_N = 512
+_TASK_POOL_N = 4096
 
 
 def _task_pool_reserve(dev) -> list:
@@ -1011,7 +1011,10 @@ def _plan_task_carve(dev, nbytes: int):
     state = _task_pool_reserve(dev)
     bufs, i = state
     if i >= len(bufs):
-        raise RuntimeError(f"task pool exhausted ({len(bufs)} buffers); raise _TASK_POOL_N")
+        # Long prefill runs build more distinct plans than the pool covers. Growing with a real
+        # allocation is correct; the pool only exists so the short bitwise gate never allocates
+        # during its capture.
+        return dev.allocate(nbytes, rk.RKNPU_MEM_KERNEL_MAPPING)
     state[1] = i + 1
     return bufs[i]
 

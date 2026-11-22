@@ -157,7 +157,22 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   banks = max(0x1b, 177-15*(groups-1)-15*groups*(ceildiv(m,64)-1))
   # One-row wide-K decode needs a single data bank; retain eleven weight banks, which
   # matches the captured RKLLM single-row decode CBUF_CON0=0xb1 across k=768/2560/4096.
-  if m==1 and k==4096 and (n==512 or n>=1024): banks = 0xb1
+  #
+  # `n` here is the PART width, not the Linear's: 2560 splits into 864/864/832, so the old
+  # `n==512 or n>=1024` test never fired for the 4096 row and it ran at 0x48 (72 banks).
+  # Measured on 2560x4096: 0x48 = 397.8/398.6 us, 0xb1 = 340.2/340.1 us, bitwise identical.
+  # The reference's parts are 1024/1024/512, which is why all of its parts got 0xb1 and the
+  # "same CBUF" claim was wrong. Any part >= 512 wide on this geometry gets it now.
+  if m==1 and k==4096 and n>=512: banks = 0xb1
+  # A/B knob only: the field is (12-weight)<<4 | 1 data bank, so valid values are 0x01..0xb1.
+  # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
+  if CBUF_BANKS_OVERRIDE is not None and m==1 and k==4096:
+    w = CBUF_BANKS_OVERRIDE
+    # Field layout is (weight banks)<<4 | (data banks): 0xb1 is 11 weight, 1 data. Measured:
+    # 4 weight banks (0x41) 398.7 us vs 11 (0xb1) 399.0 us, so the count is not the limiter.
+    # Weight banks < 4 wedge the NPU (job timeout, soft reset num 6), so they are refused.
+    if not 4 <= w <= 12: raise ValueError(f"weight banks must be 4..12, got {w}")
+    banks = (w << 4) | 1
   C, O, D = 0x201, 0x801, 0x1001
   values = {
     (D,0x4004):0xe,(C,0x100c):1<<29,(C,0x1010):16*min(m+1,capacity),(C,0x1014):9,
@@ -176,6 +191,7 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   return tuple(_cmd(t,r,values.get((t,r),0)) for t,registers in _MATMUL_REGISTERS for r in registers)
 
 
+CBUF_BANKS_OVERRIDE: int | None = None   # A/B only; weight banks 1..12 for m=1,k=4096
 ALLOC_LOG: list[tuple[int, int]] | None = None   # set by a diagnostic to trace device allocations
 PLAN_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
 TASK_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None

@@ -49,6 +49,10 @@ codes, scales = (t.realize() for t in NL.pack_weight_int8(w, DEVNAME))
 x = Tensor(((rng.standard_normal((1, K)) * 0.5).astype(np.float32))).contiguous().realize()
 
 CORES = int(os.getenv("CORES", "3"))
+if (wb := os.getenv("WEIGHT_BANKS")):
+    from tinygrad.runtime import ops_rockchip as _O
+    _O.CBUF_BANKS_OVERRIDE = int(wb)
+    print(f"weight_banks {wb} -> CBUF {(int(wb)<<4) | 1:#04x}", flush=True)
 print(f"cores {CORES}", flush=True)
 # The unfused path hardcodes 3 cores in RockchipMatmul.prepare, so it stays at 3; only the fused
 # arm takes the experimented core count.

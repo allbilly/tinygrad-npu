@@ -1,0 +1,24 @@
+# replicate 340.8 us: shipped 0xb1 vs explicit override, after the soft reset
+2026-11-22T14:42:26+08:00
+== shipped
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 397.8 us  min 396.7  max 400.2
+fused stats: hw/submit 398.4 us, ioctl/submit 0.4 us, submits 23
+56384
+== ovr11
+weight_banks 11 -> CBUF 0xb1
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 340.2 us  min 338.9  max 346.5
+fused stats: hw/submit 340.2 us, ioctl/submit 0.3 us, submits 23
+57307
+== shipped
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 398.6 us  min 397.0  max 400.7
+fused stats: hw/submit 398.8 us, ioctl/submit 0.4 us, submits 23
+58230
+== ovr11
+weight_banks 11 -> CBUF 0xb1
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 340.1 us  min 338.0  max 341.8
+fused stats: hw/submit 340.2 us, ioctl/submit 0.3 us, submits 23
+59153

@@ -1,0 +1,12 @@
+# CBUF weight-bank sweep, 2560x4096, pinned clocks
+2026-11-22T14:41:36+08:00
+== weight_banks=8
+weight_banks 8 -> CBUF 0x41
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 398.7 us  min 397.0  max 400.2
+== weight_banks=10
+weight_banks 10 -> CBUF 0x21
+== weight_banks=11
+weight_banks 11 -> CBUF 0x11
+== weight_banks=12
+weight_banks 12 -> CBUF 0x01
