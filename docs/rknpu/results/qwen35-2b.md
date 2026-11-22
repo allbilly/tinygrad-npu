@@ -7,10 +7,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 
 | | ours (before) | ours (now) | reference |
 | --- | --: | --: | --: |
-| ms/token, 63 intervals, ctx 512 | 77.01 | **70.21** | 68.95 |
+| ms/token, 63 intervals, ctx 512 | 77.01 | **70.13** | 68.95 |
 | device (submit) | 61.62 | 61.65 | 61.77 |
 | host | 15.2 | 8.5 | 6.80 |
-| tok/s | 12.99 | 14.24 | 14.50 |
+| tok/s | 12.99 | 14.26 | 14.50 |
 
 Protocol: 128-prompt, 63 decode intervals (matching the reference's 64-token row), context 512,
 pinned clocks, affinity [4,5,6,7]. Ours from `qwen35-2b-63step*` reports; the reference from its own
@@ -35,7 +35,9 @@ of defect is **absent** here.
    `Lidx0` with a per-row scalar; `val0 + Lidx0*4` float4 stores). Added: **−2.23 ms**
    (`-63step-split`: 70.98).
 3. **`E_64_32_64_4`** stores to `val2 + (Lidx1_0<<13) + (Lidx1_1<<8) + (Lidx2<<2)`, unique per
-   iteration. Added: **−0.77 ms** (`-63step-split2`: **70.21**).
+   iteration. Added: **−0.77 ms** (`-63step-split2`: 70.21).
+4. **`E_16_32_4` split at loop 1** rather than loop 0: 70.21 -> **70.13**, ids identical
+   (`-63step-e16b`). Small but consistent across three trials (70.13 / 70.27 / 70.07).
 
 Generated ids are identical between steps 1→2 and 2→3, so the two splits are model-exact. Step 0→1
 (attention) flips one greedy token at index 1; the kernel matches float64 to 6e-08, so that flip is
