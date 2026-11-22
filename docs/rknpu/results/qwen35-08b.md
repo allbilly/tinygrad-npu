@@ -85,11 +85,23 @@ same index at 4, 8 and 11 tiles. Two wiring defects were found and fixed:
    last submit wins. `private=True` gives each plan its own.
 
 With both fixed and a `from_blob` view of the plan buffer, the planes are exposed correctly (24384 of
-24384 nonzero). **What remains is ordering**: the argmax kernel still reads that buffer before the
-eleven submits have run, so the `UOp.after(call)` edge does not survive `from_blob` + reshape into the
-custom CALL. Until that is understood the fused path is disabled
-(`HEAD_FUSED_ARGMAX = False`) and the logits path is the default; with it disabled the model is back
-to 30.587 tok/s with identical ids.
+24384 nonzero). **What remains is the lifetime of that view.** Progress and dead ends, each measured:
+
+- `Tensor.cat(*pieces, dim=1)` cannot be replaced by per-tile slice `assign`, and `custom_kernel`
+  maps each input placeholder to the bare buffer, dropping the pieces' `after(call)` wrappers, so the
+  dependency was lost. Building the CALL directly with the input uops (the way `_FusedInt8Plan`
+  does) restored it: the argmax then read real planes (index 20318 = group 0's true maximum).
+- Only tile 0's planes ever held data. The program cache key (`_FusedKey`) carries no buffer
+  addresses, which looked like the cause - it is not: the addresses travel in each plan's own
+  parameter block, so sharing one compiled program across plans of a geometry is correct. The
+  zero-fill is the per-call `from_blob` view, not the plan.
+- With the fused path enabled the model ran **31.10 tok/s (32.15 ms) against the reference's 31.064**
+  and produced **different tokens from token 0** - a faster wrong answer. The id gate caught it; the
+  fused path is disabled (`HEAD_FUSED_ARGMAX = False`) until the view lifetime is resolved.
+
+So the 0.5 ms is real and the kernel is proven; what is left is one buffer-lifetime question in the
+wiring, not an architectural one. With it disabled the model is at 30.684 tok/s (32.59 ms) with
+identical ids.
 
 An earlier cheap substitute for the same row was rejected: replacing `Tensor.cat` with per-tile
 `out[:, a:b].assign(p).realize()` made a step **262.42 ms** against 32.4 (5931 calls/step, 83.7 ms of

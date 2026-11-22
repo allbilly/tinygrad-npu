@@ -137,11 +137,19 @@ def argmax_tiles(pieces: list[Tensor], w_scales: list[Tensor], widths: list[int]
     """(index, dbg logits). Pass `dbg` to have the kernel write the values it compared."""
     if not supported(pieces, widths):
         raise ValueError(f"logits_native needs one-row float tiles, got {[p.shape for p in pieces]}")
+    # `bind_on_realize=True` like the fused Linear's own output: without it the alloc is re-bound on
+    # realize and the buffer the kernel wrote is not the one read back (measured: dbg all zeros while
+    # the index proved the kernel had real data).
     if dbg is None:
-        dbg = Tensor.empty(sum(widths), device="CPU", dtype=dtypes.float)
-    best = Tensor.empty(THREADS, device="CPU", dtype=dtypes.float)
-    gidx = Tensor.empty(THREADS, device="CPU", dtype=dtypes.int)
-    idx = Tensor.empty(1, device="CPU", dtype=dtypes.int).custom_kernel(
-        *(p.reshape(-1) for p in pieces), *(w.contiguous().reshape(-1) for w in w_scales), dbg,
-        best, gidx, fxn=lambda *a: _program(len(widths), tuple(widths), a_addr))[0]
-    return idx, dbg, best, gidx
+        dbg = Tensor(UOp.alloc((sum(widths),), dtypes.float, device="CPU", bind_on_realize=True))
+    best = Tensor(UOp.alloc((THREADS,), dtypes.float, device="CPU", bind_on_realize=True))
+    gidx = Tensor(UOp.alloc((THREADS,), dtypes.int, device="CPU", bind_on_realize=True))
+    # Build the CALL directly instead of going through `custom_kernel`: that helper maps each input
+    # placeholder to the bare buffer, which drops the pieces' `after(call)` wrappers and ran the
+    # argmax before the submits (measured: dbg all zeros on a cold call). Handing the CALL the input
+    # uops keeps them as real dependencies, which is exactly how `_FusedInt8Plan.__call__` works.
+    prog = _program(len(widths), tuple(widths), a_addr)
+    out = UOp.alloc((1,), dtypes.int, device="CPU", bind_on_realize=True)
+    call = prog.call(out, *(p.uop for p in pieces),
+                     *(w.contiguous().uop for w in w_scales), dbg.uop, best.uop, gidx.uop)
+    return Tensor(out.after(call)), dbg, best, gidx
