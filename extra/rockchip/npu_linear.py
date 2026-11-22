@@ -1109,7 +1109,7 @@ FUSE_QKV_GATE_AB = True
 FUSED_INPUT_DTYPES: collections.Counter = collections.Counter()
 
 
-K_SPLIT_4096 = False   # shipped: split disabled (changes logits, ceiling 154.06)
+K_SPLIT_4096 = False   # shipped: split disabled
 # Restrict the split to linears of these depths (None = all). Diagnostic only: the in-model gate
 # fails while every isolated test passes, so this narrows the failing shape family.
 K_SPLIT_DEPTHS: set[int] | None = None

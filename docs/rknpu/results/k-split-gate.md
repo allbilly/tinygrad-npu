@@ -69,6 +69,28 @@ So the split is **not shippable**, and its 3.33 ms is not bankable. The next che
 reopened, is to dump the activation scale of every split tile, not just layer 1's first tile: a
 per-half scale is the only mechanism that produces this size.
 
+### The repack-only control: the split is exonerated, the layout is not inert
+
+`SPLIT_ALLOC_ONLY` with the packing fix executes the **exact full-K tile** for layer 1 (and every
+other layer stays full-K), while layer 1's weights are still packed as two halves plus the stashed
+full copy. Its logits (`gate-repack-only.log`):
+
+```
+repack-only  e49f44550e38a365  abs-sum 379587  max 18.6901
+true {1}     e49f44550e38a365  abs-sum 379587  max 18.6901
+control      8ea1b032100af4d4  abs-sum 382432  max 18.5406
+```
+
+The repack-only arm and the true split arm are **byte-identical**, and neither executes a split
+GEMM. So the 0.74% shift is caused by **how layer 1's weight buffers are laid out**, not by the
+split's arithmetic. Two consequences:
+
+- the split's math is exonerated for the third time (kernel-level, layer-1 dump, and now this);
+- bitwise parity across a repack is **unattainable in principle** here, because merely moving the
+  same weight values to different addresses changes the logits. A uniform shift does not (the
+  arena test was inert), but a change in *adjacency* does, which is the signature of a read that
+  crosses a buffer boundary. That is a real defect worth finding on its own.
+
 ### The per-tile geometry dump: uniform, so not the mechanism
 
 Every split plan in the all-32 arm reports the same parameters (`k-split/plan-geometry.log`):
