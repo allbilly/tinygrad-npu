@@ -12,7 +12,7 @@ instead of 398, the model is byte-identical, and decode device time is 135.9 aga
 | Workload (ms/token) | Ours | oNPU reference | RKLLM |
 | :------------------ | ---: | -------------: | :---- |
 | Short, 128 prompt, 2 warm-ups + 5 trials | **151.789 median** (best 151.57) | 153.451 | No matched short run |
-| Long, 64 outputs | 158.021 (certified 3+3) | 157.344 (gated 1+3) | ~160.77 (published 6.22 tok/s; context only) |
+| Long, 64 outputs | **151.91 median** (3+3; trials 151.91 / 151.76 / 180.26) | 157.344 (gated 1+3) | ~160.77 (published 6.22 tok/s; context only) |
 
 These are separate runs, not paired wins. The matched protocol is 128 prompt, **7** decode steps
 (1,421 = 203x7 submits), context 512, `bench_replay_c.py --npu`, 2 warm-ups + 5 trials, pinned
@@ -67,8 +67,11 @@ Use clean replay for wall time, not the traced census.
 
 ## Remaining work, in order
 
-1. **Confirm on the long protocol** (`cbuf-fix-64tok`, 3+3, 64 tokens): expected ~152.4, below the
-   reference's 157.344. No regression anywhere else is acceptable.
+1. **Long protocol: done.** `cbuf-fix-64tok` (3+3, 64 tokens) median **151.91** (151.91 / 151.76 /
+   180.26, `problems []`), against the reference's 157.344. The third trial is a 19% host/device
+   outlier (NPU 141.5 vs 136.1/135.9 ms per token) with identical settle temperatures; the median is
+   robust but a re-run would settle whether it is a machine hiccup or a state the short protocol
+   never reaches.
 2. **Retire the K-split line.** It was never shippable (repack alone changes logits, M162) and with the
    single submit at 340 us it is now slower than the split's own 367 us pair. Leave
    `K_SPLIT_4096=False`.
