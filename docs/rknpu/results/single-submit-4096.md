@@ -7,6 +7,17 @@ into `864/864/832`, so `n==512 or n>=1024` never fired. Every earlier document h
 `0xb1` CBUF as the reference" by reading the reference's branch without checking which branch our
 per-part width takes (mistake.md M163).
 
+The reference has the **same parts** (`864/864/832`) and reaches `0xb1` through a third clause our
+port dropped:
+
+```python
+or n in NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF', 0)   # 832, 864 are in the set
+```
+
+with `ONPU_INT8_DECODE_NARROW_CBUF=1` exported in its run.sh (mistake.md M164). Its prefill rows are
+unaffected by design: the override is `m==1` only, and `m=64` / `m=128` prefill use the formula
+(`0x48` / `0x1b`), which both trees still share.
+
 ## The measurement
 
 Same process, same weights, same input, only `CBUF_BANKS_OVERRIDE` changed
