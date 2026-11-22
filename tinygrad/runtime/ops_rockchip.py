@@ -193,7 +193,7 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   return tuple(_cmd(t,r,values.get((t,r),0)) for t,registers in _MATMUL_REGISTERS for r in registers)
 
 
-CBUF_BANKS_OVERRIDE: int | None = None   # A/B only; weight banks 1..12 for m=1,k=4096
+CBUF_BANKS_OVERRIDE: int | None = None   # A/B only; weight banks 4..12 for m=1,k=4096 (fewer wedge)
 ALLOC_LOG: list[tuple[int, int]] | None = None   # set by a diagnostic to trace device allocations
 PLAN_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
 TASK_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
