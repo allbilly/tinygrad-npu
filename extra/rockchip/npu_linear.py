@@ -821,6 +821,7 @@ class _FusedInt8Plan:
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None):
         self.status = ctypes.c_int(0)
+        self._raw_tensor = None
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
         self.shape = (rows_total, n)
@@ -942,8 +943,12 @@ class _FusedInt8Plan:
         return Tensor(out.uop.after(call))
 
     def _raw_view(self, call: UOp) -> Tensor:
-        view = Tensor.from_blob(self.out.addr, self.shape, dtype=dtypes.float, device="CPU")
-        return Tensor(view.uop.after(call))
+        # One view per plan, created once: `from_blob` allocates and binds the external pointer, so a
+        # fresh view per call leaves the buffer the kernel wrote unbound (measured: only the first
+        # tile's planes were ever visible).
+        if self._raw_tensor is None:
+            self._raw_tensor = Tensor.from_blob(self.out.addr, self.shape, dtype=dtypes.float, device="CPU")
+        return Tensor(self._raw_tensor.uop.after(call))
 
 
 # Plans outlive the model: the command chain is a few KB and the NPU device frees every

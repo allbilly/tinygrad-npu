@@ -95,9 +95,14 @@ With both fixed and a `from_blob` view of the plan buffer, the planes are expose
   addresses, which looked like the cause - it is not: the addresses travel in each plan's own
   parameter block, so sharing one compiled program across plans of a geometry is correct. The
   zero-fill is the per-call `from_blob` view, not the plan.
+- Caching the view per plan (one `from_blob` instead of one per call) changed nothing: still
+  `best = [1.58, 0, 0, 0]`, i.e. only the first tile's planes. So neither the per-call view nor the
+  program key is the cause, and ten plans legitimately sharing one compiled program with per-plan
+  destination tasks is correct by construction. The open question is why only the first submit's
+  planes are visible - a property of the submits, not of the reader.
 - With the fused path enabled the model ran **31.10 tok/s (32.15 ms) against the reference's 31.064**
   and produced **different tokens from token 0** - a faster wrong answer. The id gate caught it; the
-  fused path is disabled (`HEAD_FUSED_ARGMAX = False`) until the view lifetime is resolved.
+  fused path is disabled (`HEAD_FUSED_ARGMAX = False`).
 
 So the 0.5 ms is real and the kernel is proven; what is left is one buffer-lifetime question in the
 wiring, not an architectural one. With it disabled the model is at 30.684 tok/s (32.59 ms) with
