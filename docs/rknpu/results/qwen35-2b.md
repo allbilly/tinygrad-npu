@@ -9,8 +9,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.77-68.87** (68.858 / 68.865 / 69.140 last run) | 68.95 (reproduced) |
 | TTFT, 128-token prompt | **467.3** (467.1 / 467.3 / 467.5) | 478.85 (reproduced); 544.88 published |
-| ms/token, ABBA arms, matched windows (6 rounds, 24 arms) | median **68.883** | median **68.952** |
-| paired ABBA, ours/reference | **0.99985** (-0.015%) over 12 pairs, 10/12 favour ours | — |
+| ms/token, ABBA arms, matched 63-interval windows (6 rounds, 24 arms) | median **68.883** | median **68.952** |
+| paired ABBA, 63 intervals | **0.99985** (-0.015%) over 12 pairs, 10/12 favour ours | — |
+| paired ABBA, reference's own 8-token window | **0.99858** (-0.142%) over 6 pairs, 5/6 favour ours | — |
+| paired ABBA, 7 steps vs its 7 | **0.99824** (-0.176%) over 6 pairs, 5/6 favour ours | — |
 | campaign start -> now | decode 77.01 -> 68.82 (**-10.6%**); prefill 905.4 -> 467.6 (**-48%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
@@ -360,6 +362,24 @@ arm medians: reference 68.952, ours 68.883
 So at matched windows the two trees are **indistinguishable**: 0.07 ms on the arm medians, in our
 favour by 0.015% on the paired median. The earlier +0.23% (22 pairs, reference at 8 tokens) was the
 window-length difference, not a decode deficit.
+
+**The other direction is tested too.** The correction above lengthened the reference's window; the
+same question applies with our arm shortened to the reference's own 8 tokens (`abba_2b8.sh`, our
+`--gen 8` against its verbatim `run.sh`):
+
+```
+round   ref1    ours1   ours2   ref2     r1       r2
+    1  69.085  68.968  68.737  68.770  0.99831  0.99952
+    2  68.787  68.701  68.802  69.295  0.99875  0.99289
+    3  68.729  68.856  68.672  68.782  1.00185  0.99837
+8 steps vs its 7: median 0.99858 (-0.142%), 5/6 ours
+7 steps vs its 7: median 0.99824 (-0.176%), 5/6 ours   (our step 0 dropped to match its window)
+```
+
+Our `--gen 8` times 8 steps while its window covers 7 (it starts at the first generated token), so the
+last row recomputes our rate over steps 1..7 from the arms' own step lists; both alignments are
+<= 1.000. **No measured window shows this tree slower on decode**: at the reference's own window we
+are 0.14-0.18% ahead with 5/6 pairs, and at matched 63 intervals we are at parity with 10/12.
 
 Two more checks on this phase. **Bank allocation**, read back from the emitted `CBUF_CON0` word per
 part rather than from the source constant: k=2048 decode parts `0x84` (8 weight / 4 data), k=4096
