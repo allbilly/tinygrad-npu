@@ -1,0 +1,170 @@
+{
+ "memcpy": {
+  "calls": 1,
+  "ms": 0.003207998815923929,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_q8_embed_1_2048": {
+  "calls": 1,
+  "ms": 0.002916996891144663,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_512_4": {
+  "calls": 128,
+  "ms": 0.8551549399271607,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "r_512_4": {
+  "calls": 49,
+  "ms": 0.1382490008836612,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_linear_1_8224_2048": {
+  "calls": 18,
+  "ms": 10.069950018078089,
+  "submit_ms": 9.842451999998957,
+  "submits": 18
+ },
+ "E_6144_4": {
+  "calls": 18,
+  "ms": 0.3357030000188388,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_4_4": {
+  "calls": 36,
+  "ms": 0.06649599527008832,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "r_16_32_4": {
+  "calls": 54,
+  "ms": 0.6343740096781403,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_6144_3": {
+  "calls": 18,
+  "ms": 0.06824998854426667,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_16_32_4": {
+  "calls": 36,
+  "ms": 0.6731580069754273,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_scan_simd_1_16_1_128_128_1": {
+  "calls": 18,
+  "ms": 1.845932005380746,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_4_128_4": {
+  "calls": 18,
+  "ms": 0.20941300317645073,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_linear_1_2048_2048": {
+  "calls": 48,
+  "ms": 7.67510798323201,
+  "submit_ms": 7.283115000001089,
+  "submits": 48
+ },
+ "rockchip_linear_1_12288_2048": {
+  "calls": 24,
+  "ms": 19.899861996236723,
+  "submit_ms": 19.551914000000806,
+  "submits": 24
+ },
+ "E_2048_3": {
+  "calls": 24,
+  "ms": 0.5439530141302384,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_linear_1_2048_4096": {
+  "calls": 24,
+  "ms": 7.083905009494629,
+  "submit_ms": 6.8534929999992755,
+  "submits": 24
+ },
+ "E": {
+  "calls": 6,
+  "ms": 0.00641598307993263,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_linear_1_5120_2048": {
+  "calls": 6,
+  "ms": 2.1431380009744316,
+  "submit_ms": 2.0795559999999114,
+  "submits": 6
+ },
+ "r_8_64_4": {
+  "calls": 6,
+  "ms": 0.017206999473273754,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "r_2_64_4": {
+  "calls": 6,
+  "ms": 0.00787500903243199,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_8_32_2_4": {
+  "calls": 6,
+  "ms": 0.06183100049383938,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_2_32_2_4_2": {
+  "calls": 6,
+  "ms": 0.022459003957919776,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_attn_1_512": {
+  "calls": 6,
+  "ms": 0.5477430022438057,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "E_8_64_4": {
+  "calls": 6,
+  "ms": 0.1493319941801019,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_linear_1_24576_2048": {
+  "calls": 10,
+  "ms": 16.28907799749868,
+  "submit_ms": 16.054869000000053,
+  "submits": 10
+ },
+ "rockchip_linear_1_2560_2048": {
+  "calls": 1,
+  "ms": 0.1904560049297288,
+  "submit_ms": 0.18170600000007653,
+  "submits": 1
+ },
+ "E_62080_4": {
+  "calls": 1,
+  "ms": 0.40511900442652404,
+  "submit_ms": 0.0,
+  "submits": 0
+ },
+ "rockchip_argmax_1_248320": {
+  "calls": 1,
+  "ms": 0.08458199590677395,
+  "submit_ms": 0.0,
+  "submits": 0
+ }
+}

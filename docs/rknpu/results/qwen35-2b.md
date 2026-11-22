@@ -7,10 +7,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 
 | | ours (before) | ours (now) | reference |
 | --- | --: | --: | --: |
-| ms/token, 63 intervals, ctx 512 | 77.01 | **69.42** | 68.95 (ABBA median 68.81) |
+| ms/token, 63 intervals, ctx 512 | 77.01 | **69.36** | 68.95 (ABBA median 68.81) |
 | device (submit) | 61.62 | 61.65 | 61.77 |
 | host | 15.2 | **6.95** | 6.80 |
-| tok/s | 12.99 | 14.40 | 14.50 |
+| tok/s | 12.99 | 14.42 | 14.50 |
 
 Protocol: 128-prompt, 63 decode intervals (matching the reference's 64-token row), context 512,
 pinned clocks, affinity [4,5,6,7]. Ours from `qwen35-2b-63step*` reports; the reference from its own
@@ -75,7 +75,26 @@ the 70.37 outlier (device 62.5) disappeared. Two further candidates were measure
 caching the 131 input pointers (arr 0.51 -> 0.34 ms, wall unchanged) and gating the per-call
 `Device[...]` counter (neutral).
 
-## What is left: +0.5-0.6 ms
+### Word-load rewrite for the 2B's `E_16_32_4`
+
+`E_16_32_4` assembles floats from four consecutive bytes
+(`bit_cast(float, b0 + (b1<<8) + (b2<<16) + (b3<<24))`) with 32 scalar byte loads per inner
+iteration. The tree already has that rewrite for the 4B's `E_2_16_32_4`; adding the 2B name makes it
+fire at **16 sites** on the captured source (`qwen35-2b-src/E_16_32_4.c`), bit-exact by construction.
+Census: 26.5 -> **18.7 us/call**; in-model 69.42 -> **69.36** with identical ids. Loop 0 pairs worse
+with the rewrite (69.49), so loop 1 stays.
+
+### Why the scan is still 18% behind, with the same source
+
+`diff` of the two `recurrent.c` files is **empty** (491 lines each). The difference is dispatch: the
+reference routes the scan through `AttentionPool`'s decode-spin address
+(`pool.address if capacity==1 and ONPU_GDN_DECODE_SPIN else pool.prefill_address`,
+`rockchip_recurrent.py:108`), while `scan_native.py` uses the generic `thread_split.pool_address()`.
+Our tree has `AttentionPool` (`tinygrad/llm/kernels/rockchip_pool.py`, workers on CPU5-7, fast and
+parked addresses), but the scan is not wired to it. That is the remaining scan lever: 18 x 107.9 us
+against 18 x 88.7.
+
+## What is left: +0.4 ms
 
 | row | ours | reference | delta |
 | --- | --: | --: | --: |

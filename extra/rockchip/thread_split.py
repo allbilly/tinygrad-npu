@@ -211,7 +211,11 @@ WORD_LOAD_HITS: dict[str, int] = {}
 # prefill shapes -- prefill has E_1024_32_4_4 and E_32_32_128_4, not E_1024_4 and E_32_32_128_4's
 # neighbours. Decode measured +1.55% (ratio 1.0155, 10/12 pairs).
 WORD_LOAD_KERNELS = {"E_2_16_32_4", "E_1024_4", "E_640_4", "E_8_32_4_4", "E_16_32_2_4",
-                     "E_4_32_2_4_2", "r_16_32_4"}
+                     "E_4_32_2_4_2", "r_16_32_4",
+                     # Qwen3.5-2B's version of the same dequant assembly: same four-consecutive-byte
+                     # `bit_cast(float, b0 + (b1<<8) + (b2<<16) + (b3<<24))` pattern, 32 scalar byte
+                     # loads per inner iteration. Captured at qwen35-2b-src/E_16_32_4.c.
+                     "E_16_32_4"}
 
 _LOAD4_HELPER = ("static __attribute__((always_inline)) unsigned int rk_pack_load4(const unsigned char *p)"
                  "{ unsigned int v; __builtin_memcpy(&v, p, 4); return v; }\n")
