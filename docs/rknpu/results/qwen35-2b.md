@@ -101,7 +101,22 @@ parked-entry behaviour in this tree; `probe_scan_pool.py` is the reproduction). 
 lever is therefore **closed** until the pool port itself is fixed, and it is not counted in the
 budget below.
 
-## What is left: +0.4 ms
+## What is left: +0.4 ms, and it is the fused call's host tail
+
+Ours charges quantise + two `sync_mem` + dequantise **inside** the fused C call, so they appear only
+as `linear-wall - submit`: **1.54 ms** for 131 calls. The reference's unfused replay charges the same
+work as separate kernels, which its profile totals at **0.93 ms** (dequantise 0.40 + quantise 0.25 +
+copies 0.28). So the row is **+0.61 ms**, matching the wall gap, and it is the only remaining row with
+real headroom:
+
+| component | ours (inside the C call) | reference (separate kernels) |
+| --- | --: | --: |
+| quantise | ~0.41 | 0.25 |
+| 2 x `sync_mem` / copies | ~0.42 | 0.28 |
+| dequantise | ~0.74 | 0.40 |
+
+Per call that is 5.6 us of dequantise against the reference's 3.8 us. Closing it means rewriting the
+dequantise loop in `npu_linear.py`'s C source (SIMD / fewer passes), not another dispatch change.
 
 | row | ours | reference | delta |
 | --- | --: | --: | --: |
