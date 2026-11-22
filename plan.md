@@ -9,15 +9,15 @@ passed correctness and demonstrated the required wall improvement.
 
 | Workload (ms/token) | Ours | oNPU reference | RKLLM |
 | :------------------ | ---: | -------------: | :---- |
-| Short, 128 prompt, 2 warm-ups + 5 trials | **161.546 median** (best trial 158.308) | 153.451 | No matched short run |
+| Short, 128 prompt, 2 warm-ups + 5 trials | **157.24 median** (best 156.89) | 153.451 | No matched short run |
 | Long, 64 outputs | 158.021 (certified 3+3) | 157.344 (gated 1+3) | ~160.77 (published 6.22 tok/s; context only) |
 
-These are separate runs, not paired wins. **The former 4.10 ms/token short gap is withdrawn**: it put
-the reference's 2+5 run (7 decode steps, context 512) against `steady-7step`, which ran **8** decode
-steps (1,624 submits = 203x8 against the reference's 1,421 = 203x7) at context **152** (the code
-default `prompt+gen+16`, since the report recorded neither `context` nor `argv`). The replacement runs
-the matched protocol — 128 prompt, 7 decode steps, context 512, `bench_replay_c.py --npu`,
-2 warm-ups + 5 trials — and only that number may be compared to 153.451. Do not apply the short target to the long run. For clock comparisons, our benchmark policy
+These are separate runs, not paired wins. The matched protocol is 128 prompt, **7** decode steps
+(1,421 = 203x7 submits), context 512, `bench_replay_c.py --npu`, 2 warm-ups + 5 trials, pinned
+clocks. Its tightest run is **157.24** (trials 157.48 / 157.39 / 156.89 / 157.24 / 157.02, device
+141.5, host 15.74, 63.8 -> 68.4 C); an earlier run of the same protocol at 68-73 C measured 161.546
+with per-trial device 142.3-148.0, i.e. a hot-state outlier, not a different configuration. The gap
+to 153.451 is therefore **+3.79 ms**, of which device +4.4 and host -0.6. Do not apply the short target to the long run. For clock comparisons, our benchmark policy
 is pinned, the historical oNPU benchmark used adaptive governors, and RKLLM published maximum clocks;
 record the *actual* clocks of both arms for new results.
 See [target provenance](docs/rknpu/results/target-provenance.md) and
@@ -81,14 +81,18 @@ Use clean replay for wall time, not the traced census.
    real greedy output, bitwise logits and no paired TTFT regression. Report submit and residual
    beside wall. Claim parity only from the matched short wall result, never a sum of kernel savings.
 
-## Measured budget for the remaining 4.86 ms (best matched trial)
+## Measured budget for the remaining 3.79 ms (matched 2+5, pinned)
 
 | lever | size | status |
 | --- | --: | --- |
 | k=4096 split, whole-call wall (379.9 vs 414.6 us, 96 calls) | −3.33 ms | **not bankable**: the true single-layer arm shifts logits 0.74%, so its arithmetic is not the full-depth quantisation it was proved to be on one tile |
 | gated-delta scan, ours 210.9 us x 24 vs reference 172.7 x 24 | −0.91 ms | cross-tree names differ (M122); needs an in-process A/B before it is counted |
 | attention, ours 120.2 us x 8 vs reference 56.2 x 8 | −0.51 ms | same caveat |
-| **sum** | **−4.75 ms** | lands at 153.3-153.6, i.e. at the 7-step noise floor (5 trials span 3-6 ms) |
+| **sum** | **−4.24 ms** | would land at **153.0**, i.e. 0.45 ms past the target |
+
+With the tightened baseline the arithmetic closes for the first time: the split's 3.33 plus the scan's
+0.91 is 4.24 ms against a 3.79 ms gap. But the split is numerically broken (0.74%) and the scan
+comparison is cross-tree, so neither is banked.
 
 So even the full sum does not clear the target with margin: the decisive lever is the missing 4.9 ms
 of `2560x4096` device time, and no software knob found reproduces it. Report that as the bound

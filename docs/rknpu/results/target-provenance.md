@@ -21,7 +21,8 @@ figure in the same derivation comes from that artefact's **46-run** profile, so 
 | gated retime `candidate-retime-...-qwen35-4b` | 1+3, 128/64 | 6.3555 | **157.34** |
 | **`ref-profile-repro` (verbatim recipe, today)** | **2+5 trials, 128 prompt, 8 tokens** | **6.5167** | **153.451** |
 | ours, `steady-7step` (2+5) — **not comparable, see below** | 8 decode steps, context 152, `argv`/`context` unrecorded | 6.3471 | 157.55 |
-| ours, `comparable-7step-512` (2+5, pinned clocks) | 7 decode steps (1,421 submits), context 512, `bench_replay_c.py --npu` | 6.1902 | **161.546** (best trial 158.308) |
+| ours, `comparable-7step-pinned2` (2+5, pinned, 63.8-68.4 C) | 7 decode steps (1,421 submits), context 512, `bench_replay_c.py --npu` | **6.3599** | **157.24** (best 156.89) |
+| ours, `comparable-7step-512` (hot state, 68-73 C) | same protocol | 6.1902 | 161.546 (hot-state outlier) |
 | ours, 64-token (`steady-hot-our`, 1+3) | 128/64 | 6.3369 | 157.81 |
 | ours, certified 3+3 | 128/64 | 6.3284 | 158.02 |
 
