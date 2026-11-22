@@ -107,10 +107,30 @@ official 3+3 TTFT                905.4     512.3   (reference 478.85, published 
 Arithmetic is unchanged: the 63-token greedy sequence is **identical** to the pre-change run, which
 gates prefill too because the decode sequence depends on the prefill's KV cache (`problems: []`).
 
-What is left in prefill is 33.5 ms, and the last ledger says where: host is 351.7 against the
-reference's 311.3, of which the fused call's own host work is **55.4 ms** (quantise 11.5, dequantise
-29.7, two cache syncs 14.2 across 131 calls and 262 ioctls) against the reference's 13.0 ms of
-dequantise. Device is at parity, so no further prefill gain is a GEMM question.
+What is left in prefill is 33.5 ms, and the last ledger says exactly where — **the gate/up row is
+materialised as float and then re-read by a separate swiglu**:
+
+| class at prefill | ours | reference |
+| --- | --: | --: |
+| dequantise + swiglu cluster | **81.5-92.2** (deq share 19.0, `E_128_1536_4` 55.9, `E_131_1536_4` 6.6) | **60.7** (dequantise 13.0, `rockchip_int8_swiglu_pack` 26.4, `E_131_1536_4` 21.3) |
+| quantise | 11.5 (131 calls) | 7.0 (83) |
+| copies / cache syncs | 14.2 (262) | 11.4 (262) |
+
+The copy row is **not** addressable: the reference makes one directional copy per call at
+**54.8 us** (`ROCKCHIP->CPU` 8.50 ms / 155 calls) and 27.0 us the other way, and our two `sync_mem`
+ioctls are 54 us each over 470 MB of prefill output — cache maintenance at DRAM speed, one per
+direction already, nothing to merge.
+
+The cluster is addressable and it is one kernel: the reference's `rockchip_int8_swiglu_pack`
+dequantises, applies silu*gate and quantises in a single pass (24 calls, 1.10 ms each), so the 12.6 MB
+float gate/up row per call is never written or re-read. Our graph writes it (dequantise) and reads it
+back (swiglu): 25 MB of avoidable traffic per call, 24 calls, ~20 ms at 30 GB/s. The reference's
+implementation is 148-600 lines of vectorised C with its own `exp2` polynomial
+(`docs/rknpu/results/ref-export/export/plan*/rockchip_int8_swiglu_pack__*.c`); porting it means
+`raw_out` on the gate/up GEMM plus a replacement for the graph's swiglu, with a float64 parity check
+and the id gate. That is the next prefill step, and it is worth ~20 of the remaining 33.5 ms.
+
+Device is at parity at prefill (151.7 vs 152.3), so no further prefill gain is a GEMM question.
 
 ## The three host fixes, all verified
 
