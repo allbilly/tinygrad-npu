@@ -66,6 +66,35 @@ deficit: **6.1 us/call against its 3.6** (and it has 107 calls against its 83, b
   like it.
 - Device is at parity: 25.33 ms busy against GEMM walls of 25.76 for the same 107 calls.
 
+## The head logits path: built, kernel verified, ordering unresolved
+
+The measured target is `E_62080_4` (0.374 ms, a 12-way select-copy of the 11 head tiles into one
+logits vector at 2.7 GB/s) + the head dequantise (0.164) + argmax (0.084) = 0.62 ms, against 2 MB of
+traffic (the int32 planes and the weight scales) for the same answer. `logits_native.py` is that
+single pass: `((float)raw * a) * w` under `#pragma clang fp contract(off)`, the same expression and
+order the fused Linear's dequantise uses, four-way over tiles, first-maximum ties, with an optional
+write-through buffer that dumps the values it compared.
+
+**The kernel is correct.** Standalone against numpy: bitwise-identical values (max|diff| 0.0) and the
+same index at 4, 8 and 11 tiles. Two wiring defects were found and fixed:
+
+1. `raw_out` skips the dequantise, so `plan(dense)` returned a fresh allocation that nothing wrote -
+   the NPU's planes stay in the plan's own buffer (`status 0`, plain path correct, raw piece all
+   zeros).
+2. The plans' plane buffers are **pooled**, so ten wide tiles of the same geometry share one and the
+   last submit wins. `private=True` gives each plan its own.
+
+With both fixed and a `from_blob` view of the plan buffer, the planes are exposed correctly (24384 of
+24384 nonzero). **What remains is ordering**: the argmax kernel still reads that buffer before the
+eleven submits have run, so the `UOp.after(call)` edge does not survive `from_blob` + reshape into the
+custom CALL. Until that is understood the fused path is disabled
+(`HEAD_FUSED_ARGMAX = False`) and the logits path is the default; with it disabled the model is back
+to 30.587 tok/s with identical ids.
+
+An earlier cheap substitute for the same row was rejected: replacing `Tensor.cat` with per-tile
+`out[:, a:b].assign(p).realize()` made a step **262.42 ms** against 32.4 (5931 calls/step, 83.7 ms of
+python between segments), because each realize() ends a capture segment.
+
 ## What is left, in order of size
 
 1. **The head's concat, `E_62080_4`: 0.374 ms for a 1 MB copy (2.7 GB/s).** It is a 12-way

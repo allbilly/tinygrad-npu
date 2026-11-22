@@ -1027,7 +1027,14 @@ class Transformer:
     if hc is not None: x = self.output_hc.mix(x)[0] if hasattr(self, 'output_hc') else x.mean(2)
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
     # only run the output projection on the last token
-    logits = self.output(self.output_norm(x[:, -1:]))[:, -1, :].to(tokens.device)
+    head_in = self.output_norm(x[:, -1:])
+    # Greedy decode can take the argmax straight from the head's int32 planes: one pass over the
+    # planes and the weight scales instead of dequantise + select-cat + argmax (measured 0.62 ms
+    # against ~0.2 on Qwen3.5-0.8B). Only the simple one-row geometry; None falls through.
+    if GREEDY_SAMPLING and not LOGITS_OUT and getattr(self.output, 'head_argmax', None) is not None:
+      _idx = self.output.head_argmax(head_in)
+      if _idx is not None: return _idx.reshape(1, 1)
+    logits = self.output(head_in)[:, -1, :].to(tokens.device)
     if LOGITS_OUT: return logits
     # Gumbel-max trick: argmax(logits/temp - log(-log(uniform))) is equivalent to sampling from softmax(logits/temp)
     # At temperature 0 the Gumbel-max term is provably dead: argmax(logits/temp - gumbel) with

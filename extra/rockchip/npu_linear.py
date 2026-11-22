@@ -30,6 +30,20 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # rows measure faster on the same bytes: 15.81 vs 16.245 ms for the ten wide tiles and 0.310 vs
 # 0.191 ms for the tail, i.e. 16.12 vs 16.436 ms per step for the head (`probe_replay_sites.py`).
 # 24384 % 32 == 0, so the kernel accepts it.
+# Head argmax straight from the int32 planes (logits_native.py): one pass instead of
+# dequantise + N-way select-cat + argmax, which measured 0.164 + 0.374 + 0.084 = 0.62 ms of traffic
+# (6 MB) against 2 MB for one pass. Decode-only by construction: it needs one row and one K tile.
+#
+# DISABLED, with the blocker identified to the last step. The kernel itself is verified: bitwise
+# identical values against the shipped dequantise and the correct first-maximum index at 4, 8 and 11
+# tiles standalone. Two wiring defects were found and fixed on the way -- `raw_out` returned a fresh
+# allocation that nothing wrote (the NPU's planes stay in the plan's own buffer), and the plan's plane
+# buffers are pooled so ten wide tiles shared one. With `private=True` and a `from_blob` view of the
+# plan buffer the planes are exposed correctly (24384 of 24384 nonzero). What remains is ordering:
+# the argmax kernel still reads that buffer before the eleven submits have run, i.e. the
+# `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
+# understood the logits path stays the default.
+HEAD_FUSED_ARGMAX = False
 TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 
@@ -919,7 +933,17 @@ class _FusedInt8Plan:
         # custom_kernel would rebuild the placeholders (0.16 ms for two buffers) and throw them
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
-        return Tensor(out.uop.after(self.program.call(out.uop, x.uop, self.params)))
+        call = self.program.call(out.uop, x.uop, self.params)
+        if self.key.raw_out:
+            # `raw_out` skips the dequantise, so nothing writes `out`'s fresh allocation -- the NPU's
+            # int32 planes stay in the plan's own buffer. Return a view of that buffer (the caller is
+            # logits_native, which reads it as int32), ordered after the submit.
+            return self._raw_view(call)
+        return Tensor(out.uop.after(call))
+
+    def _raw_view(self, call: UOp) -> Tensor:
+        view = Tensor.from_blob(self.out.addr, self.shape, dtype=dtypes.float, device="CPU")
+        return Tensor(view.uop.after(call))
 
 
 # Plans outlive the model: the command chain is a few KB and the NPU device frees every
@@ -1067,7 +1091,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
-                dump_buf=None, in_dump_buf=None) -> _FusedInt8Plan:
+                dump_buf=None, in_dump_buf=None, raw_out: bool = False) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1077,14 +1101,15 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                  and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
-           plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None)
+           plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
+           raw_out)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
         with Context(ALLOW_DEVICE_USAGE=1):
             _FUSED_PLANS[key] = plan = _FusedInt8Plan(dev, m_task, n, k, depth_in, cores, column_offset,
                                                       row_stride, row_offset, k_offset, weight_dma, w_scale_addr,
-                                                      m_rows=m_rows, in_half=in_half,
+                                                      m_rows=m_rows, in_half=in_half, raw_out=raw_out,
                                                       payload_stride=payload_stride,
                                                       payload_offset=payload_offset,
                                                       plane_slots=plane_slots,
@@ -1197,7 +1222,8 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
 
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
                              m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
-                             cores: int = 3, dump_buf=None) -> Tensor:
+                             cores: int = 3, dump_buf=None, raw_out: bool = False,
+                             plan_out: list | None = None, private: bool = False) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
@@ -1220,7 +1246,10 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
     if w_scale.shape[0] < column_offset + n:
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
-                       row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf)
+                       row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
+                       private=private)
+    if plan_out is not None:
+        plan_out.append(plan)
     return plan(dense)
 
 
@@ -1308,6 +1337,42 @@ class NPULinear:
                 self.key.k_offset, self.key.depth_in)
       except Exception:
         return None
+
+    def head_argmax(self, x: Tensor, dbg: Tensor | None = None):
+        """Greedy argmax of this Linear's output straight from the int32 planes, or None.
+
+        Only the head's decode geometry: one row, one K tile per column tile, no bias and no K
+        split. Anything else returns None so the caller keeps the logits path. The arithmetic is
+        `((float)raw * a) * w` with contraction off, which is what the fused dequantise computes, so
+        the index is the same one the logits path would return.
+        """
+        if not HEAD_FUSED_ARGMAX or self.bias is not None or self.depth > K_TILE: return None
+        try:
+            from logits_native import argmax_tiles, supported as _ok
+        except ImportError:
+            try:
+                from extra.rockchip.logits_native import argmax_tiles, _ok
+            except ImportError:
+                return None
+        dense = x.reshape(-1, x.shape[-1]).contiguous()
+        if dense.shape[0] != 1: return None
+        pieces, wsc, widths, a_addr = [], [], [], 0
+        for c0 in range(0, self.columns, TILE):
+            n = min(TILE, self.columns - c0)
+            entries = [e for e in self.packed if e[0] == c0]
+            if len(entries) != 1: return None
+            _, _, weight, scales = entries[0]
+            plans: list = []
+            pieces.append(packed_matmul_int8_fused(dense, weight, scales, n, self.device, 1,
+                                                   column_offset=0, cores=3, raw_out=True,
+                                                   plan_out=plans, private=True))
+            wsc.append(scales[0:n])
+            widths.append(n)
+            a_addr = plans[0].payload.addr
+        if not a_addr or not _ok(pieces, widths): return None
+        idx, logits, best, gidx = argmax_tiles(pieces, wsc, widths, a_addr, dbg)
+        return idx if dbg is None else (idx, logits, best, gidx)
+
 
     def __call__(self, x: Tensor) -> Tensor:
         shape = x.shape
