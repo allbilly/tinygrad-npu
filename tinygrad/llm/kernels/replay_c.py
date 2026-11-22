@@ -304,9 +304,19 @@ def build(linear, inputs):
       return
     calls_in_body = 0
     name = f"seg{seg_idx}"
+    idx = seg_idx
     seg_idx += 1
     plan.append(("c", name))
-    src.append(f"int {name}(void **in, U64 *vals) {{\n  U64 a[64];\n" + "\n".join(body) + "\n  return 0;\n}")
+    if SITE_TIMING:
+      # Segment envelope: everything the segment function itself spends, which is the argument
+      # packing (`a[i]=...`) plus the indirect calls. The per-call-site counters sit inside this, so
+      # envelope - sum(call sites) isolates the packing loop -- the one region no counter has covered.
+      inner = ("  long _e0[2],_e1[2];\n  clock_gettime(1,_e0);\n" + "\n".join(body) +
+               f"\n  clock_gettime(1,_e1);\n  rt_env[{idx}] += (U64)(_e1[0]-_e0[0])*1000000000ULL"
+               " + (U64)(_e1[1]-_e0[1]);\n  return 0;\n")
+    else:
+      inner = "\n".join(body) + "\n  return 0;\n"
+    src.append(f"int {name}(void **in, U64 *vals) {{\n  U64 a[64];\n" + inner + "}")
     body = []
     stats["segments"] += 1
     return name
@@ -499,7 +509,9 @@ def build(linear, inputs):
                    f"void replay_times(unsigned long long *ns, unsigned long long *n) {{\n"
                    + "".join(f"  ns[{i}]=rt_ns[{i}]; n[{i}]=rt_n[{i}];\n"
                              for i in range(len(SITE_SLOTS) or 1))
-                   + "  for (int i = 0; i < 1; i++) rt_ns[i] = rt_ns[i];\n}\n")
+                   + "  for (int i = 0; i < 1; i++) rt_ns[i] = rt_ns[i];\n}\n"
+                   "static unsigned long long rt_env[64];\n"
+                   "void replay_env(unsigned long long *out) { for (int i = 0; i < 64; i++) out[i] = rt_env[i]; }\n")
   source = ("#include <string.h>\n#include <stdio.h>\n"
             "typedef unsigned long long U64;\n"
             "typedef unsigned long UL;\n" + timing_decl + "\n".join(src))

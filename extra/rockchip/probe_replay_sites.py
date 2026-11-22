@@ -58,11 +58,19 @@ def main() -> int:
         return [ns[i] for i in range(nslots)], [n[i] for i in range(nslots)]
 
     b_ns, b_n = read()
+    def read_env():
+        buf = (ctypes.c_uint64 * 64)()
+        for lib in libs:
+            lib.replay_env(buf)
+        return [buf[i] for i in range(64)]
+
+    e0 = read_env()
     t0 = time.perf_counter()
     for _ in range(steps):
         out = model(out, (var.bind(pos),), tp).realize(); pos += 1
     wall = (time.perf_counter() - t0) * 1e3 / steps
     a_ns, a_n = read()
+    e1 = read_env()
 
     rows = []
     for i in range(nslots):
@@ -79,6 +87,10 @@ def main() -> int:
         print(f"{name:44s} {ms:8.3f} {calls:7.1f} {ms / max(calls, 1e-9) * 1000:8.1f}")
     print(f"{'TOTAL':44s} {total:8.3f}")
     print(f"{'outside every replay site':44s} {wall - total:8.3f}")
+    env_ms = (sum(e1) - sum(e0)) / 1e6 / steps
+    print(f"{'segment envelope (packing + calls)':44s} {env_ms:8.3f} ms/step")
+    print(f"{'  envelope - call sites (packing)':44s} {env_ms - total:8.3f} ms/step")
+    print(f"{'  wall - envelope (python between segs)':44s} {wall - env_ms:8.3f} ms/step")
     return 0
 
 

@@ -218,6 +218,28 @@ So the decode deficit is not inside the fused calls, not in any single geometry'
 page layout and not in domain switching. On every like-for-like total this tree is at or ahead of the
 reference; the 0.226 ms on the paired wall is 0.3% that the available counters cannot attribute.
 
+**The last uncovered region is measured too, and it is 0.032 ms.** The emitted replay segment wraps
+373 calls per step, and its own envelope (argument packing `a[i]=...` plus the indirect calls) had no
+counter. Bracketing each segment function in C and reading both it and the per-call-site timers:
+
+```
+wall                                             68.640 ms/step
+segment envelope (packing + calls)               68.005
+  envelope - call sites -> the packing loop       0.032   (373 calls, 0.09 us each)
+  wall - envelope -> python/ctypes between segs    0.636
+```
+
+So hoisting the packing loop would recover **32 us per step**, not 0.2 ms: the residual is not there.
+The 0.636 ms outside the segments is the executor's own Python/ctypes, and the reference carries the
+same class of cost (its wall minus its profiled rows is 0.79 ms, larger than ours), so it does not
+explain the paired deficit either.
+
+At this point every region of the 2B decode step has a counter: device busy [16+i], submit wall
+[24+i], quantise [32+i], syncs [40+i], dequantise [48+i], per-shape calls [56+i], every replay call
+site, the segment envelope, and the pool's dispatch/caller/worker windows. All of them together
+account for the wall to within the Python resid, and all of them are at or below the reference's
+corresponding rows. The paired wall still says +0.23%, and I have not reconciled the two.
+
 ## The three host fixes, all verified
 
 1. **Attention was not using the fused kernel at all.** `attn_native` baked `H=16, KVH=4, D=256`
