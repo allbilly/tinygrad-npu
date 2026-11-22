@@ -95,11 +95,16 @@ With both fixed and a `from_blob` view of the plan buffer, the planes are expose
   addresses, which looked like the cause - it is not: the addresses travel in each plan's own
   parameter block, so sharing one compiled program across plans of a geometry is correct. The
   zero-fill is the per-call `from_blob` view, not the plan.
-- Caching the view per plan (one `from_blob` instead of one per call) changed nothing: still
-  `best = [1.58, 0, 0, 0]`, i.e. only the first tile's planes. So neither the per-call view nor the
-  program key is the cause, and ten plans legitimately sharing one compiled program with per-plan
-  destination tasks is correct by construction. The open question is why only the first submit's
-  planes are visible - a property of the submits, not of the reader.
+- Caching the view per plan changed nothing, so the reader is not the cause. Neither is the program
+  cache key (addresses ride in per-plan params), nor the destination: all eleven plans have distinct
+  cmd, task, out and payload buffers, `domain 0`, `status 0`, and each plan's chain carries its own
+  dst; `fused_stats[1]` confirms all **eleven submits execute**.
+- **The sentinel test says the submits write zeros.** Filling all eleven out buffers with `0x7f`
+  bytes before the run: tile 0's buffer comes back as real int32 planes (`0xffffad81`, `0xffffde27`,
+  94% of words written), while tiles 1-10 come back `0x0` in 92-97% of words. So the later tiles
+  *compute* zeros - their weight or activation reads as zero - and nothing is aliased onto tile 0.
+  That is a weight/activation addressing question inside the raw path, not a scheduling or reader
+  question.
 - With the fused path enabled the model ran **31.10 tok/s (32.15 ms) against the reference's 31.064**
   and produced **different tokens from token 0** - a faster wrong answer. The id gate caught it; the
   fused path is disabled (`HEAD_FUSED_ARGMAX = False`).
