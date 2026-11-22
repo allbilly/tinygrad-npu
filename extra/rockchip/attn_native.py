@@ -48,11 +48,13 @@ def _renderer() -> ClangRenderer:
 
 
 def supported(tokens: int, heads: int, kv_heads: int, dim: int, capacity: int) -> bool:
-  return (heads, kv_heads, dim) == (H_, KVH_, D_) and isinstance(tokens, int) and isinstance(capacity, int) \
-    and 0 < tokens <= capacity <= 16384
+  # Any GQA head split with a SIMD-width head dimension. The kernel indexes by H_/KVH_/D_ and the
+  # only algebraic assumption is `heads % kv_heads == 0` (bh_kv = h/(H_/KVH_)).
+  return (isinstance(tokens, int) and isinstance(capacity, int) and 0 < tokens <= capacity <= 16384
+          and dim % 4 == 0 and 4 <= heads and 1 <= kv_heads <= heads and heads % kv_heads == 0)
 
 
-def _source(tokens: int, capacity: int) -> str:
+def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> str:
   body = (_HERE / "attn.c").read_text()
   if "#ifdef PROBE" in body:
     body = body[:body.index("#ifdef PROBE")]
@@ -63,14 +65,23 @@ def _source(tokens: int, capacity: int) -> str:
   body = body.replace("RK_SPLIT", "1" if (tokens >= 8 or SPLIT_DECODE) else "0")
   body = body.replace("#define TOK 128", f"#define TOK {tokens}")
   body = body.replace("#define CAP 512", f"#define CAP {capacity}")
+  # The kernel body is generic in H_/KVH_/D_ (first/last from H_, bh_kv = h/(H_/KVH_), strides in
+  # D_); only the defines and the 1/sqrt(D) literal were 4B-specific. Ours is (16,4,256), the 2B is
+  # (8,2,256): baking those three made `supported()` reject the 2B and left it on the decomposed
+  # path, which the census measures at 3.71 ms/token against the reference's 0.51.
+  body = body.replace("#define H_ 16", f"#define H_ {heads}")
+  body = body.replace("#define KVH_ 4", f"#define KVH_ {kv_heads}")
+  body = body.replace("#define D_ 256", f"#define D_ {dim}")
+  body = body.replace("const float inv = 1.0f / 16.0f;",
+                      f"const float inv = {1.0 / (dim ** 0.5):.9f}f;")
   return body
 
 
-def _build(tokens: int, capacity: int) -> UOp:
-  body = _source(tokens, capacity)
-  out = UOp.placeholder(((H_ * tokens * D_),), dtypes.float, 0)
-  q = UOp.placeholder(((H_ * tokens * D_),), dtypes.float, 1)
-  kv = UOp.placeholder(((2 * KVH_ * capacity * D_),), dtypes.half, 2)
+def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> UOp:
+  body = _source(tokens, capacity, heads, kv_heads, dim)
+  out = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 0)
+  q = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 1)
+  kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.half, 2)
   pos = UOp.placeholder((1,), dtypes.float, 3)
   renderer = _renderer()
   sink = UOp.sink(out, q, kv, pos, arg=KernelInfo(f"rockchip_attn_{tokens}_{capacity}"))
@@ -81,9 +92,10 @@ def _build(tokens: int, capacity: int) -> UOp:
                   UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(body))))
 
 
-def _program(tokens: int, capacity: int) -> UOp:
-  if (prog := _PROGRAM.get((tokens, capacity))) is None:
-    _PROGRAM[(tokens, capacity)] = prog = _build(tokens, capacity)
+def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> UOp:
+  key = (tokens, capacity, heads, kv_heads, dim)
+  if (prog := _PROGRAM.get(key)) is None:
+    _PROGRAM[key] = prog = _build(tokens, capacity, heads, kv_heads, dim)
   return prog
 
 
@@ -92,6 +104,7 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
 
   Returns (1,H,T,D)."""
   tokens, capacity = q.shape[2], kv.shape[3]
+  heads, kv_heads, dim = q.shape[1], kv.shape[2], q.shape[3]
   # B=1 only, and the cache may arrive as (1,2,KVH,CAP,D) or (2,1,KVH,CAP,D): at B=1 both are the
   # same memory in the same order, and the (2,1,...) form is the one whose reshape is a pure view
   # (the (1,2,...) form is a transpose of it and costs a 1M-element fp16 copy to flatten).
@@ -106,10 +119,10 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
   # once per layer -- 243.5 us per call against 13.8 us of kernel saving (attn-port/bench.py).
   pos_buf = (Tensor([float(pos)], dtype=dtypes.float) if isinstance(pos, int)
              else Tensor.stack(Tensor(pos)).cast(dtypes.float))
-  out = Tensor.empty(H_ * tokens * D_, device="CPU", dtype=dtypes.float)
+  out = Tensor.empty(heads * tokens * dim, device="CPU", dtype=dtypes.float)
   # `kv` is (1,2,KVH,CAP,D) with stride (524288,524288,131072,256,1): dim 0 has size 1, so the
   # memory order is already (2,KVH,CAP,D) contiguous and a reshape is a view. `.contiguous()` here
   # cost a full fp16->fp16 copy of the 1M-element cache, 8 per token (E_262144_4, census.py).
   res = out.custom_kernel(q.contiguous().reshape(-1), kv.reshape(-1), pos_buf,
-                          fxn=lambda o, a, b, c: _program(tokens, capacity))[0]
-  return res.reshape(1, H_, tokens, D_)
+                          fxn=lambda o, a, b, c: _program(tokens, capacity, heads, kv_heads, dim))[0]
+  return res.reshape(1, heads, tokens, dim)

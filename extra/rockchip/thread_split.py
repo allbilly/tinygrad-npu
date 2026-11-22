@@ -64,6 +64,14 @@ THREAD_SPLIT: dict[str, int] = {
   "E_8192_4": 0,           # 8192 disjoint slots; 33.0 -> 20.2 us (1.64x)
   "E_3072_3": 0,           # 3072 disjoint triples; 37.9 -> 21.2 us (1.78x)
   "E_16_64_4": 0,          # 16 disjoint rows; 48.0 -> 26.2 us (1.83x)
+  # Qwen3.5-2B decode kernels (24 layers, hidden 2048), captured to
+  # docs/rknpu/results/qwen35-2b-src/ and classified by their loop bodies:
+  # E_16_32_4: outer Lidx0(16) with a scalar per row, inner writes indexed by alu0 = Lidx0<<11;
+  # E_512_4: single Lidx0(512) writing float4 at val0 + Lidx0*4. Both write disjoint outputs.
+  "E_16_32_4": 0,
+  "E_512_4": 0,
+  # E_64_32_64_4: stores to val2 + (Lidx1_0<<13) + (Lidx1_1<<8) + (Lidx2<<2), unique per iteration.
+  "E_64_32_64_4": 0,
   "E_8192_3": 0,           # 8192 disjoint triples; 8.8 -> 7.3 us (1.21x)
 }
 

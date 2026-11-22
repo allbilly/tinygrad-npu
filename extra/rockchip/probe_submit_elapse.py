@@ -40,7 +40,8 @@ rk.DRM_IOCTL_RKNPU_SUBMIT = _wrapped
 
 DEVNAME = sys.argv[1] if len(sys.argv) > 1 else "ROCKCHIP"
 PAD_MB = int(os.getenv("PAD_MB", "0"))
-N, K = 2560, 4096
+N, K = int(os.getenv("PROBE_N", "2560")), int(os.getenv("PROBE_K", "4096"))
+print(f"geometry {N}x{K}", flush=True)
 rng = np.random.default_rng(3)
 dummy = NL._device(DEVNAME).allocate(PAD_MB * 1024 * 1024) if PAD_MB else None
 print(f"pad {PAD_MB} MB -> {getattr(dummy, 'dma', None)}", flush=True)
