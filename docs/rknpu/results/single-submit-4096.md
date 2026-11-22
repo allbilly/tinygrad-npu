@@ -123,22 +123,26 @@ field; its 2.4% below the ioctl wall was the correct hw-vs-wall relationship all
 So our in-model device time is **~396 us** against the reference's **340.95 us**. The 403.4 census
 wall is 396 device + ~7 submit/sync, not queue. The difference is inside the device's weight stream.
 
-## 9. The remaining untested layer: physical page placement
+## 9. Physical page placement: refuted by the reference's own smaps
 
-Every userspace lever is now measured: registers/CBUF identical, domain/contiguity/IOVA/page size
-~6 us, a 0/256/1024 MB allocation pad <=3 us, a preceding shipped-shape call <=1.2 us, one core 943
-us, two cores not a legal layout. What is still untested is how the *physical* pages backing the
-weight tile are laid out, which needs `CAP_SYS_ADMIN`:
+The reference run's `sitecustomize` already recorded the page-size distribution of its whole address
+space (`ref-profile-elapse/smaps.json`):
 
 ```
-sudo .venv/bin/python extra/rockchip/pagemap_probe.py
+{"4/4": [2260, 283]}
 ```
 
-It allocates the same 10.5 MB tile, reports PFN range, longest contiguous run and 2 MB-aligned page
-count, then the 4096 submit's device time. Run the equivalent inside the reference tree and compare;
-2 MB backing on its tile against 4 KB on ours would be the mechanism, and the fix would be an
-allocation hint rather than a kernel change. Without that comparison the 340-346 us row stays
-**unexplained**, not solved.
+2,260 mappings, all with KernelPageSize 4 KB / MMUPageSize 4 KB, of which 283 are >= 1 MB. So the
+reference's weight arena is **4 KB-backed**, exactly like ours; there is no huge-page advantage to
+reproduce and no allocation hint to chase. `extra/rockchip/pagemap_probe.py` remains available for
+PFN-contiguity detail, but it can no longer explain the gap: a 4 KB mapping cannot be both the
+reference's layout and the reason its submit is faster.
+
+After this, every physical and userspace variable is measured and closed. The 340-346 us row is
+**unexplained**, and the honest statement is that the two trees run the same kernel with the same
+layout and the reference's replay timer reports it 15% faster, with an accounting that closes to its
+own wall. That is a driver/queue-state difference no measurement in this tree has been able to
+reproduce or attribute.
 
 ## 10. The bound
 
