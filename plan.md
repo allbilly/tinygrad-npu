@@ -102,5 +102,24 @@ regimes (`6d68a3eb0343050d`), and the **true** single-layer arm — after fixing
 summation order (~1e-6) and leaves a per-half quantisation scale. Dump every split tile's scale
 before calling the split exact again; until then it stays off and its 3.33 ms is not counted.
 
+## Post-reboot state (must be re-established before any absolute number)
+
+- The board rebooted; clocks are **unpinned** again (`npu/min_freq` 300 MHz, `ddr` 528 MHz, `policy6`
+  `ondemand`). Run `sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh` and re-check before
+  quoting a ms/token figure. The bitwise gate is clock-independent and passes (`8ea1b032100af4d4`).
+- `tinygrad/runtime/ops_rockchip.py` came back from the reboot with NUL bytes; restored from HEAD,
+  compiles, and `smoke_matmul` prints `max_abs_err=0.0000`. Every `.py` was scanned for NUL bytes:
+  none remain.
+
+## The one untried device lever, and why it is not run casually
+
+The 4096 row is the only slow one, and it is also the only row where each of 3 cores gets a narrow
+column slice (864/864/832). Two cores would give 1280 each. `_matmul_parts` rejects 2 and collapses
+it to a single part, so the experiment needs the guard relaxed **and** `RockchipMatmul.prepare`
+changed, which hardcodes `3` for the unfused path. That is a **new submit geometry** on a driver
+that answers an invalid submit with `soft reset, num: 6` and, twice today, a reboot. Do not run it
+without an explicit decision to accept that risk; if it is run, keep it on the standalone probe,
+verify the task count against the core mask first, and re-run the smoke test afterwards.
+
 **Hardware constraint:** keep `k≤4096` per submitted tile; `ffn_down` at logical `k=9216` stays
 tiled. Do not submit `k=9216` or reopen the task-width sweep.

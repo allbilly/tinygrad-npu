@@ -50,7 +50,9 @@ x = Tensor(((rng.standard_normal((1, K)) * 0.5).astype(np.float32))).contiguous(
 
 CORES = int(os.getenv("CORES", "3"))
 print(f"cores {CORES}", flush=True)
-unfused = TinyJit(lambda: NL.packed_matmul_int8(x, codes, scales, N, DEVNAME, cores=CORES))
+# The unfused path hardcodes 3 cores in RockchipMatmul.prepare, so it stays at 3; only the fused
+# arm takes the experimented core count.
+unfused = TinyJit(lambda: NL.packed_matmul_int8(x, codes, scales, N, DEVNAME, cores=3))
 fused = TinyJit(lambda: NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1, cores=CORES))
 for _ in range(3):
     unfused().realize(); fused().realize()
