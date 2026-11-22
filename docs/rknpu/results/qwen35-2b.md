@@ -7,10 +7,11 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 
 | | ours | reference |
 | --- | --: | --: |
-| ms/token, 63 intervals, official 3+3 | **68.772** (68.795 / 68.763 / 68.772) | 68.95 (reproduced) |
+| ms/token, 63 intervals, official 3+3 | **68.77-68.87** (68.858 / 68.865 / 69.140 last run) | 68.95 (reproduced) |
+| TTFT, 128-token prompt | **512.3** (511.6 / 512.5 / 512.3) | 478.85 (reproduced); 544.88 published |
 | ms/token, ABBA arms (6 rounds) | median 68.99 (68.80-69.44) | median 68.86 (68.69-70.60) |
 | paired ABBA, ours/reference | **1.0016** (+0.16%, 0.13 ms) over 11 usable pairs, 2/11 favour ours | — |
-| campaign start -> now | 77.01 -> 68.77 (**-10.7%**) | — |
+| campaign start -> now | decode 77.01 -> 68.77 (**-10.7%**); prefill 905.4 -> 512.3 (**-43%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
 DDR 2112 MHz, CPU4/6 2256000), affinity [4,5,6,7], 2 warm-ups + 3 measured trials. The reference is
@@ -66,6 +67,50 @@ the executor **inside** the timer. Its scan row read 107.9 us/call; the same cal
 replay path and 71 us of that is the scan's own dispatch. Its `E_16_32_4` row read 26.5 us against
 the reference's 11.7, which was a protocol difference, not a kernel difference. Every number in that
 table has been replaced by the replay-path row above.
+
+## Prefill: 905 -> 512 ms, and it was missing transforms, not a kernel
+
+Prefill was 905.4 ms against the reference's 478.85, and our own phase line said only ~0.2 s of it was
+NPU. The per-call-site ledger on one prefill (`probe_prefill_sites.py`) put numbers on that:
+
+| class | ours (before) | reference | |
+| --- | --: | --: | --- |
+| device submit, 131 calls | 152.4 | 152.3 | **parity** |
+| host | 756 | 311.3 | **+445** |
+
+Four rows carried 503 ms of the 756, each about 7x the reference's per-call cost on the *same kernel
+name*, because `THREAD_SPLIT` only contained **decode** shapes — the prefill names are different, so
+they ran serially on one core:
+
+| kernel | ours | per call | reference | per call |
+| --- | --: | --: | --: | --: |
+| `E_128_1536_4` (swiglu, float4) | 222.0 | 9.25 ms | folded into swiglu_pack | — |
+| `E_16_32_32_4_4` (Q8 block dequant) | 143.8 | 4.0 ms | 38.4 | 0.53 ms |
+| `E_128_4_32_4_4` (fp16 out) | 69.7 | 3.87 ms | — | — |
+| `E_16_32_128_4` | 67.4 | 3.75 ms | 17.5 | 0.49 ms |
+
+Nine names were added, each verified on its captured source to store `val0` indexed by the split
+variable (`r_128_512_4` at the row loop, where each row owns its output and its `buf0` accumulator;
+`E_131_1536_4` at 131 iterations, which the transform partitions 32/33/33/33):
+
+```
+prefill, one 128-token pass      before    after
+wall                             913.5     509.3 ms
+  E_128_1536_4                   222.0      55.9
+  E_16_32_32_4_4                 143.8      36.5
+  E_128_4_32_4_4                  69.7      17.7
+  E_16_32_128_4                   67.4      17.1
+  device submit                  152.4     151.7   (reference 152.3)
+official 3+3 TTFT                905.4     512.3   (reference 478.85, published 544.88)
+```
+
+Arithmetic is unchanged: the 63-token greedy sequence is **identical** to the pre-change run, which
+gates prefill too because the decode sequence depends on the prefill's KV cache (`problems: []`).
+
+What is left in prefill is 33.5 ms, and the last ledger says where: host is 351.7 against the
+reference's 311.3, of which the fused call's own host work is **55.4 ms** (quantise 11.5, dequantise
+29.7, two cache syncs 14.2 across 131 calls and 262 ioctls) against the reference's 13.0 ms of
+dequantise. Device is at parity, so no further prefill gain is a GEMM question.
 
 ## The three host fixes, all verified
 

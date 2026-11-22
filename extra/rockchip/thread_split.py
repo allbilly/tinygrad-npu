@@ -70,6 +70,26 @@ THREAD_SPLIT: dict[str, int] = {
   # E_512_4: single Lidx0(512) writing float4 at val0 + Lidx0*4. Both write disjoint outputs.
   "E_16_32_4": 1,
   "E_512_4": 0,
+  # E_6144_4 is the concat/zero-pad of the 3-chain gate/up output: four disjoint 6144-float stores
+  # per iteration (val1+Lidx1, +6144, +12288, +18432) and a read-only scalar flag, so a split over
+  # Lidx1 is exact by construction. It is NOT pooled today and measures 17.1 us/call in-model for
+  # 196 KB of traffic (11.5 GB/s, a single-core stream); the reference's same row is 12.8. 18 calls.
+  "E_6144_4": 0,
+
+  # Prefill shapes. Decode was the only phase with entries here, so the 128-token prefill ran every
+  # one of these serially on one core: 0.9 s wall with only 0.2 s in the NPU, against the reference's
+  # 479 ms for the same prompt. Loop index and disjointness checked on the captured source in
+  # docs/rknpu/results/qwen35-2b-src/: every store writes val0 indexed by the split variable.
+  "E_128_1536_4": 0,       # 128 x 1536 float4 swiglu: store at val0 + Lidx0*6144 + Lidx1*4
+  "E_16_32_32_4_4": 1,     # Q8 block dequant: store at val0 + (Lidx0<<14) + (Lidx1<<9) + ...
+  "E_128_4_32_4_4": 0,     # fp16 output: store at val0 + ... + (Lidx0<<11)
+  "E_16_32_128_4": 1,      # store at val0 + (Lidx0<<14) + (Lidx1<<9) + Lidx2 + ...
+  "E_32_512_4_4": 0,       # 32 x 512, store at val0 + alu(Lidx0)
+  "E_65536_4": 0,          # single 65536 loop, four-way-add store at val0 + Lidx0*4
+  "r_128_512_4": 0,        # row norm: 128 rows, each owns val0[Lidx1] and its own buf0 accumulator
+  "E_131_1536_4": 0,       # 131 x 1536 (131 is not divisible by 4; the transform partitions by
+                           # n*group/threads, so the groups get 32/33/33/33)
+  "E_128_16_32_4": 0,      # store at val0 + (Lidx0<<11) + (Lidx1<<7) + ...
   # E_64_32_64_4: stores to val2 + (Lidx1_0<<13) + (Lidx1_1<<8) + (Lidx2<<2), unique per iteration.
   "E_64_32_64_4": 0,
   "E_8192_3": 0,           # 8192 disjoint triples; 8.8 -> 7.3 us (1.21x)
