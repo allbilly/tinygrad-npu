@@ -84,6 +84,28 @@ fire at **16 sites** on the captured source (`qwen35-2b-src/E_16_32_4.c`), bit-e
 Census: 26.5 -> **18.7 us/call**; in-model 69.42 -> **69.36** with identical ids. Loop 0 pairs worse
 with the rewrite (69.49), so loop 1 stays.
 
+### The scan's true share: 3.16 ms, not 1.94 (ablation)
+
+The census's per-call timers understate the scan. Ablating it (stub returning zeros, same call
+sites, `probe_scan_ablate.py`):
+
+```
+baseline    median 68.95 ms   [68.96, 68.93, 69.03, 68.95, 68.93]
+scan no-op  median 65.80 ms   [65.94, 66.87, 65.78, 65.79, 65.80]
+scan share +3.16 ms/step      (census said 1.94)
+```
+
+Per call that is **176 us against the reference's 88.7** — a factor of two — and the reference's row is
+**1.60 ms/step**. So the scan is the largest remaining row by a wide margin: **1.56 ms**, more than
+the 0.4 ms the wall gap implies, and the difference must be coming from somewhere else in our favour.
+
+**The source is identical and the dispatch is excluded.** `recurrent.c` is byte-identical (491 lines,
+empty diff), the pool handshake is 61 us, and sending the scan through `AttentionPool` changes the
+step by 0.2 ms at most. A 2x per-call difference with the same source, the same 18 calls and the same
+4-way split is not explained by anything measured here; the next instrument would be `clock_gettime`
+inside `cpu_gated_delta_scan_part` per head, in-model, to see whether our heads take twice as long or
+whether some calls are running more than once.
+
 ### Why the scan is still 18% behind, with the same source
 
 `diff` of the two `recurrent.c` files is **empty** (491 lines each). The difference is dispatch: the
