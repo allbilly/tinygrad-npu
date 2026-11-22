@@ -973,11 +973,18 @@ class Transformer:
     self.prefill_jit = TinyJit(self.forward)
     self.rollout_jit = TinyJit(self.forward)
 
+  def _embed(self, t:Tensor) -> Tensor:
+    """Packed-Q8 row lookup when the checkpoint bytes are live, else the generic embedding."""
+    pe = getattr(self, "embedding_packed", None)
+    if pe is not None and t.device == "CPU" and t.dtype is dtypes.int and 1 <= t.numel() <= 512:
+      return pe(t)
+    return self.token_embd(t)
+
   def forward(self, tokens:Tensor, temperature:Tensor, *start_pos:int|UOp, embd:Tensor|None=None) -> Tensor:
     # `embd` lets the caller supply the already-gathered embedding row, so the O(vocabulary)
     # lookup (`nn/_embedding_fwd`) is replaced by a 0.02 ms native gather outside the captured graph.
     t = tokens.to(self.token_embd.weight.device)
-    x = (self.token_embd(t) if embd is None else embd.to(t.device)).float()  # (B, T, D)
+    x = (self._embed(t) if embd is None else embd.to(t.device)).float()  # (B, T, D)
     if (hc:=self.config.hc) is not None: x = x.unsqueeze(2).expand(*x.shape[:2], hc.count, x.shape[-1]).contiguous()
     elif self.config.attn_res_block_size: x = x.unsqueeze(2)
     idx_mask = None
@@ -1162,6 +1169,23 @@ class Transformer:
       for s in (params:=nn.state.get_parameters(model)): s.replace(s.contiguous())
       Tensor.realize(*params)
     if config.ple is not None: model.blk[config.ple.layer].ple.table = GGUFPackedTable(unwrap(ple_entry))
+    # The shipped `nn.Embedding` path is O(vocabulary) (tinygrad `_embedding_fwd`); when the
+    # checkpoint's Q8_0 bytes are available, read only the requested rows instead. Bitwise identical
+    # (checked against token 1234 of the 2B: max|diff| 0.0) and ~500x cheaper per decode step.
+    model.embedding_packed = None
+    if (e := entries.get('token_embd.weight')) is not None and e[2] == 8 and Device.DEFAULT == 'CPU':
+      # Two import paths: harnesses that put extra/rockchip first on sys.path cannot see the
+      # `extra.` package (same reason attn_native has both). A bare except here silently disabled
+      # the whole path once, so only ImportError is caught.
+      try:
+        from extra.rockchip.embedding_native import PackedQ8Embedding
+      except ImportError:
+        try:
+          from embedding_native import PackedQ8Embedding
+        except ImportError:
+          PackedQ8Embedding = None
+      if PackedQ8Embedding is not None:
+        model.embedding_packed = PackedQ8Embedding(e[0].to('CPU').realize(), *e[1])
     return model, kv
 
   @staticmethod

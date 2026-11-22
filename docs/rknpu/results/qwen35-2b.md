@@ -7,10 +7,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 
 | | ours (before) | ours (now) | reference |
 | --- | --: | --: | --: |
-| ms/token, 63 intervals, ctx 512 | 77.01 | **70.13** | 68.95 |
+| ms/token, 63 intervals, ctx 512 | 77.01 | **69.53-69.77** | 68.95 |
 | device (submit) | 61.62 | 61.65 | 61.77 |
-| host | 15.2 | 8.5 | 6.80 |
-| tok/s | 12.99 | 14.26 | 14.50 |
+| host | 15.2 | **6.95** | 6.80 |
+| tok/s | 12.99 | 14.35-14.39 | 14.50 |
 
 Protocol: 128-prompt, 63 decode intervals (matching the reference's 64-token row), context 512,
 pinned clocks, affinity [4,5,6,7]. Ours from `qwen35-2b-63step*` reports; the reference from its own
@@ -43,23 +43,31 @@ Generated ids are identical between steps 1→2 and 2→3, so the two splits are
 (attention) flips one greedy token at index 1; the kernel matches float64 to 6e-08, so that flip is
 an fp32 near-tie, not a defect.
 
-## What is left: +1.26 ms
+4. **Packed-Q8 embedding** (`extra/rockchip/embedding_native.py`): the shipped `nn.Embedding` path
+   is tinygrad's O(vocabulary) `_embedding_fwd`, which the census attributed 1.25 ms/token to. The new
+   kernel reads the checkpoint's Q8_0 bytes directly (`table + token*(width/32)*34`, 34-byte blocks)
+   and writes only the requested rows; bitwise identical to the old path (`max|diff| 0.0`), ids
+   unchanged, and it removes `E_64_32_64_4` from the graph (`rockchip_q8_embed_1_2048` replaces it).
+   **−0.60 ms** (69.53 / 69.77 across two runs). The 4B gate still passes with it enabled
+   (`8ea1b032100af4d4`), so the 4B gets it too.
+
+## What is left: +0.6-0.8 ms
 
 | row | ours | reference | delta |
 | --- | --: | --: | --: |
-| `E_16_32_4` (36 calls) | 0.85 | 0.42 | +0.43 |
-| scan (18 calls) | 1.86 | 1.60 | +0.26 |
+| `E_16_32_4` (36 calls) | 0.96 | 0.42 | +0.54 |
+| scan (18 calls) | 1.94 | 1.60 | +0.34 |
 | `r_16_32_4` (54) | 0.63 | 0.42 | +0.21 |
 | `E_512_4` (127) | 0.83 | 0.68 | +0.15 |
 | `r_512_4_64_4` (1) | 0.26 | 0.12 | +0.14 |
 | `E_6144_4` (18) | 0.33 | 0.23 | +0.10 |
-| `E_2048_3` (24) | 0.54 | — (its swiglu 0.89) | −0.35 |
+| `E_2048_3` (24) | 0.55 | — (its swiglu 0.89) | −0.34 |
+| `rockchip_attn_1_512` (6) | 0.45 | 0.51 | −0.06 |
+| `rockchip_q8_embed` (1) | ~0.00 | 0.00 | 0 |
 
-The single biggest remaining item is structural: the reference has a **token-input Q8 embedding
-kernel** (`cpu_packed_q8_embedding`, 1 call, **2.2 us**) selected by `ONPU_CPU_TOKEN_INPUTS=1`. Our
-tree has no such kernel; it runs an in-graph O(vocab) mask (`E_64_32_64_4`, now 0.5 ms after the
-split) and `--embd` is *worse* (81.10 ms) because the host-side row tensor deoptimises the replay
-path. Porting the reference's gather is the next lever and should be worth ~0.5-1.0 ms.
+Host is now 6.95 against the reference's 6.80, so the structural gap is closed; what remains is
+per-call efficiency on two ops. `E_16_32_4` is 26.5 us against the reference's 11.7 for the same 36
+calls, and the pooled scan is 107.9 against 88.7 us. Neither is a graph difference any more.
 
 ## Negative results
 
