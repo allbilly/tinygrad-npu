@@ -1,5 +1,8 @@
 # Audit: `plan.md` and `docs/rknpu/results/ref-kernels/FINDINGS.md`
 
+> Historical review, written before the CBUF `0x48 -> 0xb1` fix. Current decode: **151.789 ms/token** (matched 2+5), faster than the reference's 153.451; see `../target-provenance.md` and `../single-submit-4096.md`.
+
+
 Read-only, adversarial audit. No NPU benchmark was run, `tinygrad` was not imported, and no
 source-of-truth file was edited. Every figure below was re-derived from an artefact in the tree; where
 a figure is not derivable from a named artefact, the finding says so.

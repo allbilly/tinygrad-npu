@@ -1,5 +1,8 @@
 # Audit — the shape table that a decode-gap plan is being built on
 
+> Historical review, written before the CBUF `0x48 -> 0xb1` fix. Current decode: **151.789 ms/token** (matched 2+5), faster than the reference's 153.451; see `../target-provenance.md` and `../single-submit-4096.md`.
+
+
 Read-only audit. No benchmark was run, the NPU was not opened, and no source-of-truth file was edited.
 
 Targets:

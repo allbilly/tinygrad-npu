@@ -1,5 +1,8 @@
 # Audit: `mistake.md` M116-M132, Recurrences, Guards
 
+> Historical review, written before the CBUF `0x48 -> 0xb1` fix. Current decode: **151.789 ms/token** (matched 2+5), faster than the reference's 153.451; see `../target-provenance.md` and `../single-submit-4096.md`.
+
+
 Read-only audit. Scope: `mistake.md` lines 2635-3142. Artefacts consulted: the files named in the
 brief, plus `plan.md`, `docs/rknpu/results/delta-rows.md`, `docs/rknpu/results/steady-split-clean/report.json`,
 `docs/rknpu/results/steady-census-plain.log`, `docs/rknpu/results/ref-sources-generated/`,

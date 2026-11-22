@@ -1,0 +1,11 @@
+error: Analysis failed
+code: invalid_request
+category: invalid_input
+message: "Expected an Evidence bundle with records and manifest arrays, but this JSON is one Evidence record (ev_f152a2f8d6c8b83ca8a3c806028b301e9fcb74d237e17f80b20898f223aaf830). Export a session bundle with the MCP export_evidence_bundle tool and supply that file."
+retryable: true
+remediation:
+  action: "Expected an Evidence bundle with records and manifest arrays, but this JSON is one Evidence record (ev_f152a2f8d6c8b83ca8a3c806028b301e9fcb74d237e17f80b20898f223aaf830). Export a session bundle with the MCP export_evidence_bundle tool and supply that file."
+details:
+  operation: read
+  reason: wrong-kind
+  path: /home/orangepi/pr/tinygrad/docs/rknpu/results/rea-evidence/art-test.json

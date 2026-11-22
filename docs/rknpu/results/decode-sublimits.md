@@ -1,7 +1,10 @@
 # Decode: where 307 submits and 825 tasks per token come from, and what merging them is worth
 
-> **307-submit basis.** The body's step times (311-365 ms) and 307 submits are historical. Current:
-> 157.55 (7-step) / 158.021 (3+3) vs 153.451, 203 submits/token, one row at +4.90 ms.
+> **307-submit basis.** The body's step times (311-365 ms) and 307 submits are historical. **Current:
+> 151.79 ms/token (6.5881 tok/s) on the 7-step protocol and 151.91 on 64-token 3+3, against the
+> reproduced reference's 153.451 and 157.344 respectively**, 203 submits/token (`cbuf-fix-7step`,
+> `cbuf-fix-64tok`; `decomposition-inmodel.md`). No row carries a deficit any more: `2560x4096` is
+> 340.2 us against the reference's 352.3.
 
 *Citations to `split/FINDINGS.md`, `doc-audit.md` or `audit-refdoc.md` resolve via git history; those files were deleted in the docs cleanup because their conclusions were superseded.*
 
@@ -13,9 +16,9 @@ labelled *derived*; values with no artifact are labelled *unmeasured*.
 Headline (historical): the 307 submits are accounted for by the weight stream in this capture, and
 the device reads 29.3 GB/s of a 33.79 GB/s bus. **The merge was subsequently implemented and
 measured**: 259 -> 203 submits, **-2.484 ms** against a valid control (`steady-nofuse4` 160.505 vs
-`steady-fused2` 158.021), and the remaining gap is one submit-side row (`2560x4096`, +4.90 ms). The
-conclusion that merging is not the lever is **withdrawn**; the submit-cost fit and per-kernel rows
-remain historical measurements of the 307-submit tree.
+`steady-fused2`) on the tree as it stood then. The conclusion that merging is not the lever is
+**withdrawn**; the submit-cost fit and per-kernel rows below are historical measurements of the
+307-submit tree, and the current tree's row-level position is in `decomposition-inmodel.md`.
 
 ---
 
@@ -108,21 +111,30 @@ function and differ only in the parameter block. "Device ms" is *derived* from t
 at k=4096 (8 and 3 points), with `n=32` from the measured minimum task (0.0245 ms), the k=1024 tile
 scaled by bytes, and the 24576-wide head chunk as 3 cores x 8192 columns each.
 
-| program | Linears it serves | count | tasks | share of 307 | device ms (derived) |
+**The `2560x4096` row is measured, not derived, and it is no longer the limit.** Its fits were
+taken over a capture that ran the row at the pre-fix `0x48` CBUF (397.8 / 398.6 us/call), which
+projected 39.6 ms for its 96 calls. After the `0xb1` fix it is **340.2 us/call**, i.e.
+96 x 340.2 = **32.7 ms**, and against the reference's 352.3 us it is 1.16 ms **ahead**
+(`cbuf-340-replicate.log`; `decomposition-inmodel.md` §3-§4; M163, M164). The table below uses that
+measured value; every other row is the original fit, unchanged, because the fix is
+`m==1, k=4096` only and touches no other geometry.
+
+| program | Linears it serves | count | tasks | share of 307 | device ms |
 | --- | --- | --: | --: | --: | --: |
 | `rockchip_linear_1_8192_2560` | 24 GDN `attn_qkv` | 24 | 72 | 7.8% | 16.6 |
 | `rockchip_linear_1_4096_2560` | 24 GDN `attn_gate` | 24 | 72 | 7.8% | 8.7 |
 | `rockchip_linear_1_32_2560` | 24 `ssm_alpha` + 24 `ssm_beta` (1 core each) | 48 | 48 | 15.6% | 1.2 |
-| `rockchip_linear_1_2560_4096` | 24 `ssm_out` + 8 `attn_output` + `ffn_down` k=0 and k=4096 in 32 blocks | 96 | 288 | 31.3% | 39.6 |
+| `rockchip_linear_1_2560_4096` | 24 `ssm_out` + 8 `attn_output` + `ffn_down` k=0 and k=4096 in 32 blocks | 96 | 288 | 31.3% | **32.7** measured |
 | `rockchip_linear_1_9216_2560` | `ffn_gate` + `ffn_up` in all 32 blocks | 64 | 192 | 20.8% | 49.5 |
 | `rockchip_linear_1_2560_1024` | `ffn_down` k=8192 tile, all 32 blocks | 32 | 96 | 10.4% | 3.7 |
 | `rockchip_linear_1_10240_2560` | 8 attention `qkv` (fused) | 8 | 24 | 2.6% | 6.8 |
 | `rockchip_linear_1_24576_2560` | 10 head chunks of 24576 columns | 10 | 30 | 3.3% | 20.7 |
 | `rockchip_linear_1_2560_2560` | head tail, 2560 columns | 1 | 3 | 0.3% | 0.2 |
-| **total** | 233 Linears | **307** | **825** | **100%** | **147.1** |
+| **total** | 233 Linears | **307** | **825** | **100%** | **140.2** |
 
-Derived device time sums to **147.1 ms against the measured 143.3 ms** (`decode_npu_ms_per_token`,
-`prof-merged/report.json`) — +2.7%, inside the fits' accuracy at the extrapolated shapes. The
+Device time sums to **140.2 ms against the measured 143.3 ms** of this 307-submit capture
+(`decode_npu_ms_per_token`, `prof-merged/report.json`) — -2.2%, the measured row pulled down the fits'
+slight overestimate at the extrapolated shapes. The
 conclusion that matters: the 143.3 ms is the **weight stream**, `4.205 GB / 143.3 ms = 29.3 GB/s`
 against a 33.79 GB/s DDR ceiling and the fit's own 31.93 GB/s at these shapes.
 
@@ -189,8 +201,9 @@ three tasks inside a single submit. The only remaining merge is *across* Linears
 **Bound.** Take the whole submit count to 1: 306 x 0.034 = **10.4 ms** of device, plus at most
 306 x 0.06 ms of host (~18 ms) even if every submit's sync pair and C call cost 60 us. That is
 **<=28 ms of a 316-365 ms step (+9%)**. Decode cannot reach 6.5 tok/s by merging submits, and the
-measured device time already equals `bytes / bandwidth` to within 3%. The 2.1x decode gap is not in the
-submit count — it is in the **~170-220 ms outside the submit ioctl**:
+measured device time already equals `bytes / bandwidth` to within 3%. In the 307-submit tree the 2.1x
+decode gap was not in the submit count — it was in the **~170-220 ms outside the submit ioctl**
+(historical; the current tree's split is in `decomposition-inmodel.md`):
 
 | | ours | reference | source |
 | --- | --: | --: | --- |

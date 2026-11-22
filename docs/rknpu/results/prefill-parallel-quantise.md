@@ -33,9 +33,11 @@ The target is 1,200 ms, so this meets it **on the median by 1.13 ms**, and one o
 | --- | --: | --: | --: | --: | --: |
 | TTFT, 128 tokens | **1,198.87 ms** | 1,263.09 ms | 2,068.88 ms | −64.22 ms (1.054x) | −870.01 ms (1.726x) |
 | prefill proxy | **106.79 tok/s** | 101.34 tok/s | 61.87 tok/s | 1.054x | 1.726x |
-| decode | 4.57-5.07 tok/s (varies run to run) | 6.48 tok/s | 6.22 tok/s | **0.71-0.78x** | **0.73-0.82x** |
+| decode | **6.5881 tok/s (151.789 ms/token, matched 2+5)** | 6.5167 tok/s | 6.22 tok/s | **1.011x** | **1.059x** |
 
-Decode is still behind both. Prefill is ahead of the reference and of RKLLM.
+Decode now leads both on the matched protocol; the 4.57-5.07 tok/s row it replaces was a different,
+earlier path, not the matched 2+5 protocol (`target-provenance.md` keeps the protocols apart). Prefill
+is ahead of the reference and of RKLLM.
 
 Clock basis, because it decides which way a gap moves:
 

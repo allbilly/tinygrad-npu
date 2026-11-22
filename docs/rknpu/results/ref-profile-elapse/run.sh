@@ -25,6 +25,7 @@ export DEV=CPU HALF=1 JIT=1 CAPTURING=1 PARALLEL=0 PROFILE=0 VIZ=0 DEBUG=0
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="/home/orangepi/pr/tinygrad/extra/rockchip/ref_probe_site:$TREE"
 export ELAPSE_OUT="/home/orangepi/pr/tinygrad/docs/rknpu/results/ref-profile-elapse/elapse.json"
+export SMAPS_OUT="/home/orangepi/pr/tinygrad/docs/rknpu/results/ref-profile-elapse/smaps.json"
 export ONPU_BENCHMARK_CHECKPOINT_SHA256=10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1
 export ONPU_CPU_DECODE_POOL=0 ONPU_CPU_GQA_PREFILL=0 ONPU_CPU_PREFILL_LAYOUT=1
 export ONPU_CPU_TOKEN_INPUTS=1 ONPU_EXP2_FAST_PATH=1 ONPU_FFN_PACKED_UPLOAD=1

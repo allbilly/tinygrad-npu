@@ -62,9 +62,9 @@ difference is the only place the reference is still ahead.
 ## What this retires
 
 - "The reference's in-model 340-346 µs is unexplained": it was `0xb1` against our `0x48`. The
-  standalone probe read 397 in *both* trees because both were measured through a path that produced
-  `0x48` for 864-wide parts; the reference's own parts are 1024/1024/512, so all of its parts hit
-  `0xb1`.
+  standalone probe read ~397 in *this* tree because it ran the same 864-wide parts that fell through
+  to `0x48`; the reference runs the **same** parts and reaches `0xb1` through its narrow-width clause
+  plus `ONPU_INT8_DECODE_NARROW_CBUF=1` (M164).
 - The core-count, page-size, domain, contiguity and padding negatives below still stand, but they were
   all searching for a difference that was in one register field.
 - The K-split work is unaffected: it remains unshippable (repack changes logits, M162) and, with this

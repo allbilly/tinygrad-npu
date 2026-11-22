@@ -1,0 +1,63 @@
+
+void E_16_32_2_4(float* restrict data0_4096, float* restrict data1_8192, float* restrict data2_16, unsigned char* restrict data3_1024, float* restrict data4_4096) {
+  for (int Lidx0 = 0; Lidx0 < 16; Lidx0++) {
+    float val0 = (*(data2_16+Lidx0));
+    for (int Lidx1_1 = 0; Lidx1_1 < 32; Lidx1_1++) {
+      int alu0 = (Lidx1_1<<2);
+      unsigned char val1 = (*(data3_1024+(alu0+1)));
+      unsigned char val2 = (*(data3_1024+(alu0+128)));
+      unsigned char val3 = (*(data3_1024+(alu0+129)));
+      unsigned char val4 = (*(data3_1024+(alu0+130)));
+      unsigned char val5 = (*(data3_1024+(alu0+131)));
+      unsigned char val6 = (*(data3_1024+(alu0+2)));
+      unsigned char val7 = (*(data3_1024+(alu0+256)));
+      unsigned char val8 = (*(data3_1024+(alu0+257)));
+      unsigned char val9 = (*(data3_1024+(alu0+258)));
+      unsigned char val10 = (*(data3_1024+(alu0+259)));
+      unsigned char val11 = (*(data3_1024+(alu0+3)));
+      unsigned char val12 = (*(data3_1024+(alu0+384)));
+      unsigned char val13 = (*(data3_1024+(alu0+385)));
+      unsigned char val14 = (*(data3_1024+(alu0+386)));
+      unsigned char val15 = (*(data3_1024+(alu0+387)));
+      unsigned char val16 = (*(data3_1024+(alu0+512)));
+      unsigned char val17 = (*(data3_1024+(alu0+513)));
+      unsigned char val18 = (*(data3_1024+(alu0+514)));
+      unsigned char val19 = (*(data3_1024+(alu0+515)));
+      unsigned char val20 = (*(data3_1024+(alu0+640)));
+      unsigned char val21 = (*(data3_1024+(alu0+641)));
+      unsigned char val22 = (*(data3_1024+(alu0+642)));
+      unsigned char val23 = (*(data3_1024+(alu0+643)));
+      unsigned char val24 = (*(data3_1024+(alu0+768)));
+      unsigned char val25 = (*(data3_1024+(alu0+769)));
+      unsigned char val26 = (*(data3_1024+(alu0+770)));
+      unsigned char val27 = (*(data3_1024+(alu0+771)));
+      unsigned char val28 = (*(data3_1024+(alu0+896)));
+      unsigned char val29 = (*(data3_1024+(alu0+897)));
+      unsigned char val30 = (*(data3_1024+(alu0+898)));
+      unsigned char val31 = (*(data3_1024+(alu0+899)));
+      unsigned char val32 = (*(data3_1024+alu0));
+      int alu1 = ((Lidx0<<9)+Lidx1_1);
+      float val33 = (*(data1_8192+(alu1+128)));
+      float val34 = (*(data1_8192+(alu1+160)));
+      float val35 = (*(data1_8192+(alu1+192)));
+      float val36 = (*(data1_8192+(alu1+224)));
+      float val37 = (*(data1_8192+(alu1+32)));
+      float val38 = (*(data1_8192+(alu1+64)));
+      float val39 = (*(data1_8192+(alu1+96)));
+      float val40 = (*(data1_8192+alu1));
+      float val41 = (*(data4_4096+(Lidx1_1+512)));
+      float val42 = (*(data4_4096+(Lidx1_1+544)));
+      int alu2 = ((Lidx0<<8)+Lidx1_1);
+      float alu3 = ((val37/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val2))+(((unsigned int)(val3))<<8u)+(((unsigned int)(val4))<<16u)+(((unsigned int)(val5))<<24u)))))))));
+      float alu4 = ((val40/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val32))+(((unsigned int)(val1))<<8u)+(((unsigned int)(val6))<<16u)+(((unsigned int)(val11))<<24u)))))))));
+      *(data0_4096+(alu2+128)) = ((val33/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val16))+(((unsigned int)(val17))<<8u)+(((unsigned int)(val18))<<16u)+(((unsigned int)(val19))<<24u)))))))));
+      *(data0_4096+(alu2+160)) = ((val34/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val20))+(((unsigned int)(val21))<<8u)+(((unsigned int)(val22))<<16u)+(((unsigned int)(val23))<<24u)))))))));
+      *(data0_4096+(alu2+192)) = ((val35/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val24))+(((unsigned int)(val25))<<8u)+(((unsigned int)(val26))<<16u)+(((unsigned int)(val27))<<24u)))))))));
+      *(data0_4096+(alu2+224)) = ((val36/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val28))+(((unsigned int)(val29))<<8u)+(((unsigned int)(val30))<<16u)+(((unsigned int)(val31))<<24u)))))))));
+      *(data0_4096+(alu2+32)) = ((alu3*val41)+(alu4*val42));
+      *(data0_4096+(alu2+64)) = ((val38/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val7))+(((unsigned int)(val8))<<8u)+(((unsigned int)(val9))<<16u)+(((unsigned int)(val10))<<24u)))))))));
+      *(data0_4096+(alu2+96)) = ((val39/val0)*((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val12))+(((unsigned int)(val13))<<8u)+(((unsigned int)(val14))<<16u)+(((unsigned int)(val15))<<24u)))))))));
+      *(data0_4096+alu2) = ((alu4*val41)-(alu3*val42));
+    }
+  }
+}

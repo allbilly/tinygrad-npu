@@ -1,7 +1,8 @@
 # Where each row of the historical 182-vs-152 table lives in the reference tree
 
 > **Pre-fusion row sources.** The 142.89 device total and 307 submits are historical. Current:
-> 141.231 vs 137.107 = +4.120 at 203 submits/token; the per-row provenance method still applies.
+> **136.224 vs 137.101 = -0.877** at 203 submits/token (`steady-census-cbuf-fix.log`); the per-row
+> provenance method still applies.
 
 ## Fork direction (corrected)
 

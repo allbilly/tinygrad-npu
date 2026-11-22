@@ -1,0 +1,75 @@
+
+void E_4_140_32_2_4_2(unsigned char* restrict args_56) {
+  int val0 = (*(((int*)(args_56))+12));
+  unsigned long val1 = (*(((unsigned long*)(args_56))+0));
+  unsigned long val2 = (*(((unsigned long*)(args_56))+1));
+  unsigned long val3 = (*(((unsigned long*)(args_56))+2));
+  unsigned long val4 = (*(((unsigned long*)(args_56))+3));
+  unsigned long val5 = (*(((unsigned long*)(args_56))+4));
+  unsigned long val6 = (*(((unsigned long*)(args_56))+5));
+  for (int Lidx1 = 0; Lidx1 < 4; Lidx1++) {
+    for (int Lidx2 = 0; Lidx2 < 140; Lidx2++) {
+      int alu0 = (Lidx2<<8);
+      _Bool alu1 = (127<Lidx2);
+      _Bool alu2 = (Lidx2<64);
+      _Bool alu3 = ((63<Lidx2)&(Lidx2<128));
+      for (int Lidx3_1 = 0; Lidx3_1 < 32; Lidx3_1++) {
+        int alu4 = (alu0+Lidx3_1+(Lidx1*35840));
+        float val7 = (*(((float*)(val2))+(alu4+128)));
+        float val8 = (*(((float*)(val2))+(alu4+160)));
+        float val9 = (*(((float*)(val2))+(alu4+192)));
+        float val10 = (*(((float*)(val2))+(alu4+224)));
+        float val11 = (*(((float*)(val2))+(alu4+32)));
+        float val12 = (*(((float*)(val2))+(alu4+64)));
+        float val13 = (*(((float*)(val2))+(alu4+96)));
+        float val14 = (*(((float*)(val2))+alu4));
+        int alu5 = ((val0<<6)+(Lidx2<<6)+Lidx3_1);
+        float val15 = (*(((float*)(val3))+(alu5+32)));
+        float val16 = (*(((float*)(val3))+alu5));
+        int alu6 = ((Lidx1<<8)+Lidx3_1+(Lidx2*10240));
+        float val17 = (alu2?*(((float*)(val4))+(alu6+9216)):0.0f);
+        float val18 = (alu2?*(((float*)(val4))+(alu6+9248)):0.0f);
+        float val19 = (alu2?*(((float*)(val4))+(alu6+9280)):0.0f);
+        float val20 = (alu2?*(((float*)(val4))+(alu6+9312)):0.0f);
+        float val21 = (alu2?*(((float*)(val4))+(alu6+9344)):0.0f);
+        float val22 = (alu2?*(((float*)(val4))+(alu6+9376)):0.0f);
+        float val23 = (alu2?*(((float*)(val4))+(alu6+9408)):0.0f);
+        float val24 = (alu2?*(((float*)(val4))+(alu6+9440)):0.0f);
+        float val25 = (alu3?*(((float*)(val5))+(alu6+-645920)):0.0f);
+        float val26 = (alu3?*(((float*)(val5))+(alu6+-645952)):0.0f);
+        float val27 = (alu3?*(((float*)(val5))+(alu6+-645984)):0.0f);
+        float val28 = (alu3?*(((float*)(val5))+(alu6+-646016)):0.0f);
+        float val29 = (alu3?*(((float*)(val5))+(alu6+-646048)):0.0f);
+        float val30 = (alu3?*(((float*)(val5))+(alu6+-646080)):0.0f);
+        float val31 = (alu3?*(((float*)(val5))+(alu6+-646112)):0.0f);
+        float val32 = (alu3?*(((float*)(val5))+(alu6+-646144)):0.0f);
+        float val33 = (alu1?*(((float*)(val6))+(alu6+-1301280)):0.0f);
+        float val34 = (alu1?*(((float*)(val6))+(alu6+-1301312)):0.0f);
+        float val35 = (alu1?*(((float*)(val6))+(alu6+-1301344)):0.0f);
+        float val36 = (alu1?*(((float*)(val6))+(alu6+-1301376)):0.0f);
+        float val37 = (alu1?*(((float*)(val6))+(alu6+-1301408)):0.0f);
+        float val38 = (alu1?*(((float*)(val6))+(alu6+-1301440)):0.0f);
+        float val39 = (alu1?*(((float*)(val6))+(alu6+-1301472)):0.0f);
+        float val40 = (alu1?*(((float*)(val6))+(alu6+-1301504)):0.0f);
+        int alu7 = ((val0<<8)+alu0+(Lidx1<<17)+Lidx3_1);
+        int alu8 = ((((val0+Lidx2+(Lidx1<<9)+2048)&4095)<<8)+Lidx3_1);
+        *(((__fp16*)(val1))+(alu7+128)) = ((__fp16)(val7));
+        *(((__fp16*)(val1))+(alu7+160)) = ((__fp16)(val8));
+        *(((__fp16*)(val1))+(alu7+192)) = ((__fp16)(val9));
+        *(((__fp16*)(val1))+(alu7+224)) = ((__fp16)(val10));
+        *(((__fp16*)(val1))+(alu7+32)) = ((__fp16)(((val11*val16)+(val14*val15))));
+        *(((__fp16*)(val1))+(alu7+64)) = ((__fp16)(val12));
+        *(((__fp16*)(val1))+(alu7+96)) = ((__fp16)(val13));
+        *(((__fp16*)(val1))+alu7) = ((__fp16)(((val14*val16)-(val11*val15))));
+        *(((__fp16*)(val1))+(alu8+128)) = ((__fp16)((val21+val28+val36)));
+        *(((__fp16*)(val1))+(alu8+160)) = ((__fp16)((val22+val27+val35)));
+        *(((__fp16*)(val1))+(alu8+192)) = ((__fp16)((val23+val26+val34)));
+        *(((__fp16*)(val1))+(alu8+224)) = ((__fp16)((val24+val25+val33)));
+        *(((__fp16*)(val1))+(alu8+32)) = ((__fp16)((val18+val31+val39)));
+        *(((__fp16*)(val1))+(alu8+64)) = ((__fp16)((val19+val30+val38)));
+        *(((__fp16*)(val1))+(alu8+96)) = ((__fp16)((val20+val29+val37)));
+        *(((__fp16*)(val1))+alu8) = ((__fp16)((val17+val32+val40)));
+      }
+    }
+  }
+}

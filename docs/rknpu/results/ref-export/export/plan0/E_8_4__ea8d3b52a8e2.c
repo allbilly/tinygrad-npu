@@ -1,0 +1,56 @@
+typedef float float4 __attribute__((aligned(16),ext_vector_type(4)));
+void E_8_4(float* restrict data0_32, float* restrict data1_12352) {
+  for (int Lidx0 = 0; Lidx0 < 8; Lidx0++) {
+    int alu0 = (Lidx0<<2);
+    float4 val0 = (*((float4*)((data1_12352+(alu0+12288)))));
+    __fp16 alu1 = (((__fp16)(val0[0]))*((__fp16)(-1.4423828125f)));
+    _Bool alu2 = (alu1!=alu1);
+    __fp16 alu3 = ((alu1!=((__fp16)(-__builtin_inff())))?alu1:((__fp16)(0.0f)));
+    __fp16 alu4 = (alu2?((__fp16)(0.0f)):alu3);
+    __fp16 alu5 = ((alu1!=((__fp16)(__builtin_inff())))?alu4:((__fp16)(0.0f)));
+    __fp16 alu6 = ((alu5<((__fp16)(0.0f)))?((__fp16)(-0.5f)):((__fp16)(0.5f)));
+    short cast0 = ((short)((alu5+alu6)));
+    __fp16 alu7 = (((__fp16)(val0[1]))*((__fp16)(-1.4423828125f)));
+    _Bool alu8 = (alu7!=alu7);
+    __fp16 alu9 = ((alu7!=((__fp16)(-__builtin_inff())))?alu7:((__fp16)(0.0f)));
+    __fp16 alu10 = (alu8?((__fp16)(0.0f)):alu9);
+    __fp16 alu11 = ((alu7!=((__fp16)(__builtin_inff())))?alu10:((__fp16)(0.0f)));
+    __fp16 alu12 = ((alu11<((__fp16)(0.0f)))?((__fp16)(-0.5f)):((__fp16)(0.5f)));
+    short cast1 = ((short)((alu11+alu12)));
+    __fp16 alu13 = (((__fp16)(val0[2]))*((__fp16)(-1.4423828125f)));
+    _Bool alu14 = (alu13!=alu13);
+    __fp16 alu15 = ((alu13!=((__fp16)(-__builtin_inff())))?alu13:((__fp16)(0.0f)));
+    __fp16 alu16 = (alu14?((__fp16)(0.0f)):alu15);
+    __fp16 alu17 = ((alu13!=((__fp16)(__builtin_inff())))?alu16:((__fp16)(0.0f)));
+    __fp16 alu18 = ((alu17<((__fp16)(0.0f)))?((__fp16)(-0.5f)):((__fp16)(0.5f)));
+    short cast2 = ((short)((alu17+alu18)));
+    __fp16 alu19 = (((__fp16)(val0[3]))*((__fp16)(-1.4423828125f)));
+    _Bool alu20 = (alu19!=alu19);
+    __fp16 alu21 = ((alu19!=((__fp16)(-__builtin_inff())))?alu19:((__fp16)(0.0f)));
+    __fp16 alu22 = (alu20?((__fp16)(0.0f)):alu21);
+    __fp16 alu23 = ((alu19!=((__fp16)(__builtin_inff())))?alu22:((__fp16)(0.0f)));
+    __fp16 alu24 = ((alu23<((__fp16)(0.0f)))?((__fp16)(-0.5f)):((__fp16)(0.5f)));
+    short cast3 = ((short)((alu23+alu24)));
+    short alu25 = (cast0>>((short)(1)));
+    __fp16 alu26 = (alu5-((__fp16)(cast0)));
+    __fp16 alu27 = (((alu1<((__fp16)(23.0f)))!=1)?((__fp16)(__builtin_inff())):(((((((((((((((__fp16)(0.00015354156494140625f))*alu26)+((__fp16)(0.001338958740234375f)))*alu26)+((__fp16)(0.00962066650390625f)))*alu26)+((__fp16)(0.055511474609375f)))*alu26)+((__fp16)(0.240234375f)))*alu26)+((__fp16)(0.693359375f)))*alu26)+((__fp16)(1.0f)))*__builtin_bit_cast(__fp16, (short)(((alu25+((short)(15)))<<((short)(10)))))*__builtin_bit_cast(__fp16, (short)((((cast0-alu25)+((short)(15)))<<((short)(10)))))));
+    __fp16 alu28 = ((alu1<((__fp16)(-22.0f)))?((__fp16)(0.0f)):alu27);
+    __fp16 alu29 = (alu2?((__fp16)(__builtin_nanf(""))):alu28);
+    short alu30 = (cast1>>((short)(1)));
+    __fp16 alu31 = (alu11-((__fp16)(cast1)));
+    __fp16 alu32 = (((alu7<((__fp16)(23.0f)))!=1)?((__fp16)(__builtin_inff())):(((((((((((((((__fp16)(0.00015354156494140625f))*alu31)+((__fp16)(0.001338958740234375f)))*alu31)+((__fp16)(0.00962066650390625f)))*alu31)+((__fp16)(0.055511474609375f)))*alu31)+((__fp16)(0.240234375f)))*alu31)+((__fp16)(0.693359375f)))*alu31)+((__fp16)(1.0f)))*__builtin_bit_cast(__fp16, (short)(((alu30+((short)(15)))<<((short)(10)))))*__builtin_bit_cast(__fp16, (short)((((cast1-alu30)+((short)(15)))<<((short)(10)))))));
+    __fp16 alu33 = ((alu7<((__fp16)(-22.0f)))?((__fp16)(0.0f)):alu32);
+    __fp16 alu34 = (alu8?((__fp16)(__builtin_nanf(""))):alu33);
+    short alu35 = (cast2>>((short)(1)));
+    __fp16 alu36 = (alu17-((__fp16)(cast2)));
+    __fp16 alu37 = (((alu13<((__fp16)(23.0f)))!=1)?((__fp16)(__builtin_inff())):(((((((((((((((__fp16)(0.00015354156494140625f))*alu36)+((__fp16)(0.001338958740234375f)))*alu36)+((__fp16)(0.00962066650390625f)))*alu36)+((__fp16)(0.055511474609375f)))*alu36)+((__fp16)(0.240234375f)))*alu36)+((__fp16)(0.693359375f)))*alu36)+((__fp16)(1.0f)))*__builtin_bit_cast(__fp16, (short)(((alu35+((short)(15)))<<((short)(10)))))*__builtin_bit_cast(__fp16, (short)((((cast2-alu35)+((short)(15)))<<((short)(10)))))));
+    __fp16 alu38 = ((alu13<((__fp16)(-22.0f)))?((__fp16)(0.0f)):alu37);
+    __fp16 alu39 = (alu14?((__fp16)(__builtin_nanf(""))):alu38);
+    short alu40 = (cast3>>((short)(1)));
+    __fp16 alu41 = (alu23-((__fp16)(cast3)));
+    __fp16 alu42 = (((alu19<((__fp16)(23.0f)))!=1)?((__fp16)(__builtin_inff())):(((((((((((((((__fp16)(0.00015354156494140625f))*alu41)+((__fp16)(0.001338958740234375f)))*alu41)+((__fp16)(0.00962066650390625f)))*alu41)+((__fp16)(0.055511474609375f)))*alu41)+((__fp16)(0.240234375f)))*alu41)+((__fp16)(0.693359375f)))*alu41)+((__fp16)(1.0f)))*__builtin_bit_cast(__fp16, (short)(((alu40+((short)(15)))<<((short)(10)))))*__builtin_bit_cast(__fp16, (short)((((cast3-alu40)+((short)(15)))<<((short)(10)))))));
+    __fp16 alu43 = ((alu19<((__fp16)(-22.0f)))?((__fp16)(0.0f)):alu42);
+    __fp16 alu44 = (alu20?((__fp16)(__builtin_nanf(""))):alu43);
+    *((float4*)((data0_32+alu0))) = (float4){((float)((((__fp16)(1.0f))/(((__fp16)(1.0f))+alu29)))),((float)((((__fp16)(1.0f))/(((__fp16)(1.0f))+alu34)))),((float)((((__fp16)(1.0f))/(((__fp16)(1.0f))+alu39)))),((float)((((__fp16)(1.0f))/(((__fp16)(1.0f))+alu44))))};
+  }
+}

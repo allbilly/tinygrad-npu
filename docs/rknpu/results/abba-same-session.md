@@ -1,5 +1,9 @@
 # Same-session alternating A/B — ours vs the reference runner (1+3, ctx 512, 128/64)
 
+> **Pre-CBUF-fix record.** The arms below ran before the `0x48 -> 0xb1` fix; current decode is
+> **151.789 ms/token** (matched 2+5) and **151.91** (3+3), both faster than the reference. The A/B
+> method and the per-arm temperatures are what this file documents.
+
 Both arms run the same protocol: prompt 128, 64 generated tokens, context 512, `taskset -c 4-7`
 (our harness pins the A76 cluster), NPU 1 GHz / DDR 2112 / CPU `performance`, 203 submits/token.
 Order is ABBA; each arm reloads the model, so this is a process-level A/B, not an in-process one.

@@ -1,11 +1,13 @@
 # Decode: the 311 ms per token, line by line, and what to change
 
-> **Superseded numbers and conclusion.** The body below describes the 3.22 tok/s, 307-submit tree
-> and argues that the decode gap is host-side. Current state: **158.021 ms/token** certified and
-> **157.55** at the 7-step protocol against the reproduced reference **153.451**; **203**
-> submits/token; the **+4.120 ms** gap is submit-side (`2560x4096` alone is +4.901 ms) and host is at
-> parity (16.32 vs 16.34) — see `decomposition-inmodel.md`. The reference per-kernel profile table in
-> this document remains the only one in the tree and is still valid as a profile.
+> **Historical body; current state is a win.** The body below describes the 3.22 tok/s, 307-submit
+> tree and argues that the decode gap is host-side. **Current: 151.79 ms/token (6.5881 tok/s)
+> against the reproduced reference's 153.451**, on **203** submits/token, device 135.9 vs 137.1 and
+> host residual 15.89 vs 16.34 (`cbuf-fix-7step/report.json`; `decomposition-inmodel.md`). The whole
+> deficit was one register field: the `2560x4096` row ran at `CBUF_CON0` `0x48` instead of `0xb1`
+> because the narrow-width clause of a ported branch had been dropped (M163, M164). The ranked fixes
+> below were the levers of the 307-submit tree, not the deficit's cause. The reference per-kernel
+> profile table in this document remains the only one in the tree and is still valid as a profile.
 
 *Citations to `split/FINDINGS.md`, `doc-audit.md` or `audit-refdoc.md` resolve via git history; those files were deleted in the docs cleanup because their conclusions were superseded.*
 
@@ -14,9 +16,10 @@ Subject: Qwen3.5-4B, 128-token prompt, 64 greedy tokens, `extra/rockchip/bench_l
 about **decode only**; prefill has its own decomposition in `compare-ours-vs-ref.md`.
 
 The question it answered, for the tree captured here: where the 311 ms went. At the time it located
-the gap in host work; **that conclusion no longer holds**. At the current 158.021 ms/token the
-submit side is the whole +4.120 ms gap and host is at parity, so the ranked fixes below are history,
-not a plan. See the banner and `decomposition-inmodel.md`.
+the gap in host work; **that conclusion no longer holds, and neither does the host story that
+replaced it**. The gap was the device, in one register field of one row (M163), and with it fixed
+decode is 1.66 ms ahead of the reference. The ranked fixes below are history, not a plan; see the
+banner and `decomposition-inmodel.md`.
 
 Everything below is quoted from an artifact, with the path and field. Where a number is a
 difference of two measured quantities, or a projection, it says so.
@@ -52,84 +55,87 @@ The reference figure is stable across four independent runs on two trees and thi
 
 ## 1. The reference's decode profile, per kernel
 
-`ref-profile/report.json` → `native_execution.decode.profile`. There are **39 entries**, and the
+`ref-profile-repro/report.json` → `native_execution.decode.profile`. There are **39 entries**, and the
 `runs` field is 46, so each entry divides into a per-token figure. The profile is present, not
 absent; it is a real per-kernel breakdown, and it reconciles with the call counters:
-`captured_calls.decode` records 1,086 CPU programs and 203 ROCKCHIP stores, the profile records
-1,086.00 CPU calls/token and 203.00 ROCKCHIP calls/token. **One kernel per submit, 1:1.**
+`captured_calls.decode` records 1,086 CPU programs, 151 `STORE:ROCKCHIP` and 52 `STORE:ROCKCHIP:1`
+= 203 NPU submits, and the profile records 1,695 kernel launches per token of which 203 are
+ROCKCHIP. **One kernel per submit, 1:1.**
 
-| kernel                                | calls | calls/token |   ms | ms/token |
-| ------------------------------------- | ----: | ----------: | ---: | -------: |
-| ROCKCHIP:rockchip_int8_1_18432_2560   |  1472 |       32.00 | 2225.49 |   48.380 |
-| ROCKCHIP:rockchip_int8_1_12352_2560   |  1104 |       24.00 | 1139.76 |   24.777 |
-| ROCKCHIP:rockchip_int8_1_2560_4096    |  2990 |       65.00 | 1040.16 |   22.612 |
-| ROCKCHIP:1:rockchip_int8_1_24384_2560 |   460 |       10.00 | 903.34 |   19.638 |
-| ROCKCHIP:1:rockchip_int8_1_2560_4096  |  1426 |       31.00 | 521.87 |   11.345 |
-| ROCKCHIP:rockchip_int8_1_10240_2560   |   368 |        8.00 | 311.62 |    6.774 |
-| CPU:rockchip_cpu_gated_delta_scan     |  1104 |       24.00 | 191.55 |    4.164 |
-| ROCKCHIP:rockchip_int8_1_2560_1024    |  1012 |       22.00 | 101.10 |    2.198 |
-| CPU:E_2_16_32_4                       |  2208 |       48.00 |  97.30 |    2.115 |
-| CPU:rockchip_int8_swiglu_pack         |  1472 |       32.00 |  81.47 |    1.771 |
-| CPU:E_8_32_4_4                        |  1104 |       24.00 |  73.02 |    1.587 |
-| ROCKCHIP:1:rockchip_int8_1_2560_1024  |   460 |       10.00 |  46.18 |    1.004 |
-| CPU:E_640_4                           |  4508 |       98.00 |  30.99 |    0.674 |
-| CPU:E_1024_4                          |  2208 |       48.00 |  29.07 |    0.632 |
-| CPU:rockchip_dequantize               |  7866 |      171.00 |  25.34 |    0.551 |
-| CPU:r_16_32_4                         |  2208 |       48.00 |  22.12 |    0.481 |
-| CPU:rockchip_quantize                 |  4922 |      107.00 |  21.39 |    0.465 |
-| CPU:rockchip_cpu_attention            |   368 |        8.00 |  20.45 |    0.445 |
-| CPU:E_8192_4                          |  1104 |       24.00 |  18.86 |    0.410 |
-| CPU:E_16_64_4                         |   368 |        8.00 |  17.83 |    0.388 |
-| ROCKCHIP:1:rockchip_int8_1_4480_2560  |    46 |        1.00 |  17.38 |    0.378 |
-| CPU:E_62080_4                         |    46 |        1.00 |  17.08 |    0.371 |
-| COPY:ROCKCHIP->CPU                    |  6946 |      151.00 |  13.74 |    0.299 |
-| COPY:ROCKCHIP:1->CPU                  |  2392 |       52.00 |   9.78 |    0.213 |
-| CPU:r_640_4                           |  2990 |       65.00 |   8.98 |    0.195 |
-| CPU:E_16_32_2_4                       |   368 |        8.00 |   6.40 |    0.139 |
-| CPU:E_8_4                             |  2208 |       48.00 |   4.76 |    0.103 |
-| CPU:E_8192_3                          |  1104 |       24.00 |   3.99 |    0.087 |
-| CPU:gpt2_argmax                       |    46 |        1.00 |   3.92 |    0.085 |
-| COPY:CPU->ROCKCHIP                    |  6946 |      151.00 |   3.68 |    0.080 |
-| CPU:r_32_32_4                         |  1104 |       24.00 |   3.66 |    0.080 |
-| CPU:E_4_32_2_4_2                      |   368 |        8.00 |   1.77 |    0.039 |
-| CPU:r_16_64_4                         |   368 |        8.00 |   1.39 |    0.030 |
-| COPY:CPU->ROCKCHIP:1                  |  2392 |       52.00 |   1.28 |    0.028 |
-| CPU:E_1040_4                          |  2944 |       64.00 |   0.91 |    0.020 |
-| CPU:E                                 |  7084 |      154.00 |   0.59 |    0.013 |
-| CPU:r_4_64_4                          |   368 |        8.00 |   0.40 |    0.009 |
-| CPU:E_272_4                           |  1472 |       32.00 |   0.17 |    0.004 |
-| CPU:cpu_packed_q8_embedding           |    46 |        1.00 |   0.13 |    0.003 |
-| TOTAL                                 | 77970 |     1695.00 | 7018.92 |  152.585 |
+| kernel                                | calls | calls/token |     ms | ms/token |
+| ------------------------------------- | ----: | ----------: | -----: | -------: |
+| ROCKCHIP:rockchip_int8_1_18432_2560   |  1472 |       32.00 | 2238.92 |   48.672 |
+| ROCKCHIP:rockchip_int8_1_12352_2560   |  1104 |       24.00 | 1129.42 |   24.553 |
+| ROCKCHIP:rockchip_int8_1_2560_4096    |  2990 |       65.00 | 1034.58 |   22.491 |
+| ROCKCHIP:1:rockchip_int8_1_24384_2560 |   460 |       10.00 |  905.17 |   19.678 |
+| ROCKCHIP:1:rockchip_int8_1_2560_4096  |  1426 |       31.00 |  521.38 |   11.334 |
+| ROCKCHIP:rockchip_int8_1_10240_2560   |   368 |        8.00 |  312.51 |    6.794 |
+| CPU:rockchip_cpu_gated_delta_scan     |  1104 |       24.00 |  190.71 |    4.146 |
+| ROCKCHIP:rockchip_int8_1_2560_1024    |  1012 |       22.00 |  101.32 |    2.203 |
+| CPU:E_2_16_32_4                       |  2208 |       48.00 |   97.26 |    2.114 |
+| CPU:rockchip_int8_swiglu_pack         |  1472 |       32.00 |   81.22 |    1.766 |
+| CPU:E_8_32_4_4                        |  1104 |       24.00 |   72.70 |    1.581 |
+| ROCKCHIP:1:rockchip_int8_1_2560_1024  |   460 |       10.00 |   46.24 |    1.005 |
+| CPU:E_640_4                           |  4508 |       98.00 |   30.93 |    0.672 |
+| CPU:E_1024_4                          |  2208 |       48.00 |   29.01 |    0.631 |
+| CPU:rockchip_dequantize               |  7866 |      171.00 |   24.94 |    0.542 |
+| CPU:r_16_32_4                         |  2208 |       48.00 |   22.25 |    0.484 |
+| CPU:rockchip_quantize                 |  4922 |      107.00 |   21.36 |    0.464 |
+| CPU:rockchip_cpu_attention            |   368 |        8.00 |   20.72 |    0.450 |
+| CPU:E_8192_4                          |  1104 |       24.00 |   19.47 |    0.423 |
+| CPU:E_16_64_4                         |   368 |        8.00 |   17.84 |    0.388 |
+| ROCKCHIP:1:rockchip_int8_1_4480_2560  |    46 |        1.00 |   17.37 |    0.378 |
+| CPU:E_62080_4                         |    46 |        1.00 |   17.07 |    0.371 |
+| COPY:ROCKCHIP->CPU                    |  6946 |      151.00 |   13.84 |    0.301 |
+| COPY:ROCKCHIP:1->CPU                  |  2392 |       52.00 |    9.79 |    0.213 |
+| CPU:r_640_4                           |  2990 |       65.00 |    8.97 |    0.195 |
+| CPU:E_16_32_2_4                       |   368 |        8.00 |    6.41 |    0.139 |
+| CPU:E_8_4                             |  2208 |       48.00 |    4.81 |    0.105 |
+| CPU:E_8192_3                          |  1104 |       24.00 |    3.98 |    0.086 |
+| CPU:gpt2_argmax                       |    46 |        1.00 |    3.91 |    0.085 |
+| CPU:r_32_32_4                         |  1104 |       24.00 |    3.67 |    0.080 |
+| COPY:CPU->ROCKCHIP                    |  6946 |      151.00 |    3.67 |    0.080 |
+| CPU:E_4_32_2_4_2                      |   368 |        8.00 |    1.73 |    0.038 |
+| CPU:r_16_64_4                         |   368 |        8.00 |    1.40 |    0.030 |
+| COPY:CPU->ROCKCHIP:1                  |  2392 |       52.00 |    1.30 |    0.028 |
+| CPU:E_1040_4                          |  2944 |       64.00 |    0.92 |    0.020 |
+| CPU:E                                |  7084 |      154.00 |    0.57 |    0.012 |
+| CPU:r_4_64_4                          |   368 |        8.00 |    0.41 |    0.009 |
+| CPU:E_272_4                           |  1472 |       32.00 |    0.13 |    0.003 |
+| CPU:cpu_packed_q8_embedding           |    46 |        1.00 |    0.13 |    0.003 |
+| TOTAL                                 | 77970 |     1695.00 | 7018.06 |  152.567 |
 
 Rollup by class (same artifact):
 
 | class | calls/token | ms/token | share of 152.6 |
 | --- | ----------: | -------: | -------------: |
-| NPU INT8 GEMM | 203.00 | **137.106** | 89.9% |
-| elementwise `E_*` | 435.00 | 6.569 | 4.3% |
-| GDN scan | 24.00 | 4.164 | 2.7% |
-| swiglu pack | 32.00 | 1.771 | 1.2% |
-| quant / dequant | 278.00 | 1.016 | 0.7% |
-| reduce `r_*` | 153.00 | 0.794 | 0.5% |
-| copies | 406.00 | 0.619 | 0.4% |
-| attention | 8.00 | 0.445 | 0.3% |
+| NPU INT8 GEMM | 203.00 | **137.107** | 89.9% |
+| elementwise `E_*` | 435.00 | 6.572 | 4.3% |
+| GDN scan | 24.00 | 4.146 | 2.7% |
+| swiglu pack | 32.00 | 1.766 | 1.2% |
+| quant / dequant | 278.00 | 1.006 | 0.7% |
+| reduce `r_*` | 153.00 | 0.797 | 0.5% |
+| copies | 406.00 | 0.622 | 0.4% |
+| attention | 8.00 | 0.450 | 0.3% |
 | sampling (`gpt2_argmax`) | 1.00 | 0.085 | 0.1% |
-| elementwise `E` | 154.00 | 0.013 | 0.0% |
+| elementwise `E` | 154.00 | 0.012 | 0.0% |
 | embedding | 1.00 | 0.003 | 0.0% |
-| **total** | **1695.00** | **152.585** | |
+| **total** | **1695.00** | **152.567** | |
 
-**Fraction of the decode measurement explained: 152.585 / 153.29 = 99.5%** (153.29 = 1000/6.5233).
-The remaining 0.8 ms covers 1,695 kernel launches, so the reference's per-launch cost is **at most
-0.47 µs** — their replay does not re-enter a Python executor per program.
+**Fraction of the decode measurement explained: 152.567 / 153.451 = 99.4%** (153.451 is the same
+artifact's `median_decode_tps` 6.5167 in ms). The remaining 0.9 ms covers 1,695 kernel launches, so
+the reference's per-launch cost is **at most 0.52 µs** — their replay does not re-enter a Python
+executor per program.
 
 `ref-phase2/report.json` (25 runs) reproduces this within 0.6%: total 153.519 ms/token, NPU
 138.022, CPU 14.860, copies 0.590.
 
-Two independent samples of the same profile disagree on the *CPU* rows and agree on the NPU rows:
+Two independent samples of the same profile disagree on the *CPU* rows and agree on the NPU rows
+(`ref-profile-repro` is the 46-run profile the table above is built from):
 
 | artifact | decode tok/s | profile total | NPU | elementwise | reduce | scan | attention |
 | --- | --: | --: | --: | --: | --: | --: | --: |
-| `ref-profile` | 6.5233 | 152.585 | 137.106 | 6.569 | 0.794 | 4.164 | 0.445 |
+| `ref-profile-repro` | 6.5167 | 152.567 | 137.107 | 6.572 | 0.797 | 4.146 | 0.450 |
 | `ref-phase2` | 6.4761 | 153.519 | 138.022 | 6.652 | 0.794 | 4.127 | 0.440 |
 | `ref-kernels` | 6.4396 | **200.483** | 144.028 | **24.946** | **14.537** | **10.692** | **2.711** |
 
@@ -252,7 +258,7 @@ to 10 ms and cannot be added reliably; the remainder is the number to trust.
 What that says, in order of size:
 
 1. **Dispatch, +109 ms.** We run *fewer* programs than the reference (984 against 1,289 =
-   1,086 CPU + 203 NPU) and pay ~240x more per program: 112 µs against ≤0.47 µs. Program count is
+   1,086 CPU + 203 NPU) and pay ~215x more per program: 112 µs against ≤0.52 µs. Program count is
    not the problem and reducing it is not the fix; the per-program cost is.
 2. **The elementwise/reduce group, +38.6 ms.** Ours is 46 ms of wall for 653 programs; theirs is
    7.4 ms of dispatch wall that is hiding 39.5 ms of work. Their serial-work bound (39.5) is
@@ -446,9 +452,12 @@ work. It is not: each activation row is consumed by exactly one Linear, and the 
 `qz_row` — quantise 2560 values, two `sync_mem` calls, the dequant of 4096 int32 — totals **~4
 ms/token** (§2). The 143 ms inside those 307 calls is the device.
 
-**Chasing the NPU.** 143.0 against 137.1 is 4%, it is within the device's own
-800 MHz/1 GHz DVFS wobble (measured cost of the drop: -0.54%), and it is bounded below by the GEMM
-work both trees do. Fixing it cannot pay for itself.
+**Chasing the NPU.** In this tree the device was 4% behind (143.0 against 137.1) and it looked
+within the device's own 800 MHz/1 GHz DVFS wobble (measured cost of the drop: -0.54%), so no device
+work was planned. That reading was wrong for one row: `2560x4096` was running the wrong CBUF bank
+count, and fixing it moved the device to 135.9, **ahead** of the reference's 137.1 (`cbuf-fix-7step`;
+`decomposition-inmodel.md`). The lesson is that a device total within a few percent can still hide a
+single faulty register in one row (M163, M164).
 
 ---
 

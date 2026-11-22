@@ -1,5 +1,11 @@
 # Decode: ours vs the reference, per component and per kernel
 
+> **Superseded by `decomposition-inmodel.md` for every current number.** This file's tables are
+> the pre-fix reading (device 137.11 reference, "unexplained +0.61"); the shipped tree now runs
+> **151.789 ms/token** with device 135.9 against the reference's 137.1, after the `0x48 -> 0xb1`
+> CBUF fix (`single-submit-4096.md`).
+
+
 Reference: **153.451 ms/token** (`6.5167 tok/s`, 7-step, reproduced with the verbatim `ref-profile`
 recipe — `ref-profile-repro/report.json`, command in `reproduce-153.md`). The 64-token gated
 artifact is **157.344**. The old 153.20 headline is a 7-step figure, not a 64-token one.

@@ -1,8 +1,10 @@
 # Decode port list — the reference's decode-only machinery, mapped onto our tree
 
-> **307-submit mechanism inventory.** The body describes the 307-submit tree. Current: 203
-> submits/token, 6.35 tok/s (158.021 ms/token), submit 141.231 vs 137.107. Keep the mechanism
-> catalogue; do not quote its rates or totals.
+> **307-submit mechanism inventory.** The body describes the 307-submit tree, kept as the mechanism
+> catalogue; do not quote its rates or totals. **Current: 151.79 ms/token (6.5881 tok/s) against the
+> reference's 153.451**, on 203 submits/token, device 135.9 vs 137.1, host residual 15.89 vs 16.34
+> (`cbuf-fix-7step/report.json`; `decomposition-inmodel.md`). The deficit was one register field, the
+> CBUF bank count of the `2560x4096` row (M163, M164).
 
 Scope: read-only reverse engineering of `~/tg-qwen35-pack-signature-fix/tinygrad` (the tree the
 6.52 tok/s row came from) and `~/oNPU/onpu/` (its recipe). Nothing was executed; no NPU work.
@@ -19,6 +21,9 @@ Scope: read-only reverse engineering of `~/tg-qwen35-pack-signature-fix/tinygrad
 | NPU tasks / token                 | 825                        | not reported                 | same |
 | all programs / token              | **1,031**                  | 1,289 (1,086 CPU + 203 NPU)  | `results/native-prof.log` `graph_rows`; `reference-qwen35-4b.md:188` |
 
+Current equivalent of the last four rows (`cbuf-fix-7step`, `ref-profile-repro`): 203 submits and
+609 tasks per token, device 135.9 vs 137.1, host residual 15.89 vs 16.34.
+
 Our own probe splits the 1,031-program decode token three ways (`results/native-prof.log`,
 `graph_rows` event, 323-submit vintage):
 
@@ -30,8 +35,9 @@ Our own probe splits the 1,031-program decode token three ways (`results/native-
 | `bookkeeping_s`                    |  **110** | `loop_s − kernel_s`: everything not inside a kernel (0.11–0.19 s) |
 | `loop_s`                           |      330 | 0.33–0.44 s; ≈ 1 / 2.99 tok/s |
 
-The device is already at parity (145 vs 138.66). **The whole gap is host.** Two facts decide the
-whole ordering below:
+In the 307-submit tree the device was already at parity (145 vs 138.66) and it looked as if **the
+whole gap was host**; that reading is historical, and the deficit turned out to be the device in one
+register field (M163, M164). Two facts decided the whole ordering below:
 
 1. The reference executes **more programs than we do** (1,289 vs 1,031) in **roughly 1/15th the host time**,
    so the difference is cost per program, not program count.
@@ -63,7 +69,7 @@ Status: **(a)** already in our tree · **(b)** in our tree but not enabled · **
 | 15 | `ONPU_HOST_REALIZE_NORM_WEIGHTS` | `rockchip_cpu.py:36`; `rockchip.py:305-310` | Materialises the deferred norm weight once so its cast does not re-run per token (0.155 ms/token, `rockchip_cpu.py:34-35`). Only bites with `--defer-weight-realization` / `--file-backed-cpu-weights`, which the reference passes and we do not. | **(c)** |
 | 16 | `ONPU_INT8_REUSE_ACTIVATION` | `llm/kernels/rockchip_int8.py:494-504` | At `count==1`, quantises once and reuses the payload across all column tiles. | **(c)** |
 | 17 | Dual decode weight packing | `rockchip_int8.py:369-370`, `_phase_tiles` `:429-432`, phase select `:478-479` | Separate weight layout for decode (`decode_tile_columns`). `--decode-tile-columns` defaults to `None` (`benchmark_inference.py:55`), so **the 6.52 row does not use it**. | **(c)** — do not port |
-| 18 | `ONPU_INT8_DECODE_NARROW_CBUF` | `runtime/support/rockchip_int8.py:22`, `:145-146` | Forces `CBUF_CON0=0xb1` for `m==1,k==4096` narrow widths so a wider CBUF keeps the weight resident. **Device time, not host.** | **(a)** for the widths that occur: `ops_rockchip.py:139` already sets `0xb1` at `n==512 or n>=1024`, and the narrow set is 128–960 |
+| 18 | `ONPU_INT8_DECODE_NARROW_CBUF` | `runtime/support/rockchip_int8.py:22`, `:145-146` | A third clause, `n in NARROW_DECODE_WIDTHS`, on the `m==1,k==4096` `CBUF_CON0=0xb1` test, behind `ONPU_INT8_DECODE_NARROW_CBUF=1`. **Device time, not host.** | **(a)** as of the CBUF fix, by a wider condition than the reference's: `ops_rockchip.py:166` sets `0xb1` for every `m==1, k==4096` part with `n>=512`. Before it the clause was dropped in the port and the row ran at `0x48` (M163/M164, §4.5) |
 | 19 | `_sigmoid_source` (scalar) | `rockchip_cpu.py:56-67`, selected `:724` | Builds the sigmoid from tinygrad's own `to_program` legalisation so a non-tiled (i.e. decode) SwiGLU pack stays bit-identical. | **(c)** — but we have no fused SwiGLU pack at all (`swiglu_native.py:1-10` is a standalone elementwise pass) |
 | 20 | Prepared-QKV decode reuse | `rockchip.py:23-26`, `:305-354`; installed `:889-922` | One host kernel for INT8 dequant + rotary + KV store, reused by the one-token path. | **(c)** ours emits dequant, rotary and the cache store as separate programs |
 | 21 | `--scalar-decode-loop` harness flag | `patches/tg-decode-all-20261110-session2/extra/rockchip/benchmark_inference.py:68`, gate `:172`, `:287`, `:352` | The switch that installs #1–#3. It is on in the 6.52 run (`--scalar-decode-loop`, `docs/rknpu/results/jitcast/run.sh:50`). | **(c)** |
@@ -259,12 +265,28 @@ Its gate needs the norm result to be *recoverable* from a `WeakKeyDictionary` of
 is a tinygrad decomposition with no registration hook, and our quantise lives inside the fused
 Linear. The transferable idea is 3.6, not this file.
 
-### 4.5 `ONPU_INT8_DECODE_NARROW_CBUF` is a device lever, and we already have the part that applies
+### 4.5 `ONPU_INT8_DECODE_NARROW_CBUF` is where this document was wrong, and it is now closed
 
-`runtime/support/rockchip_int8.py:145` extends `banks = 0xb1` to widths 128–960. Our
-`ops_rockchip.py:139` already sets `0xb1` for `n==512 or n>=1024`, and 4 B's decode widths are
-1024 / 2560 / 4096 / 4608 / 248320 — none in the narrow set. Porting it would change no register in
-this model, and it is device time besides, where we are already at parity (145 vs 138.66).
+The reference extends `banks = 0xb1` to widths 128–960 (`runtime/support/rockchip_int8.py:145`,
+`NARROW_DECODE_WIDTHS` at `:22`, gated by `ONPU_INT8_DECODE_NARROW_CBUF=1`, which its run.sh
+exports). Our port of that branch had dropped the clause, leaving `n==512 or n>=1024`. Both trees
+split `2560x4096` into the **same** parts, `864/864/832` (`width = round_up(ceildiv(n, cores), 32)`),
+so in our tree `n` — the **part width** — was 864/864/832, the test never fired, and the row ran at
+`0x48` (8 data / 4 weight banks) while every reference part took `0xb1` (M163, M164). The extra
+clause is exactly the register that was missing, so it is the cause of the whole decode deficit.
+
+Measured in one process, same weights, only the override changed (`cbuf-340-replicate.log`):
+
+| arm | CBUF | device time |
+| --- | --- | --: |
+| pre-fix | `0x48` | 397.8 / 398.6 us |
+| `0xb1` | `0xb1` | 340.2 / 340.1 us |
+
+Bitwise identical (`GATE OK`, hash `8ea1b032100af4d4`, `k-split/gate-cbuf-fix.log`). The shipped
+condition is now `m==1 and k==4096 and n>=512` — wider than the reference's (no env, no width list),
+because every 4096-deep part of this model is at least 512 wide. Prefill is untouched: the clause is
+`m==1` only, so `m=64` keeps the `0x48` formula and `m=128` clamps to `0x1b`. Do not port the
+width-list form back; there is nothing left for it to change.
 
 ### 4.6 `decode_tile_columns` is not in the reference's row
 
@@ -311,7 +333,11 @@ scan or the attention is required for any of this.
 
 The least certain term is 3.3's −18. The trace's "0.03 s / 24 calls" is rounded to two decimals, and
 the reference's own end-to-end A/B on this model was −4.7 ms. At −5 instead of −18 the total is
-~188 ms ≈ **5.3 tok/s**, still 1.9x our current 2.74.
+~188 ms ≈ **5.3 tok/s**, still 1.9x the 2.74 tok/s of the tree this list was written for.
+
+These are projections from the 365 ms tree and are labelled as such. They are not a plan any more:
+the shipped tree is at **151.79 ms/token**, already ahead of the reference's 153.451, so any of
+3.1–3.7 now starts from a different budget and none of the arithmetic above applies to it.
 
 ## 6. What is *not* on this list, despite looking like a decode item
 
@@ -320,7 +346,7 @@ the reference's own end-to-end A/B on this model was −4.7 ms. At −5 instead 
 | `_decode_heads` grouped GQA | 0.1–0.2 ms ceiling, §4.1 |
 | `ONPU_CPU_HEAD_SLICE` | only reachable through the pool; 0.1 ms |
 | `ONPU_NORM_QUANT_DECODE` | off in the reference's row; not portable as written, §4.4 |
-| `ONPU_INT8_DECODE_NARROW_CBUF` | device lever, no narrow widths in this model, §4.5 |
+| `ONPU_INT8_DECODE_NARROW_CBUF` | needed and now shipped in a wider form; nothing left to port, §4.5 |
 | `decode_tile_columns` | not in the reference's row, §4.6 |
 | `_sigmoid_source` standalone | it is a *support* mechanism for 3.7, worth nothing alone |
 | `ONPU_REPLAY_SCALAR_COPY` (#5) | part of 3.1; the archive's own paired measurement found no gain (item 12, `ref-tinygrad-extract.md:733`) |

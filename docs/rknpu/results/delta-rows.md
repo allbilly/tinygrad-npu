@@ -1,10 +1,11 @@
 # Large delta rows, one by one: source and measured decomposition
 
 > **All "ours" figures below are pre-fusion captures** (283/259 submits, 173-176 ms instrumented
-> walls). The shipped tree is **203 submits/token** at **158.021 ms/token** certified. The
-> `ffn_down 2560x4096` row is **+4.901 ms** in the current decomposition (403.4 us ours vs 352.3 us
-> reference), not +5.72, and the next action is not a driver trace — see
-> `decomposition-inmodel.md`. The per-kernel rows remain valid as readings of their own captures.
+> walls). The shipped tree is **203 submits/token** at **151.789 ms/token** (matched 2+5). The
+> `ffn_down 2560x4096` row that this document was built around is now **0.52 ms ahead** of the
+> reference (346.9 us in-model vs 352.3), not +4.90: it ran at CBUF `0x48` instead of `0xb1`
+> (`single-submit-4096.md`, M163/M164). Read every "+4.90" below as the pre-fix reading it is; the
+> per-kernel rows remain valid as readings of their own captures.
 
 Ours: four gated captures of the same workload. Three of them (`fast3`, `split3`, `chained`) carry
 283 submits / 801 tasks in the fast state (`cal` 5.37-5.38) with the memory gate passing on both
@@ -55,7 +56,7 @@ stand on their own captures: 2.465 -> 0.898 ms, and the 2.052 ms cast kernel abs
 
 | row | ours | ref | delta | status |
 | --- | --: | --: | --: | --- |
-| device `ffn_down` 2560x4096 | 39.68 | 33.96 | **+5.72** (pre-fusion; current **+4.901**) | superseded: 403.4 vs 352.3 us, `decomposition-inmodel.md` |
+| device `ffn_down` 2560x4096 | 39.68 | 33.96 | **+5.72** (pre-fusion; pre-fix 403.4) | superseded: 403.4 vs 352.3 us, `decomposition-inmodel.md` |
 | elementwise family | 13.73 | 8.34 | **+5.39** | decomposed, split measured per kernel, reach unknown |
 | attention (post-change, kernel-level) | 0.898 | 0.45 | +0.45 | open: wall unresolved |
 | GDN scan | 5.94 | 4.16 | +1.78 | open, identical source |
@@ -337,7 +338,7 @@ per-kernel measurement, not a wall claim.
 
 | row | delta | is the source the explanation? | next |
 | --- | --: | --- | --- |
-| `ffn_down` 2560x4096 | **+4.90 current** (pre-fusion +5.72) | yes — one row carries the gap; 403.4 vs 352.3 us | split cost in `k-split-gate.md`: in-model 367.0 us, 3.49 ms |
+| `ffn_down` 2560x4096 | **-0.52 current** (was +4.90 at CBUF 0x48) | fixed by the CBUF bank count; 346.9 vs 352.3 us | split cost in `k-split-gate.md`: in-model 367.0 us, 3.49 ms |
 | elementwise | +5.39 | **yes** — `100 − expand` = 61-84% is the scalar `exp2` path | make the split reach (§7), 4.7 ms projected |
 | attention | +0.75 | kernel-level: dtype and materialisation measured; the dispatch split's wall is unmeasured | 3+3 A/B on the wall |
 | GDN scan | +1.78 | no — 491-line file is identical | same-protocol re-measure |

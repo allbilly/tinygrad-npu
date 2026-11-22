@@ -1,12 +1,36 @@
-# Decode: 195.06 ms/token vs the reference's 152.59 — where the 42 ms is
+# Decode: the 195.06 -> 151.79 path, and the 42 ms superstructure under it
 
-> **Pre-fusion superstructure.** The 195.06 vs 152.59 and +42 ms framing, and "device ~9 ms from
-> parity", are pre-fusion. Current: 158.021 certified / 157.55 at 7-step vs 153.451 reproduced;
-> submit 141.231 vs 137.107 = +4.120, one row. Method and retractions below remain valid.
+> **Current decode: 151.789 ms/token** (median, matched 2+5 protocol: 128-token prompt, 7 decode
+> steps = 1,421 = 203 x 7 submits, context 512, `bench_replay_c.py --npu`, pinned clocks, affinity
+> [4,5,6,7], clock drift 0) against the reference's **153.451** — 1.66 ms faster. Device 135.9,
+> host residual 15.89 (reference 137.1 / 16.35). At 3+3 / 64 tokens the same tree measures **151.91**
+> against 157.344.
+>
+> The decode gap was closed by **one register field**, not by any mechanism in this document: the
+> `2560x4096` row ran with `CNA_CBUF_CON0 = 0x48` (8 data / 4 weight banks) instead of `0xb1`
+> (1 data / 11 weight banks). Both trees split 2560 into the same parts, `864/864/832`; our selector
+> tested only `n==512 or n>=1024` (part width, not Linear width), and the reference's third clause —
+> `or n in NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF')`, with 832 and 864 in the
+> set and the flag exported in its `run.sh` — was dropped in the port. Measured 397.8 -> **340.2 us**
+> per submit, bitwise identical at the kernel (`max|diff| 0.0`) and in the model (logits
+> `8ea1b032100af4d4`, GATE OK). Details: `single-submit-4096.md`; before/after at the same protocol:
+> 157.24 -> **151.789**.
+>
+> **Superstructure.** The 195.06 vs 152.59 framing, the class table below and "device ~9 ms from
+> parity" are a pre-fusion capture (283-307 submits, 150-190 ms walls) kept because the mechanism
+> identifications and the retractions are the method record. No figure in it is the current state,
+> and the classes it called our largest deficit — elementwise dispatch and the host residual — are
+> not what was wrong. Read it for how each change was ruled out, not for a number.
 
-Measured on this board, same checkpoint, `bench_replay_c.py`-class conditions (host CPU with every
-`nn.Linear` on the NPU, four-way CPU transforms, replay, clocks pinned). Decode is 4.94-5.07 tok/s
-(195-202 ms/token); the reference is 6.48-6.56 tok/s (152.6-154.2 ms/token).
+This is the pre-fusion capture that drove the investigation (4.94-5.07 tok/s, 195-202 ms/token,
+283-307 submits). The protocol and its traps: the "187.14 (wall 195.06)" total is the one-call-per-
+segment dump with 958 ctypes calls, which reads higher than the shipped 64-call segments; the
+reference column is `ref-profile/report.json` → `native_execution.decode.profile`.
+
+The fused Linear is 4.2 GB of weights per token — `4.2 / 33.79 GB/s = 124 ms` is the floor. In this
+capture ours ran at 28.7 GB/s (85% of the DDR ceiling), the reference at 30.6 GB/s (91%). The
+`2560x4096` deficit inside the fused-Linear row was later located in `CNA_CBUF_CON0` (0x48 against
+0xb1, `single-submit-4096.md`), not in the call form or the byte rate.
 
 ## Class by class
 
@@ -24,12 +48,8 @@ Our numbers are in-model, one warm decode step, per-kernel under the replay. The
 | copies | (inside fused) | 0.62 | — |
 | **total** | **187.14** (wall 195.06) | **152.59** | **+42.5** |
 
-Call counts are similar (ours 461 elementwise calls, theirs 435), so the elementwise gap is **per
-call, not per count**: ours 67 µs/call, theirs 15 µs/call.
-
-The fused Linear is 4.2 GB of weights per token — `4.2 / 33.79 GB/s = 124 ms` is the floor. Ours
-runs at 28.7 GB/s (85% of the DDR ceiling), the reference at 30.6 GB/s (91%). So the device side is
-~9 ms from parity, not the main story.
+Call counts are similar (ours 461 elementwise calls, theirs 435). The per-call ratio drawn from that
+was withdrawn below (different shapes: one shared kernel name of 31 and 36), so only the counts stand.
 
 ## What is *not* the cause, each excluded by measurement
 
@@ -106,7 +126,8 @@ What survives is the **additive model**, which two independent numbers support: 
 152.6 ms splits as 137.1 device + 15.5 host, and ours as 142.6 + 52.4. In both trees the total is
 device plus host to within a millisecond, so the host work *is* serial with the device and a correct
 ablation would have to preserve finite values in the dropped buffer (write zeros, not skip the
-segment) before its delta could be believed.
+segment) before its delta could be believed. The 52.4 ms host figure belongs to this 283-307 submit
+capture; the shipped tree's host residual is **15.89** against the reference's 16.35.
 
 ## The elementwise class is half zero-fills: 19.3 ms, 120 MB per token
 
@@ -184,13 +205,14 @@ which the fills experiment already showed is not free (adding `E_131072_4` made 
 
 ## The 182 vs 152 table
 
-Our column is the shipped configuration; the reference column is
-`ref-profile/report.json` (46 runs, its own 36-flag recipe). Classes are matched by hand because the
-trees share **one kernel name out of 31 and 36**, so a per-kernel join is impossible.
+This is the pre-fusion 283-307 submit table, kept for the class identifications. Our column is that
+capture · the reference column is `ref-profile/report.json` (46 runs, its own 36-flag recipe).
+Classes are matched by hand because the trees share **one kernel name out of 31 and 36**, so a
+per-kernel join is impossible.
 
 | class | ours, dump (ms) | ours, greedy (ms) | reference (ms) | delta vs ref |
 | --- | --: | --: | --: | --: |
-| NPU GEMM (device submit) | 142.89 | 142.89 | 137.11 | +5.8 |
+| NPU GEMM (device submit) | 142.89 | 142.89 | 137.11 | +5.8 (current: 135.9, resolved — CBUF `0xb1`) |
 | quantise / dequantise / syncs (inside the fused call) | 4.70 | 4.70 | 1.02 | +3.7 — **closed: no toggle exists** |
 | elementwise (incl. sampler) | 22.81 | 14.74 | 6.57 | **+8.2 (measured: 4-way split null 1.0031; word-load rewrite -2.5 ms CPU / -3.1 ms wall)** |
 | — of which the sampler | 8.48 | 0.41 | 0.09 | +0.3 |
@@ -205,6 +227,11 @@ trees share **one kernel name out of 31 and 36**, so a per-kernel join is imposs
 measured tree's own retime receipt reports `median_decode_tps: 6.355455` = **157.34 ms** over 1+3 at
 128/64. Against our ABBA headline of ~200 ms the gap is therefore **~+43 ms against the receipt**
 and +30.11 against the archive; both are quoted, and the receipt is the like-for-like one.
+
+None of this table is current: the same tree now measures **151.789** (2+5, 7 steps) against
+**153.451**, and the class the table marks as the device deficit (+5.8) was closed by the CBUF bank
+field, not by any row below. Elementwise, fills, sampler, attention and dispatch were each measured
+and each failed to reach the wall.
 
 Two reconciliations, both stated because they are different protocols:
 
@@ -296,15 +323,18 @@ results garbage, timing valid), same protocol as the dump:
 | full | 199.04 ms |
 | **submit disabled** | **60.17 ms** |
 
-So **device = 138.9 ms, host = 60.2 ms**, and the wall is additive after all — the earlier
+So **device = 138.9 ms, host = 60.2 ms** in that capture, and the wall is additive there — the earlier
 "device-occupancy-bound ~190 ms" inference was wrong.
 
-Reference: 137.1 device + 15.5 host. Our device is within 2 ms of it; our host is **60 vs 15.5**.
+Reference: 137.1 device + 15.5 host. Our device was within 2 ms of it; our host is **60 vs 15.5**.
 
-That makes the host gap the whole story (44.5 ms), and it makes the four failed transfers
+That made the host gap look like the whole story (44.5 ms) and the four failed transfers
 (fills, submits, attention split, sampler) a *measurement* problem rather than evidence that host
-time does not matter: the harness cannot resolve an 8 ms effect against this board's thermal
-scatter, since a 3 C shift moves the median by ~3%.
+time does not matter. **The host framing did not survive**: the shipped tree's host residual is **15.89** against the
+reference's **16.35** (2+5, 7-step), and the 60.2 ms figure is an ablation with the submission
+removed, which does not decompose the shipped wall. What actually closed the gap was the
+`2560x4096` CBUF bank field: **340.2** us per submit against 397.8, device 135.9 against the
+reference's 137.1.
 
 ## Greedy sampling: the sampler kernel falls 20x, wall 199 -> 190 ms
 
@@ -1017,7 +1047,7 @@ per-call schedule, allocation and dispatch in a non-JIT loop, not the kernel. Th
 rule 1 again -- never quote an isolated measurement as an in-model number -- and I broke it in the act
 of writing the rule down (M90).
 
-## Next, in order (historical)
+## Next, in order (historical — none of this is live)
 
 1. Confirm the staging hypothesis: instrument the JIT's staging allocation to report buffer
    addresses and sizes for one decode step, and match them against the 48 memset destinations.
@@ -1025,5 +1055,8 @@ of writing the rule down (M90).
    analogue) — expected −8.6 ms and, if it also removes the paired copy, more.
 3. Then the elementwise per-call gap (67 vs 15 µs) — compare the same kernel by name across the two
    profiles (`E_2_16_32_32_4_4` ours 124 µs vs `E_2_16_32_4` theirs 44 µs) and read both sources.
-   This was the remaining ~20 ms at the time of that capture. The current gap is +4.12 ms submit-side
-(`decomposition-inmodel.md`), not 20 ms.
+   This was the remaining ~20 ms at the time of that capture.
+
+All three were superseded: the staging/borrow path is tested and null (§"Borrow instead of stage"),
+the per-call ratio was withdrawn (§"Retraction"), and decode is now **151.789** on the 2+5 protocol,
+inside the reference's 153.451, after the CBUF bank fix (`single-submit-4096.md`).

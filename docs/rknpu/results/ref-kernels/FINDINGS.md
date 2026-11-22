@@ -559,9 +559,11 @@ So the trees differ in *shape of work*: we issue 56 more submits, each ~20% chea
 1.4-2.1 ms. The `2560x4096` row is the larger item and it is **not** a 32-call row: the census counts
 96 calls (64 ffn_down tiles, 24 `ssm_out`, 8 `attn_output`; `decode-sublimits.md:113`). The
 reference does the same 96 at 346.0 us x 65 + 365.6 us x 31 = 33.83 ms/token; we do 96 x 403.4 =
-38.73, so the row is **+4.90 ms** (the pre-fusion 401.4/+4.58 is superseded). The in-model split pair
-is **367.0 us**, worth **3.49 ms**, which still leaves the row **+1.41 ms**; the 176.7 us standalone
-figure has no artefact and is withdrawn.
+38.73, so the row was **+4.90 ms** at the time of this capture (the pre-fusion 401.4/+4.58 is
+superseded). **Resolved later:** the row ran at CBUF `0x48` instead of `0xb1`; it is now 346.9 us
+in-model, 0.52 ms *ahead* of the reference (`single-submit-4096.md`, M163/M164), which also makes the
+split pair (367.0 us) slower than the shipped single submit. The 176.7 us standalone figure has no
+artefact and is withdrawn.
 
 The former "+4.6 ms total, ~3 ms diffuse DRAM" attribution is withdrawn: its `4.198 / 4.175 GB/token`
 inputs were never in an artefact and its submit counts contradicted the census (mistake.md M131).

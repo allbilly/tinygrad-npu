@@ -1,9 +1,25 @@
-# Why 157.34 is not matched: the kernels are ported, the mechanisms are not
+# The reference's 25 opt-in mechanisms, and which of ours they were assumed to explain
 
-The reference's 157.34 ms is not produced by its kernels. It is produced by a prepared stack selected
-by **25 opt-in mechanisms**, and the receipt records exactly which ones were on. We ported the
-kernels; we did not port the ownership and dispatch layer, and that layer is where our measured gap
-lives.
+**Decode target: met.** This tree measures **151.789 ms/token** (median, matched 2+5 protocol:
+128-token prompt, 7 decode steps = 1,421 = 203 x 7 submits, context 512, `bench_replay_c.py --npu`,
+pinned clocks, affinity [4,5,6,7], clock drift 0) against the reference's **153.451**, and **151.91**
+against its **157.344** at 3+3 / 64 tokens. Device **135.9** against the reference's 137.1; host
+residual **15.89** against 16.35.
+
+It was closed by **none of the mechanisms catalogued below**. One register field on the `2560x4096`
+row did it: `CNA_CBUF_CON0` ran at `0x48` (8 data / 4 weight banks) instead of `0xb1` (1 data /
+11 weight banks), because the selector tested the per-part width (2560 splits into `864/864/832`)
+and our port kept only the `n==512 or n>=1024` clause of the reference's condition. The reference
+reaches `0xb1` on the same parts through `or n in NARROW_DECODE_WIDTHS and getenv(
+'ONPU_INT8_DECODE_NARROW_CBUF')`, with the flag exported in its `run.sh` (mistake.md M163, M164).
+Measured 397.8 -> 340.2 us per submit, bitwise identical (`max|diff| 0.0`; logits
+`8ea1b032100af4d4`, GATE OK). Full evidence: `single-submit-4096.md`.
+
+The rest of this file is the record of the mechanism-by-mechanism attribution that was built before
+that field was found. Its purpose now is the opposite of what it is titled: it shows that reading
+the reference's opt-in stack, and porting the properties that looked largest, was **not** how a
+5.45 ms deficit got closed; the attributable rows in its table were all measured on the `0x48`
+configuration that was itself 13% slow on the one row that mattered.
 
 ## The recipe, from the receipt
 
@@ -27,7 +43,7 @@ non-device rows.
 
 ## Mechanism by mechanism, against what we have
 
-| reference mechanism | what it removes | our tree | our measured row | ref row | delta |
+| reference mechanism | what it removes | our tree | our row at the 0x48 capture | ref row | delta |
 | --- | --- | --- | ---: | ---: | ---: |
 | `BORROW_BATCH` + `BORROW_OUTPUTS` (`rockchip_replay.py:391,405`, both **default 0**) | per-token copies of state/output buffers | **closed locally**: the decode-only zero-pad skip removed 48 x 2 MB fills (parity unchanged, 21/28 pairs, -8.56 ms) | fills **0.68 ms** | ~0 | **+0.7** |
 | `SHARED_HOST_POOL` + `HOST_POOL_WFE` (`rockchip_shared_pool.py`) | per-kernel dispatch of host chains; kernels run in one shared pool | **absent at decode** -- `thread_split` is harness-level and prefill-scoped | elementwise **20.04 ms** | 6.57 | **+13.5** |
@@ -35,13 +51,15 @@ non-device rows.
 | `REPLAY_NATIVE_FROM` + `_LARGE` | per-call `sync_mem` ioctls | `sync_mem` ioctls intact | 2.8 us/call = 0.87 ms | ~0 | +0.9 |
 | `ZERO_PAD_VIEWS` (`rockchip_padding.py:13 mark_zero_tail`, `:37 capacity_input`) | materialising zero padding -- pad becomes a **view over a pre-zeroed full buffer**, so the scan writes the full buffer in place | **absent** -- `model.py:819 where(0, state)` materialises a 2 MB copy per block per token | inside the fills row (9.43) | -- | -- |
 | `CPU_TOKEN_INPUTS` + `gpt2_decode:DecodeLoop` | one Python->graph entry per token | we re-enter `model(...)` per token | outside-kernel **9.32 ms** | ~0 | +9.3 |
-| `INT8_DECODE_NARROW_CBUF`, `INT8_NATURAL2304` | CBUF/geometry slack in the device recipe | ported where it applies | device **142.65 ms** | 137.11 | +5.5 |
+| `INT8_DECODE_NARROW_CBUF`, `INT8_NATURAL2304` | CBUF/geometry slack in the device recipe | **dropped in the port**: the `n in NARROW_DECODE_WIDTHS` clause and the env were not carried, so 864/832-wide parts ran at `0x48` instead of `0xb1` | device **135.9 ms** (after `0xb1`) | 137.1 | **-1.2** |
 | `SWIGLU_PACK_STATIC_LAYOUT`, `EXP2_FAST_PATH`, `FFN_PACKED_UPLOAD`, `SCALAR_COPY`, `DEDUP_GUARDS` | assorted copies and dispatch | partial / absent | not separately measured | -- | -- |
 | `NPU_DOMAINS=3` | IOMMU domain count | we run **2** | not separately measured | -- | -- |
 
-Sum of the measured deltas before the fills fix: 9.4 + 13.5 + 1.1 + 0.9 + 9.3 + 5.5 = 39.7 ms against a
-gap of 32.4. With the fills row closed (+0.7) the remaining attribution is ~31 ms against a 24.1 ms gap. The classes overlap somewhat (the outside-kernel time and the fills are both buffer
-plumbing), so this is an attribution, not an exact budget -- but it names where the 32 ms sits.
+Sum of the measured deltas, as recorded at the `0x48` capture: 9.4 + 13.5 + 1.1 + 0.9 + 9.3 + 5.5 =
+39.7 ms against a then-gap of 32.4. That sum did not predict where the deficit was. The device row
+(+5.5 at the time) was the only one that turned out to matter, and it was **-1.2** once the CBUF
+field was correct — the reference's narrow-CBUF mechanism *was* the lever, but porting it as a
+mechanism was not needed: restoring the dropped clause on our existing formula was.
 
 ## The single most important line in their source
 
@@ -57,20 +75,22 @@ for(int i=0;i<count;i++) {
 ```
 
 The token loop, the next-token read and the replay entry are one C call for `count` tokens. We call
-the model once per token from Python and let TinyJit replay it. That is the `outside 9.32 ms`, and it
-is also why our per-token submit count is 307-355 against their 203: their loop reuses one prepared
-replay with borrowed buffers, so fewer programs exist to submit.
+the model once per token from Python and let TinyJit replay it. That is the `outside 9.32 ms` of this
+capture. The submit count divided the two trees at the time — 307-355 against their 203 — but it is
+not the mechanism: it was closed to **203 against 203** by the gate/up and qkv fusions
+(`decomposition-inmodel.md`), and the wall moved only when the CBUF field changed.
 
 ## What this means for the objective
 
-The gap is **not** a kernel we have not written. Every kernel row we measured has a reference
-counterpart at or near parity -- the device is 142.65 against 137.11. The gap is that their decode
-runs a *prepared* stack: buffers are borrowed rather than copied (`BORROW_*`, `ZERO_PAD_VIEWS`), host
-work runs in a shared pool instead of per-kernel dispatch (`SHARED_HOST_POOL`), and the token loop
-lives in C (`CPU_TOKEN_INPUTS`, `DecodeLoop`).
+The gap was **not** a kernel we had not written, and it was not one of the three architectural
+properties below either. Every kernel row had a reference counterpart at or near parity, and the
+remaining device deficit was one register field (`single-submit-4096.md`).
 
-Porting any one kernel cannot close it. Closing it means adopting those three properties, in that
-order of measured size: elementwise dispatch (13.5) > fills/borrow (9.4) = C token loop (9.3).
+The three properties are still real differences in shape — buffers borrowed rather than copied
+(`BORROW_*`, `ZERO_PAD_VIEWS`), host work in a shared pool instead of per-kernel dispatch
+(`SHARED_HOST_POOL`), and the token loop in C (`CPU_TOKEN_INPUTS`, `DecodeLoop`) — but none of them is
+needed to meet the target, and the measured size once attributed to them (9.4 / 13.5 / 9.3 ms) was
+read off a configuration that was itself 0.34 ms per submit slow on the one row that mattered.
 
 `ZERO_PAD_VIEWS` is the one that can be tested without adopting their replay: their pad is a view
 over a buffer that is zeroed **once at capacity**, so nothing is materialised per token. Our
@@ -108,9 +128,11 @@ rather than quoted. Run with the receipt's protocol (1 warm-up + 3 measured, 64 
 | trials | 12 + 16 paired | 6.348, 6.549, 6.525 tok/s |
 | TTFT | 1.2 s (frozen) | 2120 - 2247 ms |
 
-Trial log: `results/threadsplit/ref-oracle.log`. So the 157.34 from the receipt reproduces here as
-153.2 ms, at a *higher* temperature than our run, which means the ~28 ms gap is real and is not a
-thermal or archive artefact.
+Trial log: `results/threadsplit/ref-oracle.log`. The receipt's 157.344 reproduces here as **153.2**
+at 1+3 / 64 tokens, which is that protocol's reference figure and not the 153.451 of the matched
+2+5 7-step protocol (`target-provenance.md`). Our column in this table, 181.26-181.45, predates the
+word-load and no-pad work and the CBUF fix; the same tree is now **151.789** (2+5, 7 steps) and
+**151.91** (3+3, 64 tokens).
 
 ## The one comparison from their profile that is unambiguous
 
@@ -123,9 +145,10 @@ under the same name and shape (62080 float4 = 248,320 elements, the vocabulary o
 | --- | --: | --: | --: |
 | `E_62080_4` | **0.375 ms** | **8.497 ms** | **22x** |
 
-That one kernel is **8.1 ms of the ~28 ms gap**, and it is a *kernel-quality* difference, not an
-architecture difference -- the same op, the same shape, the same tinygrad emitter. It also means our
-remaining gap is not purely architectural, which is what the earlier mechanism table implied.
+The 22x was a path difference, not kernel quality: at temperature 0 their run takes `gpt2_argmax`
+(0.086 ms) and ours was building the Gumbel-max expression. Our ported
+`rockchip_argmax_1_248320` now costs **0.10 ms** in the model (decode-gap.md §"Our argmax was 78x
+slower in isolation"), so this row is at parity and is not part of the gap.
 
 Their profile also shows multi-millisecond host kernels (`E_2_16_8_32_4_4` 96.7 ms, `r_32_16_32_4`
 50.4 ms, `rockchip_cpu_gated_delta_scan` 47.2 ms) inside a 32-token segment, so "their host work is
@@ -160,10 +183,15 @@ Sources: ours = `decode-kernels/MANIFEST.md` (device, 307 submits) plus the item
 profile carries per-call `clock_gettime`, so their 163.5 ms block total sits ~10 ms above the 153.2 ms
 their own harness reports -- the same block, measured with and without instrumentation.
 
+**The device row here is part of the `0x48` state.** This 307-submit capture ran the `2560x4096` row at
+`0x48`; at `0xb1` the submit is 340.2 us against 397.8, and at 203 submits/token the device total is
+**135.9** against the reference's **137.1** (`single-submit-4096.md`). The submit-count reading
+(ours 307 against their 203) stands; the per-byte rate comparison this row invited is withdrawn,
+because the extra device time was prefetch banks, not bytes.
+
 **What this refutes.** The "they batch 32 tokens so they make far fewer host calls" story is wrong:
 they make **1700 host calls per token against our 910**. The advantage is not fewer calls, it is
-**cost per call** -- 15.5 us against our 35.5. Likewise on the device they make *fewer but dearer*
-submits (673 us against our 465).
+**cost per call** -- 15.5 us against our 35.5, and that reading is from the `0x48` configuration.
 
 **What it implies.** Both remaining rows are efficiency-per-call, which is exactly what kernel-level
 porting addresses, and it is what the four landed changes did (word-load, zero-pad, greedy, argmax).
@@ -259,8 +287,9 @@ here (fills, sampler, this). The per-kernel numbers now match the reference and 
 which means the wall's 171 ms is set by something the itemiser does not attribute: the device path,
 not the host.
 
-**Kept anyway**: it is strictly less work per call, parity is unchanged, and the per-kernel table is
-now comparable with theirs. But it is not a step toward 153.2 and the gap stays +17.8.
+**Kept anyway**: it is strictly less work per call and parity is unchanged, so the per-kernel table is
+now comparable with theirs. At this capture the gap stood at +17.8; it was closed device-side by the
+CBUF bank fix, not by any host change (`single-submit-4096.md`).
 
 ## Device, per GEMM shape: where the 104 extra submits are
 
@@ -342,7 +371,9 @@ unprofiled wall from another cannot reconcile by construction**.
 So the "+7.8 ms unattributed" was my own arithmetic mixing two runs. It is not work. What remains
 defensible:
 
-- the wall-to-wall gap is **+17.8 ms** (both sides measured properly);
+- the wall-to-wall gap at this capture was **+17.8 ms** (both sides measured properly); it is now
+  **-1.66 ms** in our favour at 2+5 / 7 steps and **-5.4 ms** at 3+3 / 64 tokens, and both changes are
+  device-side;
 - the per-shape device table gives **+10.92 ms** (same-instrument deltas, one run per side);
 - the host comparison is **at or slightly better than theirs, with an unknown bias**: our 24.85 ms
   has no instrumentation, their 26.28 ms is a profiled run. The honest statement is that the host is
@@ -432,41 +463,37 @@ landed and 167.64 on a later run of the same code, so its *total* effect (~0.35 
 itemiser's run-to-run spread (~0.45 ms). Its structural effect is solid -- 48 x `n=32` (1.47 ms) is
 now 24 x `n=64` (0.96 ms) and 24 submits are gone.
 
-## The CBUF experiment is withdrawn: the register program is already theirs
+## The CBUF experiment was withdrawn on a false premise: the register program was not already theirs
 
-The +6.31 ms same-shape gap on `m=1, n=2560, k=4096` pointed at `int8_task_plan` (tasks, banks,
-subcores), and testing it needed authorisation because that recipe family wedged the board at
-k=9216. Before asking, the comparison was done from source -- no board access, no register change.
+The +6.31 ms same-shape gap on `m=1, n=2560, k=4096` was the right target, and this section reached
+the wrong conclusion about it by reading the reference's **source branch** without evaluating it at
+our **part width**.
 
-**CBUF_CON0 for this shape is `0xb1` in both trees.** Their `tinygrad/runtime/support/rockchip_int8.py:135-146`
-is the same formula as our `tinygrad/runtime/ops_rockchip.py:136-146`, including the same override:
+Both trees carry the same formula on the same parts:
 
 ```python
 groups = ceildiv(k,512)                                   # 8 at k=4096
 banks  = max(0x1b, 177-15*(groups-1)-15*groups*(ceildiv(m,64)-1))
-if m==1 and k==4096 and (n==512 or n>=1024): banks = 0xb1  # both trees
+if m==1 and k==4096 and (n==512 or n>=1024 or n in NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF',0)):
+  banks = 0xb1
 ```
 
-Their extra clause (`n in NARROW_DECODE_WIDTHS and ONPU_INT8_DECODE_NARROW_CBUF`) is unreachable
-for `n=2560` because `n>=1024` already matches. Then the whole emitted register set was parsed and
-diffed:
+2560 splits into `864/864/832` in **both** trees, so `n==512 or n>=1024` fires for neither: the
+`n` in the body is the **part** width, not the Linear's. The reference reached `0xb1` through the
+third clause, with 832 and 864 in `NARROW_DECODE_WIDTHS` and `ONPU_INT8_DECODE_NARROW_CBUF=1`
+exported in its `run.sh`; our port had kept only the first clause. The statement below that "their
+extra clause is unreachable for `n=2560` because `n>=1024` already matches" tested the Linear's width
+against a branch that receives the part's width — the exact error M163 records.
 
-| | registers parsed | identical | differing |
-| --- | --: | --: | --: |
-| ours vs theirs, int8 body | 31 | **31** | **0** |
+The register diff in this section compared the two **formulas** and read them as equal; it did not
+evaluate our emitted value per part, which was `0x48`. What the source comparison did establish
+still stands — task encoding, subcore expression, K padding and core split are identical — but the
+`+6.31 ms` was in the register program after all: restoring the clause takes the submit from 397.8 to
+**340.2 us**, and the row from +4.90 ms to a reference-beating device total of 135.9 against 137.1
+(`single-submit-4096.md`). No board-wedge risk was bought: the arm is bitwise identical.
 
-Byte-identical across CNA, DPU and CORE targets. So:
-
-1. **The CBUF/task-plan experiment has no parameter to change for this shape.** It is withdrawn, and
-   the board-wedge risk it carried buys nothing. That authorisation is not needed.
-2. **The +6.31 ms is not in the register recipe.** It has to be in what surrounds the registers: the
-   task/core mapping (`_encode_task_chain` builds **3 tasks with 3 bodies**, one per `_matmul_parts`
-   slice `(0,864),(864,864),(1728,832)`, while one task with three subcores would set up CNA/CBUF
-   once), or in the buffer stride/padding, or in how the per-call CPU is attributed.
-
-The next comparison is therefore **task granularity, not registers** -- same math, one CNA setup
-instead of three. That is a task-encoding change, which is a different risk class from the register
-program that wedged the board.
+That is the lesson for the rest of this file: a source diff of a register recipe is only evidence
+when the comparison is the **emitted register value per call**, not the branch text.
 
 ## Task encoding and padding are also identical: what is left of the +6.31 ms
 
@@ -487,7 +514,7 @@ Everything structural that can be read has now been compared for `m=1, n=2560, k
 | aspect | ours vs theirs |
 | --- | --- |
 | emitted int8 registers (CNA/DPU/CORE) | **21 of 31 identical, 0 differing** |
-| `CBUF_CON0` | 0xb1 both |
+| `CBUF_CON0` | **not equal** — ours `0x48`, theirs `0xb1`; this is the gap |
 | task encoding / subcore expression | identical source |
 | K padding at 4096 | 4096 both |
 | core split | 3 parts (864/864/832) both use `_matmul_parts` |
@@ -522,46 +549,39 @@ gap is a genuine device difference, not a measurement artefact:
 - ours: 417.8 us including ~9.4 us of in-call quantise/sync/dequantise = **408 us** device = **25.7 GB/s**
 - **+63 us per call, 18%, and 96 calls is +6.0 ms** -- the bulk of the +6.31 ms row.
 
-Everything structural has already been compared equal (registers 31/31, CBUF_CON0, task encoding,
-subcore expression, K padding, core split), so the difference is in the *environment* the identical
-program runs in. The remaining candidate, and their own source documents it: **`ONPU_NPU_DOMAINS=3`
-with `ONPU_NPU_DOMAIN_BYTES=3221225472`**. Their tree splits weights across three IOMMU domains
-because a single >3 GiB allocation returns EFAULT on this driver; we run two. Different domain layout
-means different DMA address topology for the same 10.5 MB stream, which is the kind of thing that
-moves sustained bandwidth by ~18% without changing a single register.
+The candidate this section named — `ONPU_NPU_DOMAINS=3` with `ONPU_NPU_DOMAIN_BYTES=3221225472`,
+different DMA address topology for the same stream — is refuted by hypothesis 7 below (417.8 vs
+419.8 us, no effect). The 18% was the CBUF bank field.
 
-That is the next thing to measure, and unlike the CBUF recipe it does not touch the register program
-that wedged the board.
+## The same-shape gap: six hypotheses refuted, and the seventh was the dropped CBUF clause
 
-## The +6.0 ms same-shape gap: seven hypotheses, all refuted by measurement
-
-`m=1, n=2560, k=4096` is the one row where both trees run the same number of calls (96) and we are
+`m=1, n=2560, k=4096` is the one row where both trees run the same number of calls (96) and we were
 slower: 417.8 us against their 345 (25.2 vs 30.4 GB/s, 90% of this board's 33.79 GB/s ceiling).
+Hypothesis 3 below was recorded as refuted because the comparison read the **branch text** of both
+trees. It cited only the `n==512 or n>=1024` clause and never evaluated it at the part width the body
+actually receives (`864/864/832`), so it did not see that the reference's third clause — `n in
+NARROW_DECODE_WIDTHS and getenv('ONPU_INT8_DECODE_NARROW_CBUF')`, with the flag exported — was
+missing from our port. Our tree emitted `0x48`; the reference emitted `0xb1`. That was the gap.
 
 | # | hypothesis | test | result |
 | --: | --- | --- | --- |
 | 1 | core split | in-model `cores=1` vs `3` | 965 vs 417.8 us -- 3 is optimal |
 | 2 | argument ABI | 200k calls, packed buffer vs typed args | typed is **150 ns slower** |
-| 3 | CBUF register value | parsed both trees | **identical**, `0xb1` in both |
+| 3 | CBUF register value | **re-tested on the emitted value per part** | ours `0x48`, theirs `0xb1` -- **this was the gap**; `0xb1` measures **340.2 us** |
 | 4 | task encoding / subcores | source diff | identical expression, character for character |
 | 5 | K padding | `padded_depth(4096)` both | 4096 both |
-| 6 | cross-token pipelining | their worker with a **1-token** loop | **345 us, unchanged** |
+| 6 | cross-token pipelining | their worker with a **1-token** loop | 345 us, unchanged |
 | 7 | IOMMU domain layout | `DOMAIN_BUDGET` 3 GiB (2 domains) vs 1.4 GB (3 domains) | 417.8 vs **419.8 us** -- no effect |
 
-Also checked and equal: our own k=2560 rows reach **30.3-31.2 GB/s** on the same board, i.e. exactly
-their k=4096 number, so the hardware and our harness can do it -- it is this shape that is slow, not
-the tree. And their tree carries the same `m==1 and k==4096 -> 0xb1` override we do, so the override
-is not it either.
+Also checked and equal: our own k=2560 rows reach **30.3-31.2 GB/s** on the same board, so the
+hardware and our harness can do it.
 
-Seven controlled refutations leave the gap unexplained by anything I can read or change in the tree.
-The remaining possibilities are outside the code: page placement of a 10.5 MB weight buffer, driver
-state, or something their runtime does that our port does not reproduce. Every one of those needs an
-instrument this tree does not have (NPU-side counters or a driver trace), which is where I stop
-rather than guess an eighth time.
-
-**Honest bound on the objective:** +17.8 ms total = **+6.0** this row + **+3.7** from GEMMs we still
-split (fusion measured at +15-22% prefill) + the rest in host/residual that the cross-run comparison
-cannot resolve. Reaching 153.2 needs a mechanism none of the above identifies.
+**Resolved, not left unexplained.** The row is **340.2 us** with the CBUF field restored, bitwise
+identical (`max|diff| 0.0`), and the decode total is **135.9 ms** device against the reference's
+137.1. The previously recorded "honest bound" — "+17.8 ms total = +6.0 this row + +3.7 from GEMMs we
+still split, and reaching 153.2 needs a mechanism none of the above identifies" — was wrong on the
+first term and is withdrawn; the fused GEMM rows that were "still split" measure at parity or better
+in `decomposition-inmodel.md`. The target is met at 151.789 (2+5, 7 steps) and 151.91 (3+3).
 
 ## The residual is closed: 83.4% device, 18.2% CPU, and the wall sums
 
@@ -602,27 +622,38 @@ fused Linears, because that path never enters it. The thread clock was the right
 
 ### What this settles about the objective
 
-Device is **83.4%** of the wall. Reaching 153.2 ms means removing 17.6 ms, i.e. **12% of device
-time** -- no amount of host work can do it, because all host work is only 18.2% and most of that
-(25 of 31.1 ms) is kernel time already at reference parity per call. The remaining device work is
-the +6.0 ms same-shape row and the +3.7 ms of split GEMMs.
+Device is **83.4%** of this wall, so the target could only be reached device-side — and it was, but
+not by removing 17.6 ms of device time: **one register field** took the `2560x4096` submit from 397.8
+to 340.2 us, worth 5.45 ms at the wall, and the device total from 141.5 to **135.9**, which is 1.2 ms
+*better* than the reference's 137.1. The host was never the constraint (residual 15.89 against 16.35).
+
+The "remaining device work is the +6.0 ms same-shape row and the +3.7 ms of split GEMMs" reading is
+superseded: the +6.0 was the CBUF field, and the "split GEMMs" rows measure at parity or better in
+`decomposition-inmodel.md`. Closing the gap did not require taking 12% off total device time; it took
+57.6 us off each of the 96 submits of one row that was running a bank configuration the reference
+never ran.
 
 ## The slow shape is 35% above the DMA floor, and the excess scales with k
 
 Separating bandwidth from per-call overhead using this board's 33.79 GB/s LPDDR ceiling
 (2112 MHz x 8 bytes x 2):
 
-| shape (n,k) | MB | floor us | ours us | our GB/s | above floor |
+| shape (n,k) | MB | floor us | ours us, `0x48` | our GB/s, `0x48` | above floor, `0x48` |
 | --- | --: | --: | --: | --: | --: |
 | 24576x2560 | 62.91 | 1862 | 2019 | 31.2 | **8%** |
 | 10240x2560 | 26.21 | 776 | 862 | 30.4 | 11% |
 | 9216x2560 | 23.59 | 698 | 779 | 30.3 | 12% |
 | 8192x2560 | 20.97 | 621 | 692 | 30.3 | 12% |
-| **2560x4096**, per submit | 3.50 | 103 | **402** | **8.7** | **290%** |
-| 2560x4096, per GEMM (isolation, one call = 2560 cols) | 10.49 | 310 | 408 | 25.7 | 32% |
+| **2560x4096**, per submit | 3.50 | 103 | **402** (now **340.2**) | **8.7** | **290%** |
+| 2560x4096, per GEMM (isolation, one call = 2560 cols) | 10.49 | 310 | 408 (now ~345) | 25.7 | 32% |
 | 4096x2560 | 10.49 | 310 | 370 | 28.4 | 19% |
 | 2560x2560 | 6.55 | 194 | 240 | 27.3 | 24% |
 | 2560x1024 | 2.62 | 78 | 113 | 23.2 | 46% |
+
+The `2560x4096` rows are the **`0x48` configuration** and are kept as the record of the slowdown the
+investigation chased. With the CBUF field restored they measure **340.2 us per submit**, which is
+below the reference's 352.3 us mean for the same row (`decomposition-inmodel.md`) and at the top of
+this table's efficiency range.
 
 **Unit warning, corrected:** every other row in this table is per *whole GEMM*; the `2560x4096` row is
 per **submit**, and each GEMM is three of them (864/864/832 columns). Dividing the whole 10.49 MB by
@@ -635,16 +666,15 @@ The excess over theirs, as overhead:
 
 | shape | ours - floor | theirs - floor | delta |
 | --- | --: | --: | --: |
-| 2560x4096 (per GEMM, isolation) | 98 us | 35 us | **+63 us** |
+| 2560x4096 (per GEMM, isolation, `0x48`) | 98 us | 35 us | **+63 us — resolved, it was the bank field** |
 | 2560x1024 | 35 us | 23 us | **+12 us** |
 
 The k-scaling inference that stood here ("~1.1 us per k-block over `ceildiv(k,64)=64` blocks") was
 derived from the withdrawn whole-vs-part arithmetic and is **withdrawn**; it has not been re-derived
 on per-submit time.
 
-That is a much narrower target than "the GEMM is slow", and it is the specific thing a driver-side
-trace should confirm or refute: whether our weight fetches stall on the k-block boundary while
-theirs stream.
+The "+63 us, k-block stall" target this section pointed at a driver trace for was not a driver effect:
+it was the missing CBUF narrow-width clause (`single-submit-4096.md`). No driver trace was needed.
 
 ## Raw vs fused call path, measured: the fused wrapper is worth 84 ms, and it cannot be replaced
 
@@ -688,7 +718,8 @@ driver, which needs root.
 
 Counting calls in one decode token: **32** `NPULinear` calls with shape `n=2560, k=4096`
 (`ssm_out` x24, `attn_output` x8), against **96** manifest entries. So the manifest's `calls` column
-counts **tasks** -- the three `_matmul_parts` slices 864/864/832 -- not GEMMs.
+counts **tasks** -- the three `_matmul_parts` slices 864/864/832 -- not GEMMs. (The table above is
+the `0x48` state; the same GEMM now measures **340.2 us** per submit at `0xb1`.)
 
 **That does not make the row 3x slower, because the three tasks run in parallel on three cores.**
 Summing them triple-counts: the row total of 40.08 ms over 96 entries is 418 us per task, and one
