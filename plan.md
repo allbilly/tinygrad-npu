@@ -111,15 +111,20 @@ before calling the split exact again; until then it stays off and its 3.33 ms is
   compiles, and `smoke_matmul` prints `max_abs_err=0.0000`. Every `.py` was scanned for NUL bytes:
   none remain.
 
-## The one untried device lever, and why it is not run casually
+## The 2-core lever: geometry proven, timing still blocked
 
-The 4096 row is the only slow one, and it is also the only row where each of 3 cores gets a narrow
-column slice (864/864/832). Two cores would give 1280 each. `_matmul_parts` rejects 2 and collapses
-it to a single part, so the experiment needs the guard relaxed **and** `RockchipMatmul.prepare`
-changed, which hardcodes `3` for the unfused path. That is a **new submit geometry** on a driver
-that answers an invalid submit with `soft reset, num: 6` and, twice today, a reboot. Do not run it
-without an explicit decision to accept that risk; if it is run, keep it on the standalone probe,
-verify the task count against the core mask first, and re-run the smoke test afterwards.
+The 4096 row is the only slow one, and the only one where each of 3 cores gets a narrow column slice
+(864/864/832). Two cores would give 1280 each. The driver source settles the layout: `core_mask` is
+a bit per core, and `rknpu_get_task_number` reads `subcore_task[core_index]` for 1-2 cores but
+`subcore_task[core_index + 2]` for 3, which is why the old table was 3-core only. `_matmul_parts` now
+accepts 2 parts and `_encode_task_chain` emits the 2-core table.
+
+**Measured:** the 2-core submit is accepted by the driver and is **bitwise identical to 3 cores**
+(`max|diff| 0.0`, `equal True`). **Not measured:** which is faster. The post-reboot probe ran every
+submit at 300 MHz (`min_freq` 300, `rknpu_ondemand`) while `cur_freq` still reported 1 GHz, so its
+timings are void (M157). Re-run `CORES=2` and `CORES=3` probes only after
+`sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh`, with the probe's `npu min` line showing
+`min_freq == max_freq == 1000 MHz`.
 
 **Hardware constraint:** keep `k≤4096` per submitted tile; `ffn_down` at logical `k=9216` stays
 tiled. Do not submit `k=9216` or reopen the task-width sweep.
