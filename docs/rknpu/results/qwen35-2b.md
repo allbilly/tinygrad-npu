@@ -48,6 +48,13 @@ different rows, and the reference's device column contains its own host work whi
 the classification uncertainty (+-0.6) is larger than the difference. **The ledgers cannot resolve
 the last 0.2 ms; the paired wall can, and it does.**
 
+Two rows that look like a deficit are the same work filed under different names. The reference's
+`fused_swiglu_decode` applies the activation *and* the dequantise for those blocks in one kernel, so
+its swiglu row is 0.897 against our 0.521 and its dequantise row is 0.398 against our 0.66. Summed
+as the pair they are the same operation: **ours 1.18, reference 1.30**. The same holds for its copies
+(0.28) against our two cache syncs (0.29). Once the pairs are summed, every class is at parity or in
+our favour, and the remaining difference is smaller than the partitioning error of the table itself.
+
 The reference's per-step rows come from its own decode profile
 (`qwen35-2b-ref/report.json`, `native_execution.decode`, 32 replayed steps: ROCKCHIP 61.36,
 CPU 6.52, copies 0.28). Ours come from the same kind of replay, not from a one-call-per-segment run.
