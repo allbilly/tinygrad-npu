@@ -63,6 +63,13 @@ for _ in range(20):
     t0 = time.perf_counter(); unfused().realize(); wall_u.append((time.perf_counter() - t0) * 1e6)
     t0 = time.perf_counter(); fused().realize(); wall_f.append((time.perf_counter() - t0) * 1e6)
 hw = [v / 1000 for v in elapsed_ns if v > 0]
+try:
+    NPU = pathlib.Path("/sys/class/devfreq/fdab0000.npu")
+    print(f"npu min {int(NPU.joinpath('min_freq').read_text())//10**6} MHz  "
+          f"cur {int(NPU.joinpath('cur_freq').read_text())//10**6} MHz  "
+          f"governor {NPU.joinpath('governor').read_text().strip()}", flush=True)
+except OSError as e:
+    print(f"npu clock unreadable: {e}", flush=True)
 print(f"device {DEVNAME}", flush=True)
 print(f"unfused wall median {st.median(wall_u):.1f} us  (n={len(wall_u)})", flush=True)
 print(f"fused   wall median {st.median(wall_f):.1f} us  (n={len(wall_f)})", flush=True)
@@ -71,6 +78,14 @@ if hw:
     print(f"hw_elapse_time median {st.median(hw):.1f} us  min {min(hw):.1f}  max {max(hw):.1f}", flush=True)
     print(f"unfused wall - hw {st.median(wall_u) - st.median(hw):.1f} us", flush=True)
 print("hw samples us:", [round(v, 1) for v in hw[:10]], flush=True)
+# A faster geometry is worthless if it changes the result: compare against 3 cores in-process.
+import numpy as _np
+if CORES != 3:
+    ref3 = NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1, cores=3).realize()
+    got = NL.packed_matmul_int8_fused(x, codes, scales, N, DEVNAME, 1, cores=CORES).realize()
+    a, b = _np.asarray(ref3.numpy()), _np.asarray(got.numpy())
+    print(f"parity {CORES} vs 3 cores: max|diff| {float(_np.abs(a - b).max())!r} "
+          f"equal {bool(_np.array_equal(a, b))}", flush=True)
 fs = NL._device(DEVNAME).hw.fused_stats
 if fs[1]:
     print(f"fused stats: hw/submit {fs[7]/1000/fs[1]:.1f} us, ioctl/submit {fs[0]/1e6/fs[1]:.1f} us, submits {fs[1]}", flush=True)

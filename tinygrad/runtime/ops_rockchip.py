@@ -114,9 +114,12 @@ def _matmul_parts(m:int, n:int, k:int, cores:int, int8:bool=False,
       round_up_parts(n, ROCKCHIP_TASK_PARTS) if ROCKCHIP_TASK_PARTS else None) is not None:
     parts = override
   else:
-    if cores not in (1,3) or not 0<n<=(8192 if m==1 else 4096)*cores: raise ValueError('Invalid Rockchip core assignment')
+    # 2 cores is legal at m=1 (n<=8192 per core) and is the only way to widen the per-core column
+    # slice of the narrow 2560-wide decode row (864 each at 3 cores, 1280 at 2). It used to
+    # collapse to one part, which is why it read as unsupported.
+    if cores not in (1,2,3) or not 0<n<=(8192 if m==1 else 4096)*cores: raise ValueError('Invalid Rockchip core assignment')
     parts = round_up_parts(n, round_up(ceildiv(n,cores),32))
-    if len(parts) not in (1,3): parts = ((0,n),)
+    if len(parts) not in (1,2,3): parts = ((0,n),)
   for _,columns in parts:
     _int8_matmul_body(m,columns,k,0,0,0,columns) if int8 else _matmul_body(m,columns,k,0,0,0)
   return parts
@@ -209,7 +212,14 @@ def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
     words[offset:offset+len(body)+4] = array.array('Q',body+tail)
     descs[i] = rk.struct_rknpu_task(0,0,0xd,0x300,0x1ffff,0,len(body),0,cmd.dma+offset*8)
     offset += round_up(len(body)+4,2)
-  subcores = ((0,tasks),) if active_cores==1 else ((0,0),(0,0),*((i*(tasks//3),tasks//3) for i in range(3)))
+  # Driver convention (rknpu_job.c rknpu_get_task_number): use_core_num 1-2 reads
+  # subcore_task[core_index]; 3 reads subcore_task[core_index + 2]. The zero prefix is that offset.
+  if active_cores==1:
+    subcores = ((0,tasks),)
+  elif active_cores==2:
+    subcores = ((0,tasks//2),(tasks//2,tasks//2),(0,0),(0,0),(0,0))
+  else:
+    subcores = ((0,0),(0,0),*((i*(tasks//3),tasks//3) for i in range(3)))
   dev.sync(cmd,rk.RKNPU_MEM_SYNC_TO_DEVICE)
   dev.sync(task,rk.RKNPU_MEM_SYNC_TO_DEVICE)
   return cmd, task, tasks, (1<<active_cores)-1, subcores
