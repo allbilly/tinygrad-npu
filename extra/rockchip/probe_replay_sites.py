@@ -10,17 +10,17 @@ back per kernel name.
 """
 from __future__ import annotations
 
-import ctypes, pathlib, statistics as st, sys, time
+import ctypes, pathlib, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import decode_measure as dm  # pins affinity
+import decode_measure  # noqa: F401  # import pins affinity to the A76 cluster
 import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.REPLAY_SOURCE_OUT = None
 RC.SITE_TIMING = True          # must be set before the first capture builds a segment
 RC.install()
 
-from tinygrad import Device, Tensor
+from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.llm.tokenizer import SimpleTokenizer

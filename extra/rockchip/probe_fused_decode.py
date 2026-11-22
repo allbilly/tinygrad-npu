@@ -19,7 +19,7 @@ from __future__ import annotations
 import ctypes, pathlib, statistics as st, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import decode_measure as dm  # pins affinity
+import decode_measure  # noqa: F401  # import pins affinity to the A76 cluster
 import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.REPLAY_SOURCE_OUT = None

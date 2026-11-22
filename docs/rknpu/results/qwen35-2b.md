@@ -8,7 +8,7 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | | ours | reference |
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.772** (68.795 / 68.763 / 68.772) | 68.95 (reproduced) |
-| ms/token, ABBA arms (3 rounds) | median 68.99 (68.80-69.21) | median 68.75 (68.69-68.81) |
+| ms/token, ABBA arms (3 rounds) | median 68.94 (68.80-69.21) | median 68.75 (68.69-68.81) |
 | paired ABBA, ours/reference | **1.0020** (+0.20%), 1/5 pairs favour ours | — |
 | campaign start -> now | 77.01 -> 68.77 (**-10.7%**) | — |
 
