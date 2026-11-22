@@ -93,6 +93,22 @@ reference routes the scan through `AttentionPool`'s decode-spin address
 Our tree has `AttentionPool` (`tinygrad/llm/kernels/rockchip_pool.py`, workers on CPU5-7, fast and
 parked addresses), so this looked like the remaining scan lever: 18 x 107.9 us against 18 x 88.7.
 
+**Diagnosis (`probe_scan_dispatch.py`, one scan call, three dispatch paths, identical inputs):**
+
+```
+rkpool   median 11803.3 us  hash 9557df160d5ddc93  pool_calls +0
+fast     median 26659.3 us  hash 9557df160d5ddc93  pool_calls +23
+parked   median 25118.0 us  hash 9557df160d5ddc93  pool_calls +23
+```
+
+Three facts from that: the pool **is** dispatched (`pool_calls` increments once per call), its output is
+**bitwise identical** to rkpool's, and it costs **2.25x** the rkpool base per call even here. The probe
+also shows its own limits: rkpool is 11.8 ms in this eager harness against 107.9 us in-model, so the
+eager number is dispatch overhead, not the kernel — which means the pool's in-model cost (~360 ms per
+call, from the 6.5 s/step) cannot be predicted by scaling this ratio. The defect is in the wake
+protocol of the port, not in the scan: `idle_wait`/`wake_idle` are `wfe`/`sev` when
+`ONPU_HOST_POOL_WFE=1` and a spin otherwise, and both policies were tried.
+
 **It is not usable as ported.** Wiring the pool address into `scan_native` (with `set_pool`,
 `_pool_address(tokens==1)`, and a program-cache key that includes the address) and entering
 `with pool:` around the loop made a step **6598 ms** against 69.6 ms — 95x slower — with identical
