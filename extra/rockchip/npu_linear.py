@@ -1421,6 +1421,10 @@ class NPULinear:
                     if acc is None:
                         raise RuntimeError("NPULinear.prepare() was not called")
                     pieces.append(acc)
+            # Measured: replacing this cat with per-tile slice copies (`out[:, a:b].assign(p)
+            # .realize()` in a loop) made a decode step 262.42 ms against 32.4 -- each realize()
+            # splits the capture into its own segment (5931 calls/step, 83.7 ms of python between
+            # segments) and adds ten E_8128_3 copies. The N-way select is the cheaper shape.
             out_rows.append(Tensor.cat(*pieces, dim=1) if len(pieces) > 1 else pieces[0])
         out = Tensor.cat(*out_rows, dim=0) if len(out_rows) > 1 else out_rows[0]
         out = out.reshape(*shape[:-1], self.columns)
