@@ -161,10 +161,12 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   # `n` here is the PART width, not the Linear's: 2560 splits into 864/864/832, so the old
   # `n==512 or n>=1024` test never fired for the 4096 row and it ran at 0x48 (72 banks).
   # Measured on 2560x4096: 0x48 = 397.8/398.6 us, 0xb1 = 340.2/340.1 us, bitwise identical.
-  # The reference's parts are 1024/1024/512, which is why all of its parts got 0xb1 and the
-  # "same CBUF" claim was wrong. Any part >= 512 wide on this geometry gets it now.
+  # The reference splits identically and reaches 0xb1 through its narrow-width clause
+  # (`n in NARROW_DECODE_WIDTHS` plus ONPU_INT8_DECODE_NARROW_CBUF=1), which this port dropped;
+  # that, not a different split, is why the "same CBUF" claim was wrong (M163/M164). Its prefill
+  # rows keep the formula (0x48 at m=64, 0x1b at m=128) because the override is m==1 only.
   if m==1 and k==4096 and n>=512: banks = 0xb1
-  # A/B knob only: the field is (12-weight)<<4 | 1 data bank, so valid values are 0x01..0xb1.
+  # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
   if CBUF_BANKS_OVERRIDE is not None and m==1 and k==4096:
     w = CBUF_BANKS_OVERRIDE
