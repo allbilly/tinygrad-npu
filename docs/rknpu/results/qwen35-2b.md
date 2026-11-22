@@ -115,8 +115,13 @@ real headroom:
 | 2 x `sync_mem` / copies | ~0.42 | 0.28 |
 | dequantise | ~0.74 | 0.40 |
 
-Per call that is 5.6 us of dequantise against the reference's 3.8 us. Closing it means rewriting the
-dequantise loop in `npu_linear.py`'s C source (SIMD / fewer passes), not another dispatch change.
+Per call that is 5.6 us of dequantise against the reference's 3.8 us. **The obvious fix does not
+work:** the dequantise loop was rewritten to explicit 4-wide NEON float4/int4 (same multiply order,
+`contract(off)` already in force), it stayed bitwise identical on the 4B (`GATE OK`,
+`8ea1b032100af4d4`) and on the 2B ids, and it measured **69.48 vs 69.36 — neutral**. Clang `-O2`
+already auto-vectorizes `dst[j] = (float)src[j] * a * w_scale[...]` with restrict pointers, so the
+row is not a vectorization gap; the per-call comparison is also not like-for-like (our 131 calls
+against the reference's 107 dequantise calls over a different shape mix). Reverted.
 
 | row | ours | reference | delta |
 | --- | --: | --: | --: |
