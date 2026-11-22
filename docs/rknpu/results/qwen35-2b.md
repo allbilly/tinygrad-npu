@@ -111,7 +111,21 @@ heads  8: 121.6 us per call           (15.2 us/head)
 ```
 
 Doubling the heads costs only ~40 us, so **~100 us per call is fixed entry/dispatch, not arithmetic**;
-the reference's 88.7 is near our floor for 16 heads. The remaining question is therefore what that
+the reference's 88.7 is near our floor for 16 heads.
+
+The 4-way split is not the problem and must stay: going serial costs **+3.31 ms/step**
+(`probe_scan_pooled.py`, same model and steps, only `scan_native.POOLED` differs):
+
+```
+pooled=True   68.99 ms   [69.05, 69.22, 68.98, 68.94, 68.99]
+pooled=False  72.30 ms   [72.30, 72.30, 72.23, 72.33, 72.26]
+```
+
+That probe also shows a protocol effect worth recording: its **5-step** pooled arm reads **68.99**,
+at the target, while the same code under the 63-step harness reads 69.36. The steps degrade over a
+longer run in this tree, and not from heat (our trials end at 69-73 C; the reference's own runs were
+taken at 77-78 C and still read 68.77). Any comparison must therefore be at equal step counts, and
+the 63-step figure is the one the objective is measured on. The remaining question is therefore what that
 fixed cost is, and it cannot be answered from Python: it needs a timestamp inside the kernel, which
 requires exporting a symbol from the loaded `.so` — a mechanism this kernel loader does not expose
 (the library is dlopen'd under a hashed name by `CPUProgram`, and a second `ctypes.CDLL` would get a
