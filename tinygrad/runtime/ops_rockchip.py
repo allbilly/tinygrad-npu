@@ -490,9 +490,14 @@ class _RockchipHardware:
     # Linear width: [8] 2560, [9] 9216, [10] 24576, [11] 10240, [12] everything else. They sum to
     # [1] by construction, which is how the capture's per-kernel submit count is checked against the
     # driver's counter instead of trusted.
-    # 48 slots: [16..31] driver-reported NPU-busy ns per (n,k) geometry, [32..47] their call counts.
-    # Per-shape device attribution is otherwise impossible: stats[7] is one cumulative total.
-    self.fused_stats = (ctypes.c_uint64 * 48)()  # submit_ns, submits, tasks, pool_hits,
+    # 64 slots, per (n,k) geometry (slot = _SHAPE_IDS[(n,k)]):
+    #   [16+i] driver-reported NPU-busy ns   [24+i] submit ioctl wall ns
+    #   [32+i] quantise ns                  [40+i] cache-sync ns
+    #   [48+i] dequantise ns                [56+i] call count
+    # Per-shape attribution is otherwise impossible: stats[0..7] are cumulative totals, and the
+    # dequantise and syncs scale with the output width, so dividing them by the call count would
+    # attribute a 24384 call with a 12288 average.
+    self.fused_stats = (ctypes.c_uint64 * 64)()  # submit_ns, submits, tasks, pool_hits,
     #                                             quantise_ns, sync_ns, dequantise_ns, hw_ns,
     #                                             submits_2560, submits_9216, submits_24576,
     #                                             submits_10240, submits_other, dequant_pool_hits,

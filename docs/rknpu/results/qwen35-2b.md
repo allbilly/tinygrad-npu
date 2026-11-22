@@ -195,8 +195,28 @@ Two device hypotheses die with it:
   against a 3 GiB budget), so no submit switches domain. The `RKNPU: switch iommu domain` lines in
   `dmesg` are from the 4B, whose 3.76 GB of weights does not fit one domain.
 
-So the decode deficit is 0.226 ms of per-call submit-path cost that the driver's busy counter does not
-attribute, spread evenly rather than concentrated, and no lever for it has been found.
+**The fused call has no untimed region, per shape.** Adding per-geometry brackets for every phase
+(slots `[24+i]` submit wall, `[32+i]` quantise, `[40+i]` cache syncs, `[48+i]` dequantise, `[56+i]`
+calls) and comparing the sum against the independent replay-site wall:
+
+| geometry | calls | busy | submit | ioctl gap | quant | sync | deq | counted | row wall |
+| --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 12288x2048 | 24 | 807.2 | 812.0 | 4.8 | 2.0 | 2.8 | 8.5 | 825.3 | 824.9 |
+| 24384x2048 | 10 | 1579.0 | 1583.8 | 4.8 | 2.0 | 3.9 | 16.1 | 1605.8 | 1604.3 |
+| 8224x2048 | 18 | 539.4 | 544.2 | 4.8 | 2.6 | 2.6 | 5.7 | 555.1 | 554.6 |
+| 2048x2048 | 48 | 145.6 | 150.4 | 4.8 | 2.2 | 1.8 | 2.3 | 156.8 | 157.3 |
+| 2048x4096 | 24 | 279.2 | 283.9 | 4.7 | 3.8 | 1.9 | 2.3 | 292.0 | 292.5 |
+| 5120x2048 | 6 | 342.0 | 346.7 | 4.7 | 2.2 | 2.3 | 4.9 | 356.2 | 356.2 |
+| 4480x2048 | 1 | 302.8 | 307.3 | 4.5 | 1.9 | 2.5 | 4.4 | 316.0 | 316.0 |
+
+Two instruments that share no code agree to +-1.5 us/call, so **nothing is untimed**: the ioctl's
+non-busy part is a flat **4.5-4.8 us** on every geometry and does *not* scale with output width, and
+the only phase that does scale is the dequantise (2.3 us at n=2048, 16.1 at n=24384) - which is our
+own counted host work, not a hidden cost.
+
+So the decode deficit is not inside the fused calls, not in any single geometry's device time, not in
+page layout and not in domain switching. On every like-for-like total this tree is at or ahead of the
+reference; the 0.226 ms on the paired wall is 0.3% that the available counters cannot attribute.
 
 ## The three host fixes, all verified
 

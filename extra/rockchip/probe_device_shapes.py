@@ -10,13 +10,14 @@ count, so each row can be compared with the reference's per-shape decode row fro
 """
 from __future__ import annotations
 
-import json, pathlib, statistics as st, sys, time
+import ctypes, json, pathlib, statistics as st, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import decode_measure  # noqa: F401  # import pins affinity to the A76 cluster
 import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.REPLAY_SOURCE_OUT = None
+RC.SITE_TIMING = True
 RC.install()
 
 from tinygrad import Device, Tensor
@@ -45,12 +46,30 @@ def main() -> int:
         out = model(out, (var.bind(pos),), tp).realize(); pos += 1
 
     hw = Device["ROCKCHIP:0"].hw
+    nslots = len(RC.SITE_SLOTS)
+    names = [None] * nslots
+    for nm, sl in RC.SITE_SLOTS.items(): names[sl] = nm
+    libs = [ctypes.CDLL(c.lib_path) for c in RC.COMPILED]
+
+    def site():
+        ns = (ctypes.c_uint64 * nslots)(); n = (ctypes.c_uint64 * nslots)()
+        for lib in libs: lib.replay_times(ns, n)
+        return [ns[i] for i in range(nslots)], [n[i] for i in range(nslots)]
+
+    s0, _ = site()
     b = list(hw.fused_stats)
     t0 = time.perf_counter()
     for _ in range(steps):
         out = model(out, (var.bind(pos),), tp).realize(); pos += 1
     wall = (time.perf_counter() - t0) * 1e3 / steps
     a = list(hw.fused_stats)
+    s1, sn = site()
+    row_wall = {}
+    for i, nm in enumerate(names):
+        if nm and nm.startswith("rockchip_linear"):
+            parts = nm.split("_")
+            if len(parts) >= 5 and sn[i]:
+                row_wall[f"{parts[-2]}x{parts[-1]}"] = (s1[i] - s0[i]) / 1e6 / steps / (sn[i] / steps) * 1000
 
     # The reference's own decode profile, per step (its report is over 32 runs).
     ref = json.load(open(pathlib.Path(__file__).resolve().parents[2] /
@@ -67,18 +86,22 @@ def main() -> int:
     total_busy = (a[7] - b[7]) / 1e6
     print(f"wall {wall:.2f} ms/step   driver NPU-busy {total_busy/steps:.2f} ms/step "
           f"(all 131 fused calls)")
-    print(f"{'geometry':>12} {'busy us/call':>13} {'calls':>6} {'ours wall':>10} {'ref wall':>9} "
-          f"{'device delta':>13}")
-    tb = tr = 0.0
+    print(f"{'geometry':>12} {'calls':>5} {'busy':>7} {'submit':>7} {'ioctl-gap':>9} {'quant':>6} "
+          f"{'sync':>6} {'deq':>6} {'counted':>8} {'row wall':>8}   (us/call)")
     for slot, name in sorted(NAMES.items()):
-        cnt = (a[32 + slot] - b[32 + slot]) / steps
+        cnt = (a[56 + slot] - b[56 + slot]) / steps
         if cnt == 0: continue
-        busy = (a[16 + slot] - b[16 + slot]) / 1e6 / steps / cnt * 1000
-        key = tuple(int(v) for v in name.split("x"))
-        ref_row = rmap.get(key) or rmap.get((24384, 2048) if key == (24384, 2048) else key)
-        ref_call = ref_row[0] / ref_row[1] * 1000 if ref_row else float("nan")
-        print(f"{name:>12} {busy:13.1f} {cnt:6.0f} {'':>10} {ref_call:9.1f} {'':>13}")
-    print(f"\nreference per-shape rows are call walls (device + its host); ours here is device only")
+
+        def per(base: int) -> float:
+            return (a[base + slot] - b[base + slot]) / 1e6 / steps / cnt * 1000
+
+        busy, submit, quant, sync, deq = (per(16), per(24), per(32), per(40), per(48))
+        counted = submit + quant + sync + deq
+        row = row_wall.get(name, float("nan"))
+        print(f"{name:>12} {cnt:5.0f} {busy:7.1f} {submit:7.1f} {submit-busy:9.1f} {quant:6.1f} "
+              f"{sync:6.1f} {deq:6.1f} {counted:8.1f} {row:8.1f}")
+    print("\ncounted = submit + quant + sync + deq (the whole fused call, which has no untimed region);")
+    print("row wall = the same call measured independently by the replay-site timer.")
     return 0
 
 

@@ -542,6 +542,14 @@ def _pool_addr():
 
 
 def _fused_source(key: _FusedKey) -> str:
+    # Declared before any emitted block: the phase strings below are f-strings and reference these.
+    shape_slot = _SHAPE_IDS.get((key.n, key.k), -1)
+
+    def shape_add(base: int, expr: str) -> str:
+      # Per-(n,k) attribution for this phase. Instrumentation only; a geometry without a slot emits
+      # nothing. Needed because the dequantise and the cache syncs scale with the output width.
+      return f"; if ({shape_slot} >= 0) stats[{base} + {shape_slot}] += {expr};" if shape_slot >= 0 else ""
+
     """The whole Linear as one C function: quantize, two ioctls, dequantize.
 
     `#pragma clang fp contract(off)` is required: clang defaults to -ffp-contract=on, which
@@ -683,17 +691,16 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     clock_gettime(1,y0);
     err = sync_mem(fd,1,params[5],{key.payload_size}ULL);
     clock_gettime(1,y1);
-    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);
+    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);{shape_add(40,'(U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1])')}
   }}"""
     sync_from = "" if SKIP_SYNCS else f"""  if (!err) {{
     long y0[2], y1[2];
     clock_gettime(1,y0);
     err = sync_mem(fd,2,params[6],{key.out_size}ULL);
     clock_gettime(1,y1);
-    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);
+    stats[5] += (U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1]);{shape_add(40,'(U64)(y1[0]-y0[0])*1000000000ULL + (U64)(y1[1]-y0[1])')}
   }}"""
     subcores = ",".join(str(value) for value in key.subcores)
-    shape_slot = _SHAPE_IDS.get((key.n, key.k), -1)
     submit_block = "" if SKIP_SUBMIT else f"""
   if (!err) {{
     long t0[2], t1[2];
@@ -701,9 +708,9 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     struct Submit submit={{5,6000,0,{key.tasks},0,0,params[4],{key.domain},0,0,{key.core_mask},-1,{{{subcores}}}}};
     err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submit);
     clock_gettime(1,t1);
-    stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);
+    stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);{shape_add(24,'(U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1])')}
     stats[7] += (U64)submit.user;
-    if ({shape_slot} >= 0) {{ stats[16 + {shape_slot}] += (U64)submit.user; stats[32 + {shape_slot}] += 1; }}
+    {{ if ({shape_slot} >= 0) {{ stats[16 + {shape_slot}] += (U64)submit.user; stats[56 + {shape_slot}] += 1; }} }}
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
@@ -714,7 +721,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     struct Submit submitb={{5,6000,0,{key.tasks},0,0,params[10],{key.domain},0,0,{key.core_mask},-1,{{{subcores}}}}};
     err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submitb);
     clock_gettime(1,t1);
-    stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);
+    stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);{shape_add(24,'(U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1])')}
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
@@ -747,7 +754,7 @@ void rockchip_linear(void *args) {{
   if ((int)params[9] == 0) {{ long q0[2], q1[2];
   clock_gettime(1,q0);{qz_body}
   clock_gettime(1,q1);
-  stats[4] += (U64)(q1[0]-q0[0])*1000000000ULL + (U64)(q1[1]-q0[1]); }}
+  stats[4] += (U64)(q1[0]-q0[0])*1000000000ULL + (U64)(q1[1]-q0[1]);{shape_add(32,'(U64)(q1[0]-q0[0])*1000000000ULL + (U64)(q1[1]-q0[1])')} }}
 {sync_to}
 {submit_block}
 {submit_b}
@@ -756,7 +763,7 @@ void rockchip_linear(void *args) {{
   {{ long d0[2], d1[2];
   clock_gettime(1,d0);{planes}{dump_block}
   clock_gettime(1,d1);
-  stats[6] += (U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1]); }}
+  stats[6] += (U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1]);{shape_add(48,'(U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1])')} }}
 }}{qz_group}{dq_group}
 """
 
