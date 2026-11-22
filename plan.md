@@ -119,12 +119,13 @@ a bit per core, and `rknpu_get_task_number` reads `subcore_task[core_index]` for
 `subcore_task[core_index + 2]` for 3, which is why the old table was 3-core only. `_matmul_parts` now
 accepts 2 parts and `_encode_task_chain` emits the 2-core table.
 
-**Measured:** the 2-core submit is accepted by the driver and is **bitwise identical to 3 cores**
-(`max|diff| 0.0`, `equal True`). **Not measured:** which is faster. The post-reboot probe ran every
-submit at 300 MHz (`min_freq` 300, `rknpu_ondemand`) while `cur_freq` still reported 1 GHz, so its
-timings are void (M157). Re-run `CORES=2` and `CORES=3` probes only after
-`sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh`, with the probe's `npu min` line showing
-`min_freq == max_freq == 1000 MHz`.
+**Measured at pinned clocks, and closed:** 1 / 2 / 3 cores all take **397.2 / 398.1 / 399.0 µs** and
+are bitwise identical, so the row is **bandwidth-bound** (10.5 MB in 397 µs = 26.4 GB/s against a
+33.79 GB/s bus), not parallelism-bound. The 2-core lever delivers nothing; the pre-reboot 300 MHz
+readings are retracted (M157, M158). The one measured hint that 26.4 GB/s is not the memory system's
+limit is that 2x2048 reaches 28.6 GB/s (the split's 367 µs), while the reference's single submit
+reaches 30.3 GB/s. Closing that 15% is the whole target; it is an access-pattern question, not a
+core-count one.
 
 **Hardware constraint:** keep `k≤4096` per submitted tile; `ffn_down` at logical `k=9216` stays
 tiled. Do not submit `k=9216` or reopen the task-width sweep.

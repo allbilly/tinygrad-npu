@@ -144,6 +144,29 @@ layout and the reference's replay timer reports it 15% faster, with an accountin
 own wall. That is a driver/queue-state difference no measurement in this tree has been able to
 reproduce or attribute.
 
+## 10. The row is bandwidth-bound: core count does not matter
+
+With clocks pinned (`min_freq == max_freq == 1000 MHz`), the same 2560x4096 submit was measured at
+1, 2 and 3 cores, each against 3 cores for bitwise parity (`corecount-probe-pinned.log`):
+
+| cores | columns/core | hw_elapse | parity vs 3 cores |
+| --: | --: | --: | --- |
+| 1 | 2560 | 397.2 us | max abs diff 0.0 |
+| 2 | 1280 | 398.1 us | max abs diff 0.0 |
+| 3 | 864/864/832 | 399.0 us | — |
+
+Three conclusions, all measured:
+
+- the "narrow per-core slice" hypothesis is **refuted**: 864 columns per core is not why the row is
+  slow, because one core with 2560 columns is the same speed;
+- the row is limited by the **weight stream**, not by cores, CBUF or registers — 10.5 MB in 397 us is
+  26.4 GB/s against a 33.79 GB/s bus, and the reference's 346 us is 30.3 GB/s;
+- the pre-reboot "1 core 943 us" reading was taken at 300 MHz and is retracted (M157).
+
+So the only remaining way to move this row is to read the weights faster or read fewer bytes. The
+access-pattern difference that makes 2x2048 reach 28.6 GB/s (the split's 367 us) is the one measured
+hint that the 26.4 GB/s stream is not at the memory system's limit; closing it is worth 4.9 ms.
+
 ## 10. The bound
 
 Controlled placement accounts for at most ~6 us:

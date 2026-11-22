@@ -1,0 +1,18 @@
+# core-count probe, pinned clocks
+2026-11-22T14:19:13+08:00
+1000000000
+2112000000
+== CORES=1
+cores 1
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 397.2 us  min 395.5  max 402.2
+parity 1 vs 3 cores: max|diff| 0.0 equal True
+== CORES=2
+cores 2
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 398.1 us  min 396.4  max 400.5
+parity 2 vs 3 cores: max|diff| 0.0 equal True
+== CORES=3
+cores 3
+npu min 1000 MHz  cur 1000 MHz  governor rknpu_ondemand
+hw_elapse_time median 399.0 us  min 397.0  max 406.0
