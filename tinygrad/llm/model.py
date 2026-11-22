@@ -40,6 +40,31 @@ def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|
   freqs = Tensor.arange(end).unsqueeze(dim=1) * freqs.unsqueeze(dim=0)
   return (freqs.cos() * concentration).cat(freqs.sin() * concentration, dim=-1).clone(device)
 
+def _swiglu_native_module():
+  try:
+    from extra.rockchip.swiglu_native import gated, supported
+  except ImportError:
+    try:
+      from swiglu_native import gated, supported
+    except ImportError:
+      return None, None
+  return gated, supported
+
+
+def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
+  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
+          and config.swiglu_up_bias == 0.0 and config.situ is None):
+    return False
+  _, supported = _swiglu_native_module()
+  return supported is not None and supported(gateup, half)
+
+
+def _swiglu_gated(gateup:Tensor, half:int) -> Tensor:
+  gated, _ = _swiglu_native_module()
+  if gated is None: raise RuntimeError("native swiglu module disappeared between the check and the call")
+  return gated(gateup, half)
+
+
 def gated_activation(gate:Tensor, up:Tensor, config:TransformerConfig) -> Tensor:
   alpha, limit, up_bias, situ = config.swiglu_alpha, config.swiglu_limit, config.swiglu_up_bias, config.situ
   if situ is not None: return (gate / situ[0]).tanh() * situ[0] * gate.sigmoid() * (up / situ[1]).tanh() * situ[1]
@@ -112,6 +137,13 @@ GREEDY_SAMPLING = True
 # vocabulary measured 6.6 ms/token against the reference's 0.086 ms. The kernel is 1.55 ms and
 # returns the identical index; this constant is the A/B arm in extra/rockchip/ab_argmax.py.
 ARGMAX_KERNEL = True
+# Native gate/up silu. The graph's expression is emitted scalar-per-lane and leaves vectorisation to
+# clang's SLP pass; the same polynomial written with float4 is **2.55x** faster and bitwise identical
+# (extra/rockchip/bench_swiglu_vec.py: 9.105 -> 3.573 ms/call serial on 128x6144, max|diff| 0.0), and
+# the prefill swiglu row is 55.9 ms of a 913 ms prefill. Used only when the fused gate/up tensor is
+# available and the activation is the default `gate * sigmoid(gate) * up`; anything else (alpha != 1,
+# a clamp, an up bias, situ) takes the graph's own expression.
+SWIGLU_NATIVE = True
 # Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
@@ -401,7 +433,10 @@ class FFNBlock:
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
       # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
       gateup = self.ffn_gateup(x)
-      gate_in, up_in = gateup[..., :self._gateup_width], gateup[..., self._gateup_width:]
+      w = self._gateup_width
+      if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
+        return self.ffn_down(_swiglu_gated(gateup, w))
+      gate_in, up_in = gateup[..., :w], gateup[..., w:]
     else:
       gate_in, up_in = self.ffn_gate(x), self.ffn_up(x)
     return self.ffn_down(gated_activation(gate_in, up_in, self.config))

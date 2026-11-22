@@ -8,10 +8,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | | ours | reference |
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.77-68.87** (68.858 / 68.865 / 69.140 last run) | 68.95 (reproduced) |
-| TTFT, 128-token prompt | **512.3** (511.6 / 512.5 / 512.3) | 478.85 (reproduced); 544.88 published |
+| TTFT, 128-token prompt | **467.3** (467.1 / 467.3 / 467.5) | 478.85 (reproduced); 544.88 published |
 | ms/token, ABBA arms (6 rounds) | median 68.99 (68.80-69.44) | median 68.86 (68.69-70.60) |
 | paired ABBA, ours/reference | **1.0016** (+0.16%, 0.13 ms) over 11 usable pairs, 2/11 favour ours | — |
-| campaign start -> now | decode 77.01 -> 68.77 (**-10.7%**); prefill 905.4 -> 512.3 (**-43%**) | — |
+| campaign start -> now | decode 77.01 -> 68.77 (**-10.7%**); prefill 905.4 -> 467.3 (**-48%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
 DDR 2112 MHz, CPU4/6 2256000), affinity [4,5,6,7], 2 warm-ups + 3 measured trials. The reference is
@@ -131,6 +131,37 @@ implementation is 148-600 lines of vectorised C with its own `exp2` polynomial
 and the id gate. That is the next prefill step, and it is worth ~20 of the remaining 33.5 ms.
 
 Device is at parity at prefill (151.7 vs 152.3), so no further prefill gain is a GEMM question.
+
+## The swiglu was scalar: 512 -> 467 ms, now ahead of the reproduced reference
+
+The last host row was the gate/up silu-multiply (`E_128_1536_4`, 55.9 ms over 24 calls, 2.33 ms/call)
+against the reference's `rockchip_int8_swiglu_pack` at 1.10 ms/call for strictly more work. The
+algorithm was not the difference: our emitted C expands the **same** degree-6 exp2 polynomial with
+the same coefficients and the same bit-trick scaling. It expands it **scalar-per-lane** and leaves
+vectorisation to clang's SLP pass, while the reference's kernel uses explicit `float4`/`int4`.
+
+Measured before porting anything (`bench_swiglu_vec.py`, captured source vs the same expression in
+float4, both serial on the real 128 x 6144 geometry):
+
+```
+bare (as emitted)  9.105 ms/call    float4  3.573 ms/call   2.55x   bitwise identical (max|diff| 0.0)
+```
+
+So no fusion was needed — no `raw_out`, no int8 payload between Linears. `extra/rockchip/swiglu_native.py`
+is a transcription of the graph's own arithmetic into vector types, four-way over rows through the
+shared pool, used at the one place the contiguous gate/up tensor exists (`ffn_gateup`, optionally
+3-D, so the row count is the product of the leading dims) and only when the activation really is
+`gate * sigmoid(gate) * up` (alpha 1, no clamp, no up bias, no `situ`).
+
+```
+prefill, one 128-token pass   before    after
+wall                          509.3     480.6 ms
+  E_128_1536_4 (graph silu)    55.9     -   (replaced by rockchip_swiglu_128_6144)
+official 3+3 TTFT             512.3     467.3 ms   (reference reproduced 478.85, published 544.88)
+```
+
+Prefill is now **11.5 ms ahead of the reproduced reference** and the 63-token greedy sequence is
+identical, as is the 4B fused-vs-stock gate (8/8). Device is unchanged at 151-152 ms.
 
 ## The three host fixes, all verified
 
