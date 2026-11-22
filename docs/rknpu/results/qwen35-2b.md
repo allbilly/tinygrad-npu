@@ -109,6 +109,28 @@ call, from the 6.5 s/step) cannot be predicted by scaling this ratio. The defect
 protocol of the port, not in the scan: `idle_wait`/`wake_idle` are `wfe`/`sev` when
 `ONPU_HOST_POOL_WFE=1` and a spin otherwise, and both policies were tried.
 
+**Root cause of the 95x, found by instrumenting `parallel_work` and then separating the pin:**
+the pool's own handshake is **61 us parked / 1.41 ms fast** with main and workers at ~58-60 us, so
+the dispatch was never the problem. `AttentionPool.__enter__` also narrows the *main thread* to CPU4,
+and that alone reproduces the whole penalty:
+
+```
+no pool (affinity 4-7)   [69.2, 69.5, 69.2] ms   median 69.2
+cpu4 pin only            [6582.0, 6578.3, 6573.3] ms   median 6578.3
+```
+
+Our main thread runs the fused Linear's host half, so narrowing it to one core is fatal here. With
+the narrowing removed, the pool and rkpool are indistinguishable:
+
+```
+no pool        [69.0, 69.0, 69.0]  median 69.0
+pool, no pin   [69.2, 69.2, 69.1]  median 69.2
+```
+
+So the scan has **no pool lever at all** in this tree: the 18% gap against the reference is not
+dispatch, and the reference's `88.7 us` is not reachable by changing where the scan is sent. `probe_scan_dispatch.py`
+and `probe_cpu4_pin.py` are the reproductions.
+
 **It is not usable as ported.** Wiring the pool address into `scan_native` (with `set_pool`,
 `_pool_address(tokens==1)`, and a program-cache key that includes the address) and entering
 `with pool:` around the loop made a step **6598 ms** against 69.6 ms — 95x slower — with identical

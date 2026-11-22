@@ -8,7 +8,7 @@ to serial never increments it).
 """
 from __future__ import annotations
 
-import hashlib, pathlib, statistics as st, sys, time
+import ctypes, hashlib, pathlib, statistics as st, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import thread_split; thread_split.install()
@@ -41,6 +41,11 @@ def run(mode: str, pool, steps: int = 20):
     elif mode == "parked":
         thread_split.pool_address = lambda: pool.prefill_address
     c0 = pool.lib.pool_calls() if pool is not None else 0
+    t0_stats = [0] * 6
+    if pool is not None:
+        pool.lib.pool_timing.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        arr0 = (ctypes.c_uint64 * 6)(); pool.lib.pool_timing(arr0)
+        t0_stats = [arr0[i] for i in range(6)]
     for _ in range(3):
         o, _st = SN.gated_delta_scan_simd(q, k, v, beta, alpha, state)
         o.realize()
@@ -52,8 +57,17 @@ def run(mode: str, pool, steps: int = 20):
         ts.append((time.perf_counter() - t0) * 1e6)
     digest = hashlib.sha256(o.numpy().tobytes()).hexdigest()[:16]
     c1 = pool.lib.pool_calls() if pool is not None else 0
+    timing = ""
+    if pool is not None:
+        pool.lib.pool_timing.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        arr = (ctypes.c_uint64 * 6)()
+        pool.lib.pool_timing(arr)
+        d = [arr[i] - t0_stats[i] for i in range(6)]
+        n = max(1, c1 - c0)
+        timing = (f"  wait {d[0]/n/1e6:7.3f} ms/call ({d[1]/n:6.0f} rounds)"
+                  f"  main {d[5]/n/1e3:7.1f} us  workers {[round(d[2+i]/n/1e3,1) for i in range(3)]} us")
     thread_split.pool_address = orig
-    print(f"{mode:8s} median {st.median(ts):8.1f} us  min {min(ts):8.1f}  hash {digest}  pool_calls +{c1-c0}")
+    print(f"{mode:8s} median {st.median(ts):8.1f} us  min {min(ts):8.1f}  hash {digest}  pool_calls +{c1-c0}{timing}")
     return st.median(ts), digest
 
 
