@@ -91,8 +91,15 @@ reference routes the scan through `AttentionPool`'s decode-spin address
 (`pool.address if capacity==1 and ONPU_GDN_DECODE_SPIN else pool.prefill_address`,
 `rockchip_recurrent.py:108`), while `scan_native.py` uses the generic `thread_split.pool_address()`.
 Our tree has `AttentionPool` (`tinygrad/llm/kernels/rockchip_pool.py`, workers on CPU5-7, fast and
-parked addresses), but the scan is not wired to it. That is the remaining scan lever: 18 x 107.9 us
-against 18 x 88.7.
+parked addresses), so this looked like the remaining scan lever: 18 x 107.9 us against 18 x 88.7.
+
+**It is not usable as ported.** Wiring the pool address into `scan_native` (with `set_pool`,
+`_pool_address(tokens==1)`, and a program-cache key that includes the address) and entering
+`with pool:` around the loop made a step **6598 ms** against 69.6 ms — 95x slower — with identical
+token ids, so the arithmetic stayed right and the dispatch was wrong (workers not running /
+parked-entry behaviour in this tree; `probe_scan_pool.py` is the reproduction). Reverted. The scan
+lever is therefore **closed** until the pool port itself is fixed, and it is not counted in the
+budget below.
 
 ## What is left: +0.4 ms
 
