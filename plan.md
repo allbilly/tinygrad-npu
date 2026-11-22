@@ -26,14 +26,14 @@ See [target provenance](docs/rknpu/results/target-provenance.md) and
 
 | Class (ms/token) | Ours | Reference | Delta | Provenance |
 | :--------------- | ---: | --------: | ----: | :--------- |
-| `2560×4096` submits | 38.73 | 33.83 | +4.90 | 96 calls/token; warmed one-token census vs 46-step reference profile |
-| Other submits | 102.50 | 103.28 | −0.78 | Same profiles; all remaining shapes combined |
-| All submits | 141.231 | 137.107 | +4.124 | Full-precision totals; 203 calls/token |
-| Wall less submits | 16.32 | 16.34 | −0.02 | Short wall minus profile total; inferred across captures |
-| Wall, matched 7-step/512 | **161.546 median, 158.308 best trial** | 153.451 | **+8.10 / +4.86** | `comparable-7step-512` vs `ref-profile-repro`, both pinned clocks |
+| `2560×4096` submits | 33.30 | 33.82 | −0.52 | 96 calls/token; `steady-census-cbuf-fix.log` vs `ref-profile-repro` 46-step profile |
+| Other submits | 102.92 | 103.28 | −0.36 | Same artefacts; all remaining shapes combined |
+| All submits | 136.224 | 137.101 | −0.877 | Census submit-only total; 203 calls/token |
+| Wall less submits | 15.889 | 16.344 | −0.455 | Wall minus device, both derived from their own run |
+| Wall, matched 7-step/512 | **151.789 median** (best 151.57) | 153.451 | **−1.662** | `cbuf-fix-7step` vs `ref-profile-repro`, both pinned clocks |
 
-The one shape is large enough to explain the gap at the matched protocol. The residual is **not** a measurement of
-individual host kernels. Keep [the shape-by-shape decomposition](docs/rknpu/results/decomposition-inmodel.md)
+No class is behind: the decode target is met on the reference's own protocol. The residual is **not** a
+measurement of individual host kernels. Keep [the shape-by-shape decomposition](docs/rknpu/results/decomposition-inmodel.md)
 as the drill-down; use `extra/rockchip/dump_decode_kernels.py` for emitted source and per-call timings.
 Use clean replay for wall time, not the traced census.
 

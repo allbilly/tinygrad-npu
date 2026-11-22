@@ -26,8 +26,9 @@ Both sides take their wall from the **tok/s reading the harness published** (151
 the precision that matters and the higher one is quoted.
 
 This pair is the canonical decode number. The pre-fix counterpart of it was 157.24 (device 141.5, host
-15.74, `comparable-7step-pinned2`); the CBUF fix moved it 5.45 ms, of which the device accounts for
-5.6 ms, and the two protocols are the same one.
+15.74, `comparable-7step-pinned2`); the CBUF fix moved wall 5.45 ms, device 5.6 ms, and the host
+residual +0.15 ms (15.74 -> 15.889), which is why the device gain exceeds the wall gain; both readings
+are the same protocol.
 
 ## 2. The class-level decomposition
 
@@ -69,8 +70,8 @@ single-domain figure.
 
 Per-row `ms` are `calls x` the printed per-call time, so they sum to **136.224** ours and **137.101**
 reference (**-0.877**). The timed run's device counter reads **135.9** against **137.107** (**-1.21**);
-the 0.33 ms between the two totals is the census snapshot's own state, not an average of the two. Both
-totals are named with their source.
+the 0.33 ms between the two totals is **unreconciled**: they are different operations (a per-call trace
+sum vs the harness counter), not two readings of one quantity. Both totals are named with their source.
 
 **`2560x4096` is no longer the problem row.** Both trees now run it at `0xb1` on the same `864/864/832`
 parts, so this row is at parity-to-better rather than explained by a different part split: **346.9 us

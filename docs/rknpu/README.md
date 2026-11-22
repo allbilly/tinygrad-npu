@@ -37,7 +37,7 @@ Against the reference: prefill oNPU documented **1,263.09 ms** (101.34 tok/s), a
 `ref-profile` last trial **1,210.6 ms**, RKLLM **2,068.88 ms** (61.87 tok/s); decode reference
 **153.451 ms/token** at 7 steps (2+5, reproduced) and **157.344** at 64 tokens (1+3). Both decode
 protocols now favour this tree. Device is 135.9 against the reference's 137.1. Host residual is
-15.89 against 16.35, and it is not a deficit: both are wall minus submit on the same protocol, and
+15.89 against 16.34, and it is not a deficit: both are wall minus submit on the same protocol, and
 the 0.46 ms difference is below that subtraction's resolution.
 
 The K-split line is **retired**: the single `0xb1` submit at 340.2 us beats the split's own 367.0 us

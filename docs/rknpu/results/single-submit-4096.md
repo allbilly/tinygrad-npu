@@ -57,8 +57,11 @@ Matched protocol — 128-token prompt, 7 decode steps (1,421 = 203x7 submits), c
 | reference | 153.451 | 153.451 |
 
 So the decode target is met on the protocol the reference's number was taken on: **151.79 vs 153.451,
-1.66 ms faster**. Device time is now 135.9 against the reference's 137.1, so the remaining host
-difference is the only place the reference is still ahead.
+1.66 ms faster**. Device is 135.9 against 137.1. The host *residual* is 15.889 against 16.344
+(−0.455), but that is wall-minus-device on both sides: the reference's own profile classifies 15.459 of
+its 16.344 (CPU+copies) and leaves 0.884 unexplained, while this tree's 7-step report carries no host
+ledger. So the residual comparison favours us; a like-for-like *classified* host comparison is not
+available and is not claimed.
 
 ## What this retires
 

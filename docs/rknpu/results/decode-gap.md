@@ -3,7 +3,7 @@
 > **Current decode: 151.789 ms/token** (median, matched 2+5 protocol: 128-token prompt, 7 decode
 > steps = 1,421 = 203 x 7 submits, context 512, `bench_replay_c.py --npu`, pinned clocks, affinity
 > [4,5,6,7], clock drift 0) against the reference's **153.451** — 1.66 ms faster. Device 135.9,
-> host residual 15.89 (reference 137.1 / 16.35). At 3+3 / 64 tokens the same tree measures **151.91**
+> host residual 15.89 (reference 137.1 / 16.34). At 3+3 / 64 tokens the same tree measures **151.91**
 > against 157.344.
 >
 > The decode gap was closed by **one register field**, not by any mechanism in this document: the
@@ -127,7 +127,7 @@ What survives is the **additive model**, which two independent numbers support: 
 device plus host to within a millisecond, so the host work *is* serial with the device and a correct
 ablation would have to preserve finite values in the dropped buffer (write zeros, not skip the
 segment) before its delta could be believed. The 52.4 ms host figure belongs to this 283-307 submit
-capture; the shipped tree's host residual is **15.89** against the reference's 16.35.
+capture; the shipped tree's host residual is **15.89** against the reference's 16.34.
 
 ## The elementwise class is half zero-fills: 19.3 ms, 120 MB per token
 
@@ -331,7 +331,7 @@ Reference: 137.1 device + 15.5 host. Our device was within 2 ms of it; our host 
 That made the host gap look like the whole story (44.5 ms) and the four failed transfers
 (fills, submits, attention split, sampler) a *measurement* problem rather than evidence that host
 time does not matter. **The host framing did not survive**: the shipped tree's host residual is **15.89** against the
-reference's **16.35** (2+5, 7-step), and the 60.2 ms figure is an ablation with the submission
+reference's **16.34** (2+5, 7-step), and the 60.2 ms figure is an ablation with the submission
 removed, which does not decompose the shipped wall. What actually closed the gap was the
 `2560x4096` CBUF bank field: **340.2** us per submit against 397.8, device 135.9 against the
 reference's 137.1.

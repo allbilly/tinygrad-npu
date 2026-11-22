@@ -55,8 +55,8 @@ token, 14 warm steps); reference from `ref-profile-repro/report.json`,
 The row that carried the whole deficit is now **0.52 ms faster** than the reference's; the only rows
 still behind are the LM head compare (+0.40) and the smallest shape (+0.06), 0.47 ms together. The
 row total is 136.224 against 137.101 (**-0.88**), while the timed run's device counter reads 135.9
-against 137.107 (**-1.21**); the 0.33 ms between the two totals is the census snapshot's own state,
-and both are named with their source.
+against 137.107 (**-1.21**); the 0.33 ms between the two totals is **unreconciled** — a per-call trace sum against the harness
+counter, not two readings of one quantity — and both are named with their source.
 Full provenance and caveats: `decomposition-inmodel.md`.
 
 ## What landed

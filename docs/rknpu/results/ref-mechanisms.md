@@ -4,7 +4,7 @@
 128-token prompt, 7 decode steps = 1,421 = 203 x 7 submits, context 512, `bench_replay_c.py --npu`,
 pinned clocks, affinity [4,5,6,7], clock drift 0) against the reference's **153.451**, and **151.91**
 against its **157.344** at 3+3 / 64 tokens. Device **135.9** against the reference's 137.1; host
-residual **15.89** against 16.35.
+residual **15.89** against 16.34.
 
 It was closed by **none of the mechanisms catalogued below**. One register field on the `2560x4096`
 row did it: `CNA_CBUF_CON0` ran at `0x48` (8 data / 4 weight banks) instead of `0xb1` (1 data /
@@ -625,7 +625,7 @@ fused Linears, because that path never enters it. The thread clock was the right
 Device is **83.4%** of this wall, so the target could only be reached device-side — and it was, but
 not by removing 17.6 ms of device time: **one register field** took the `2560x4096` submit from 397.8
 to 340.2 us, worth 5.45 ms at the wall, and the device total from 141.5 to **135.9**, which is 1.2 ms
-*better* than the reference's 137.1. The host was never the constraint (residual 15.89 against 16.35).
+*better* than the reference's 137.1. The host was never the constraint (residual 15.89 against 16.34).
 
 The "remaining device work is the +6.0 ms same-shape row and the +3.7 ms of split GEMMs" reading is
 superseded: the +6.0 was the CBUF field, and the "split GEMMs" rows measure at parity or better in
