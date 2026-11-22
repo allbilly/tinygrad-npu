@@ -101,9 +101,14 @@ the 20.97 MB GEMM), so each submit moves 3.5 MB in 402 us, i.e. **8.7 GB/s** aga
 9.9 GB/s and the 33.79 GB/s ceiling. The `rockchip_linear_1_2560_4096` rows differ only in how many of
 the 32 GEMMs each compiled source serves (29/29/21 = the three block groups), not in geometry.
 
-The emitted register program is **byte-identical**: 31 of 31 registers equal across CNA/DPU/CORE,
-`CBUF_CON0 = 0xb1` both, same task encoding, same three-part core split. So the program is not the
-difference and neither is the call form: routing this shape through the raw `packed_matmul_int8` path
+**This paragraph's register claim was wrong and is the reason the row stayed open.** It said the
+emitted program was "byte-identical: 31 of 31 registers equal, `CBUF_CON0 = 0xb1` both". That
+comparison could not see the difference for two independent reasons: done at the Linear width
+(`n=2560 >= 1024`) both trees emit `0xb1`, and done at the executed part width (`n=864`) without the
+reference's `ONPU_INT8_DECODE_NARROW_CBUF=1` both trees emit `0x48`. Only the reference's actual
+combination — part width 864 **and** its narrow-width env — emits `0xb1` while ours emitted `0x48`
+(M163/M164/M165). The task encoding and the three-part core split are identical; the CBUF field was
+not. So the program *was* the difference, and the call form is not: routing this shape through the raw `packed_matmul_int8` path
 instead of the fused wrapper measured **255.7 ms against 171.2 ms** and cannot run prefill at all, so
 the wrapper is worth 84 ms and is not removable.
 
