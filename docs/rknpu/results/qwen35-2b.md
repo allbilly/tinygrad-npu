@@ -9,8 +9,8 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.77-68.87** (68.858 / 68.865 / 69.140 last run) | 68.95 (reproduced) |
 | TTFT, 128-token prompt | **467.3** (467.1 / 467.3 / 467.5) | 478.85 (reproduced); 544.88 published |
-| ms/token, ABBA arms (12 rounds, 48 arms) | median **69.045** (68.82-69.44) | median **68.818** (68.69-70.69) |
-| paired ABBA, ours/reference | **1.00229** (+0.23%, 0.226 ms) over 22 usable pairs, 4/22 favour ours | — |
+| ms/token, ABBA arms, matched windows (6 rounds, 24 arms) | median **68.883** | median **68.952** |
+| paired ABBA, ours/reference | **0.99985** (-0.015%) over 12 pairs, 10/12 favour ours | — |
 | campaign start -> now | decode 77.01 -> 68.82 (**-10.6%**); prefill 905.4 -> 467.6 (**-48%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
@@ -335,12 +335,38 @@ round   ref1   ours1   ours2    ref2     r1      r2
 ```
 
 Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
-thermal window. Four sets of three rounds now, 48 arms and 22 usable pairs (pairs whose reference arm
-is >1% off its own median are dropped): **1.00203, 1.00059, 1.00417, 1.00213 -> median 1.00229**,
-4/22 favouring ours, arm medians 68.818 (reference) against 69.045 (ours). The campaign moved
-**+1.14% -> +0.23%** on decode, and 0.226 ms is where it stopped: every row is at parity or in our
-favour, the device is 61.5 against 61.4, and no mechanism for the last 0.3% has been found
-(CBUF neutral at k=2048, tiling matched to the reference's, packed bytes identical at 1,881,276,416).
+thermal window. **The two arms were not measuring the same thing.** Our arm is
+`--gen 63` (63 intervals); the reference script actually ran `--tokens 8`, i.e. 7 intervals, because
+its `decode_tps = (len(ids)-1)/(stamps[-1]-stamps[0])` is a mean over the window between its first and
+last generated token. A 7-interval mean excludes the slow steps that a 63-interval mean includes, and
+the reference's own trials show it: 68.75-68.86 at 8 tokens, 68.89-69.91 at 63. This script's header
+had claimed "63 intervals" for years while the flag said 8, so every earlier ABBA in this document
+compared two different statistics.
+
+With the reference at `--tokens 63` (`run63.sh`, one flag changed, everything else verbatim):
+
+```
+round   ref1    ours1   ours2    ref2      r1       r2
+    1  68.814  68.858  68.970  68.865  1.00065  1.00153
+    2  69.181  68.796  68.933  69.039  0.99443  0.99846
+    3  68.994  69.431  68.866  69.104  1.00634  0.99655
+    4  69.238  68.832  68.880  68.895  0.99414  0.99978
+    5  68.819  68.812  68.886  68.882  0.99990  1.00006
+    6  68.965  68.961  68.926  68.940  0.99994  0.99980
+12 pairs: median 0.99985 (-0.015%), 10/12 favour ours
+arm medians: reference 68.952, ours 68.883
+```
+
+So at matched windows the two trees are **indistinguishable**: 0.07 ms on the arm medians, in our
+favour by 0.015% on the paired median. The earlier +0.23% (22 pairs, reference at 8 tokens) was the
+window-length difference, not a decode deficit.
+
+Two more checks on this phase. **Bank allocation**, read back from the emitted `CBUF_CON0` word per
+part rather than from the source constant: k=2048 decode parts `0x84` (8 weight / 4 data), k=4096
+decode `0xb1` (11/1), prefill parts `0x48` (4/8) - the shipped rule, and `0xb1` at k=2048 was
+already measured neutral. **Cold start**: our step 0 is the *fastest* step in every trial (-0.02 to
+-0.30 ms against the trial median), so our window carries no cold-start penalty; the reference's
+window starts at its first generated token, so with `--tokens 8` it excluded 1/7 of its window.
 
 Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
 thermal window. The first ABBA is the campaign's reference point; the second is this tree. **The gap
