@@ -1,0 +1,79 @@
+# Qwen3.5-0.8B: where it stands
+
+Same protocol as the 2B/4B work: 128-token prompt, 63 decode intervals, context 512, pinned clocks
+(NPU 1 GHz, DDR 2112 MHz, CPU4/6 2256000), affinity [4,5,6,7]. The archive has **no qualified 0.8B
+timing** ("no qualified timing exists" — its own 52-55 C gate failed by being too cold), so the
+reference numbers below come from running its own command with the checkpoint swapped
+(`run63_08b.sh`, one checkpoint + one `--tokens` flag changed, everything else verbatim).
+
+| phase | ours | reference harness, same window | published table |
+| --- | --: | --: | --: |
+| prefill TTFT | **356.35 ms** (356.4 / 356.3 / 356.4) | 358.18 | 427.96 |
+| decode | **32.60 ms/token** (30.673 tok/s) | 32.19 ms (31.064 tok/s) | 32.32 ms (30.94 tok/s) |
+| paired ABBA, 63 intervals, 3 rounds | arm median 32.599 | arm median 32.204 | — |
+| | **+1.2% behind** (1.0123 median over 6 pairs, 0/6 ours) | | |
+
+Prefill is ahead of both reference numbers. Decode is ahead of the published table (30.67 vs 30.94
+tok/s) and behind the harness we can actually run, by 0.40 ms. **The goal is not yet met on decode.**
+
+## What was won
+
+The decode swiglu was `E_896_4`: 24 calls, 42.1 us each, **1.011 ms/step**, against the reference's
+fused `swiglu_pack` at 0.517 for more work. The same expression in float4
+(`swiglu_native.py`, single row allowed at this width) is **16.5 us/call, 0.395 ms/step**: the row
+drops by 0.62 ms and the official decode goes 33.19 -> 32.60 ms/token with identical greedy ids.
+
+Why the gate is width-dependent: the graph's own emission is not the same code at every width. At
+half=3584 (0.8B) it is 42.1 us and native is 2.5x faster; at half=6144 (2B) it is 21.7 us and native
+is 1.3x *slower*. Both measured per call, bitwise equal. So multi-row (prefill) always takes native,
+and single-row takes it only at `half <= 4096` — a threshold sitting between the two measured widths,
+with the numbers in the code.
+
+## The row ledger says we are level, and the wall says +1.2%
+
+| row | ours (ms) | reference (ms) | delta |
+| --- | --: | --: | --: |
+| 24384x1024 head (10 calls) | 8.345 | 8.118 | +0.230 |
+| 7168x1024 gate/up (24) | 6.235 | 5.987 | +0.245 |
+| 8224x1024 (18) | 5.320 | 5.113 | +0.210 |
+| 1024x3584 ffn_down (24) | 3.389 | 3.230 | +0.159 |
+| 1024x2048 (24) | 2.233 | 2.047 | +0.183 |
+| 5120x1024 (6) | 1.157 | 1.098 | +0.057 |
+| 4480x1024 tail (1) | 0.174 | 0.163 | +0.011 |
+| scan (18) | 1.519 | 1.599 | -0.081 |
+| attention (6) | 0.406 | 0.612 | -0.206 |
+| swiglu (24) | 0.395 | 0.517 | -0.122 |
+| `E_62080_4` + argmax | 0.458 | 0.455 | +0.003 |
+| other CPU rows | 2.31 | 2.40 | -0.09 |
+| **profiled total** | **31.83** | **31.78** | **+0.05** |
+| outside every replay site vs its residual | 0.57 | 0.41 | +0.16 |
+
+The GEMM rows are +1.10 in total, but that is a classification difference, not a device one: the
+driver's own NPU-busy time is **25.33 ms**, while the reference's GEMM *walls* total 25.76 and contain
+its copies and its own host. Our rows carry the submit ioctl gap (4.7 us x 107 = 0.50 ms), the
+quantise, the two cache syncs and the dequantise; the reference charges those as separate rows
+(0.296 dequantise + 0.161 quantise + 0.283 copies = 0.74). Our dequantise is the one real per-call
+deficit: **6.1 us/call against its 3.6** (and it has 107 calls against its 83, because its
+`swiglu_pack` absorbs 24 of them).
+
+## What is closed
+
+- **CBUF weight banks at the 0.8B's depths are neutral**, tested the same staged way as k=2048:
+  provenance (two words, both CBUF_CON0, `0x57 -> 0xb1` at k=3584 and `0xa2 -> 0xb1` at k=1024),
+  isolated geometry bitwise identical, then in-model A/B — 24384 8.345 vs 8.336, 7168 6.236 vs 6.226,
+  8224 5.324 vs 5.316, 1024x3584 3.389 vs 3.388, 5120 1.152 vs 1.150, wall 32.408 vs 32.458. The
+  formula's `0x57` (5 weight / 7 data banks) looked like the 4B's `0x48` case but does not behave
+  like it.
+- Device is at parity: 25.33 ms busy against GEMM walls of 25.76 for the same 107 calls.
+
+## What is left, in order of size
+
+1. **The head's concat, `E_62080_4`: 0.374 ms for a 1 MB copy (2.7 GB/s).** It is a 12-way
+   select-and-copy of the 11 head tiles into one contiguous logits vector, emitted because each tile
+   is its own plan with its own output buffer. Both trees pay it (reference 0.370), so removing it is
+   +0.37 on the arbiter. Two routes: give the head's tiles one shared output buffer so the concat
+   becomes contiguous, or fold the concat into the argmax kernel so one pass reads the 12 buffers
+   directly (0.458 -> ~0.10).
+2. **The FFN dequantise, 24 calls at 5.1 us.** The reference's `swiglu_pack` dequantises, applies
+   silu and quantises in one pass, so it never materialises the gate/up row. Fusing the dequantise
+   into the native swiglu removes ~0.14 ms.

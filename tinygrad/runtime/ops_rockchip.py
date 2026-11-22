@@ -168,7 +168,7 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   if m==1 and k==4096 and n>=512: banks = 0xb1
   # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
-  if CBUF_BANKS_OVERRIDE is not None and m==1 and k in (2048,4096):
+  if CBUF_BANKS_OVERRIDE is not None and m==1 and k in (1024,2048,3584,4096):
     w = CBUF_BANKS_OVERRIDE
     # Field layout is (weight banks)<<4 | (data banks): 0xb1 is 11 weight, 1 data. The only
     # bank values observed to wedge at k=4096 were weight 1 and 0 (a mis-encoded sweep emitted
@@ -497,7 +497,7 @@ class _RockchipHardware:
     # Per-shape attribution is otherwise impossible: stats[0..7] are cumulative totals, and the
     # dequantise and syncs scale with the output width, so dividing them by the call count would
     # attribute a 24384 call with a 12288 average.
-    self.fused_stats = (ctypes.c_uint64 * 64)()  # submit_ns, submits, tasks, pool_hits,
+    self.fused_stats = (ctypes.c_uint64 * 96)()  # submit_ns, submits, tasks, pool_hits,
     #                                             quantise_ns, sync_ns, dequantise_ns, hw_ns,
     #                                             submits_2560, submits_9216, submits_24576,
     #                                             submits_10240, submits_other, dequant_pool_hits,

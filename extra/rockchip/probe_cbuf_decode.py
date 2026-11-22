@@ -34,7 +34,7 @@ from tinygrad import Device, Tensor  # noqa: E402
 from tinygrad.runtime import ops_rockchip as OR  # noqa: E402
 import npu_linear as NL  # noqa: E402
 
-M, N, K = 1, 4096, 2048
+M, N, K = 1, 4096, 2048   # overridden by --n/--k
 
 
 def register_provenance(banks: int | None) -> tuple[int, int]:
@@ -177,7 +177,12 @@ def main() -> int:
     ap.add_argument("--stage", choices=("isolated", "model"), default="isolated")
     ap.add_argument("gguf", nargs="?", default=None)
     ap.add_argument("steps", nargs="?", type=int, default=20)
+    ap.add_argument("--n", type=int, default=None)
+    ap.add_argument("--k", type=int, default=None)
     a = ap.parse_args()
+    global N, K
+    if a.n: N = a.n
+    if a.k: K = a.k
     if a.banks is not None and not 4 <= a.banks <= 12:
         raise SystemExit(f"weight banks must be 4..12, got {a.banks}")
     if a.stage == "isolated":

@@ -146,13 +146,17 @@ def supported(x: Tensor, half: int) -> bool:
     folds them.
     """
     r = _rows(x, half)
-    # `r >= THREADS`: with one row there is nothing to split, and the native serial loop measures
-    # **29.1 us/call against the graph expression's 21.7** (24 decode calls, +0.2 ms/token, seen as a
-    # decode regression in the ABBA arms). The vector-typing win only exists when the row loop can
-    # be shared, which is prefill.
+    # Single-row eligibility is decided by width, because the emitted kernel this replaces is not the
+    # same code at every width. Measured per call, 24 calls each, same expression, bitwise equal:
+    #   half=3584 (0.8B): graph 42.1 us  -> native 16.5 us   (native 2.5x faster)
+    #   half=6144 (2B)  : graph 21.7 us  -> native 29.1 us   (native 1.3x slower)
+    # So the graph's own emission is 3x better per element at 6144 and 2.5x worse at 3584; there is no
+    # shape-independent answer, and the threshold sits between the two measured widths. Multi-row
+    # (prefill) always wins because the row loop can be shared.
+    single_ok = half <= 4096
     return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
             and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
-            and r is not None and THREADS <= r <= 512)
+            and r is not None and 1 <= r <= 512 and (r >= THREADS or single_ok))
 
 
 def gated(gateup: Tensor, half: int) -> Tensor:
