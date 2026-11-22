@@ -8,6 +8,9 @@ is visible in the output.
 import pathlib, statistics as st, sys, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import decode_measure as dm  # pins every thread to the A76 cluster at import; without it EAS can
+                              # place the decode thread on an A55 and the arm is 1.3x slower (M160)
+print(f"affinity {sorted(__import__('os').sched_getaffinity(0))} pin_error {dm.PIN_ERROR}", flush=True)
 import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.install()
@@ -37,8 +40,15 @@ def emitted() -> str:
   """Which entry the built scan program actually calls."""
   for prog in SN._PROGRAMS.values():
     for x in getattr(prog, "src", ()):
-      if isinstance(getattr(x, "arg", None), str) and "cpu_gated_delta_scan" in x.arg:
-        return "pooled" if "cpu_gated_delta_scan_pooled(" in x.arg else "serial"
+      arg = getattr(x, "arg", None)
+      # Match the ENTRY function's body, not the file: both variants are always defined in the same
+      # source, so `"cpu_gated_delta_scan_pooled(" in arg` is true for BOTH arms (M159). The pooled
+      # call is the only one that passes a function pointer.
+      entry = "void rockchip_cpu_gated_delta_scan(void *args)"
+      if isinstance(arg, str) and entry in arg:
+        body = arg[arg.index(entry):]
+        body = body[:body.find("\n}")]
+        return "pooled" if "(scan_parallel_fn)" in body else "serial"
   return "?"
 
 def arm(flag: bool) -> tuple[float, float, float, str]:

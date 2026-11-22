@@ -86,13 +86,13 @@ Use clean replay for wall time, not the traced census.
 | lever | size | status |
 | --- | --: | --- |
 | k=4096 split, whole-call wall (379.9 vs 414.6 us, 96 calls) | −3.33 ms | **not bankable**: the true single-layer arm shifts logits 0.74%, so its arithmetic is not the full-depth quantisation it was proved to be on one tile |
-| gated-delta scan, ours 210.9 us x 24 vs reference 172.7 x 24 | −0.91 ms | cross-tree names differ (M122); needs an in-process A/B before it is counted |
-| attention, ours 120.2 us x 8 vs reference 56.2 x 8 | −0.51 ms | same caveat |
-| **sum** | **−4.24 ms** | would land at **153.0**, i.e. 0.45 ms past the target |
+| gated-delta scan | **0** | already shipped as `POOLED=True`; the ABBA measures the cost of turning it off (163.30 vs 171.61 ms, 6/6), not a gain |
+| attention, ours 120.2 us x 8 vs reference 56.2 x 8 | −0.51 ms | cross-tree names differ (M122); unmeasured |
+| **sum** | **−3.84 ms** | lands at 153.4 only if the split is fixed; nothing else is left |
 
-With the tightened baseline the arithmetic closes for the first time: the split's 3.33 plus the scan's
-0.91 is 4.24 ms against a 3.79 ms gap. But the split is numerically broken (0.74%) and the scan
-comparison is cross-tree, so neither is banked.
+With the tightened baseline the gap is 3.79 ms. The scan is already optimal, so the split's 3.33 is
+the only lever of that size — and it is numerically broken (0.74%), leaving 154.0 as its ceiling even
+when fixed. The remaining device gap is bandwidth-bound at 26.4 GB/s against the reference's 30.3.
 
 So even the full sum does not clear the target with margin: the decisive lever is the missing 4.9 ms
 of `2560x4096` device time, and no software knob found reproduces it. Report that as the bound
