@@ -1,251 +1,178 @@
-# Qwen3.5-2B decode: where the 2B lost 7.9 ms, and what is left
+# Qwen3.5-2B decode: the host fixes, the replay ledger, and the last 0.2 ms
 
-The 4B reached parity by fixing one register field. The 2B is a **different** problem: its GEMM
+The 4B reached parity by fixing one register field. The 2B was a **different** problem: its GEMM
 stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **host work**.
 
-## The measurement
+## Result
 
-| | ours (before) | ours (now) | reference |
-| --- | --: | --: | --: |
-| ms/token, 63 intervals, ctx 512 | 77.01 | **69.36** | 68.95 (ABBA median 68.81) |
-| device (submit) | 61.62 | 61.65 | 61.77 |
-| host | 15.2 | **6.95** | 6.80 |
-| tok/s | 12.99 | 14.42 | 14.50 |
+| | ours | reference |
+| --- | --: | --: |
+| ms/token, 63 intervals, official 3+3 | **68.772** (68.795 / 68.763 / 68.772) | 68.95 (reproduced) |
+| ms/token, ABBA arms (3 rounds) | median 68.99 (68.80-69.21) | median 68.75 (68.69-68.81) |
+| paired ABBA, ours/reference | **1.0020** (+0.20%), 1/5 pairs favour ours | — |
+| campaign start -> now | 77.01 -> 68.77 (**-10.7%**) | — |
 
-Protocol: 128-prompt, 63 decode intervals (matching the reference's 64-token row), context 512,
-pinned clocks, affinity [4,5,6,7]. Ours from `qwen35-2b-63step*` reports; the reference from its own
-`benchmark_inference` profile (`qwen35-2b-ref/report.json`, 32 replayed steps), which is the first
-time its 2B shape table has been captured rather than inferred from the table's rate.
+Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
+DDR 2112 MHz, CPU4/6 2256000), affinity [4,5,6,7], 2 warm-ups + 3 measured trials. The reference is
+`docs/rknpu/results/qwen35-2b-ref/run.sh`; ours is `bench_replay_c.py` with `--expect-submits 131`.
+The reference's own trial spread in these arms is 0.12 ms; ours is 0.41 ms, so a single-tree median
+cannot decide the last 0.2 ms — only the paired ratio can, and it says +0.20%.
 
-**Device is at parity** (61.65 vs 61.77, i.e. ours is marginally ahead), and every GEMM shape is
-within 2%: 12288x2048 814.7 vs 811.8 us, 24576x2048 1603.5 vs 1611.6, 8224x2048 545.3 vs 543.3,
-2048x2048 150.3 vs 149.8, 2048x4096 284.5 vs 284.6, 5120x2048 344.2 vs 345.0. So the 4B CBUF class
-of defect is **absent** here.
+## The replay-path ledger (this is the one to trust)
+
+Per step, from counters inside the code that runs: the fused C's own `fused_stats`, `librkpool`'s
+dispatch accounting, and a per-call-site timer inside the emitted replay program
+(`extra/rockchip/probe_replay_sites.py`, `probe_fused_decode.py`, `probe_pool_account.py`). Wall 68.64.
+
+| class | ours | reference | delta | provenance |
+| --- | --: | --: | --: | --- |
+| device submit, 131 calls | **61.58** | 61.36 | +0.22 | ours `fused_stats[0]` ns; ref ROCKCHIP call wall |
+| quantise | 0.33 | 0.25 | +0.08 | ours `fused_stats[4]`; ref `rockchip_quantize` |
+| dequantise | 0.66 | 0.40 | +0.26 | ours `fused_stats[6]`; ref `rockchip_dequantize` |
+| cache syncs (262 ioctls) / copies | 0.29 | 0.28 | +0.01 | ours `fused_stats[5]`; ref copy rows |
+| scan, 18 calls | 1.48 | 1.61 | -0.13 | ours replay site; ref profile row |
+| attention, 6 calls | 0.39 | 0.51 | -0.12 | " |
+| swiglu pack, 24 | 0.52 | 0.90 | -0.38 | " |
+| `E_512_4`, 128 vs 110 | 0.53 | 0.68 | -0.15 | " |
+| `E_16_32_4`, 36 | 0.39 | 0.43 | -0.04 | " |
+| `r_16_32_4`, 54 | 0.44 | 0.40 | +0.04 | " |
+| `E_62080_4`, 1 | 0.40 | 0.37 | +0.03 | " |
+| `E_6144_4`, 18 | 0.31 | 0.23 | +0.08 | " |
+| other CPU kernels | 0.67 | 0.65 | +0.02 | " |
+| outside every replay call site | 0.66 | 0.79 (residual) | -0.13 | ours measured; ref = wall - profiled |
+
+Profiled total: **ours 67.98, reference 68.16**. The two are 0.18 ms apart with opposite signs in
+different rows, and the reference's device column contains its own host work while ours does not, so
+the classification uncertainty (+-0.6) is larger than the difference. **The ledgers cannot resolve
+the last 0.2 ms; the paired wall can, and it does.**
+
+The reference's per-step rows come from its own decode profile
+(`qwen35-2b-ref/report.json`, `native_execution.decode`, 32 replayed steps: ROCKCHIP 61.36,
+CPU 6.52, copies 0.28). Ours come from the same kind of replay, not from a one-call-per-segment run.
+
+### Why the earlier per-kernel table in this document was invalid
+
+It was taken with `MAX_CALLS_PER_SEG=1`, which re-enters the JIT for every call and therefore puts
+the executor **inside** the timer. Its scan row read 107.9 us/call; the same call is 82.4 us in the
+replay path and 71 us of that is the scan's own dispatch. Its `E_16_32_4` row read 26.5 us against
+the reference's 11.7, which was a protocol difference, not a kernel difference. Every number in that
+table has been replaced by the replay-path row above.
 
 ## The three host fixes, all verified
 
 1. **Attention was not using the fused kernel at all.** `attn_native` baked `H=16, KVH=4, D=256`
-   into `attn.c` and `supported()` required that exact tuple, so the 2B's `(8,2,256)` fell back to a
-   decomposed path: two dynamic-shape reduces (`r_8_(start_pos+1)_64_4`, `r_8_64_4_(start_pos+1)`)
-   costing **3.71 ms** against the reference's fused `rockchip_cpu_attention` at **0.51 ms**.
-   Parameterized the three constants and the `1/sqrt(D)` literal per geometry; kernel checked against
-   a float64 reference at **6-9e-08** for both (16,4,256) and (8,2,256).
-   Result: **−3.80 ms** (`qwen35-2b-63step-attn`: 73.21).
-2. **`E_16_32_4` and `E_512_4`** were not in `THREAD_SPLIT`. Both write disjoint outputs (outer
-   `Lidx0` with a per-row scalar; `val0 + Lidx0*4` float4 stores). Added: **−2.23 ms**
-   (`-63step-split`: 70.98).
-3. **`E_64_32_64_4`** stores to `val2 + (Lidx1_0<<13) + (Lidx1_1<<8) + (Lidx2<<2)`, unique per
-   iteration. Added: **−0.77 ms** (`-63step-split2`: 70.21).
-4. **`E_16_32_4` split at loop 1** rather than loop 0: 70.21 -> **70.13**, ids identical
-   (`-63step-e16b`). Small but consistent across three trials (70.13 / 70.27 / 70.07).
+   into `attn.c`, so the 2B's `(8,2,256)` fell back to a decomposed path: two dynamic-shape reduces
+   costing **3.71 ms** against the reference's fused kernel at **0.51**. Parameterized the three
+   constants per geometry; kernel checked against a float64 reference at **6-9e-08** for both
+   geometries. **-3.80 ms** (73.21).
+2. **`E_16_32_4` and `E_512_4`** were not in `THREAD_SPLIT`. Both write disjoint outputs. Added:
+   **-2.23 ms** (70.98). A third, `E_64_32_64_4`, added **-0.77 ms** (70.21); `E_16_32_4` split at
+   loop 1 rather than loop 0 gave 70.13.
+3. **Packed-Q8 embedding** (`embedding_native.py`): the shipped `nn.Embedding` path is tinygrad's
+   O(vocabulary) `_embedding_fwd`, 1.25 ms/token by the census. The new kernel reads the
+   checkpoint's Q8_0 bytes directly, writes only the requested rows, is bitwise identical to the old
+   path, and removes `E_64_32_64_4` from the graph. **-0.60 ms** (69.53).
 
-Generated ids are identical between steps 1→2 and 2→3, so the two splits are model-exact. Step 0→1
-(attention) flips one greedy token at index 1; the kernel matches float64 to 6e-08, so that flip is
-an fp32 near-tie, not a defect.
+Plus the replay's C-entry cache (resolve each of the 131 entry points once per plan instead of
+`getattr` + `restype` per call): **69.53 -> 69.42**, and the 70.37 outlier disappeared.
 
-4. **Packed-Q8 embedding** (`extra/rockchip/embedding_native.py`): the shipped `nn.Embedding` path
-   is tinygrad's O(vocabulary) `_embedding_fwd`, which the census attributed 1.25 ms/token to. The new
-   kernel reads the checkpoint's Q8_0 bytes directly (`table + token*(width/32)*34`, 34-byte blocks)
-   and writes only the requested rows; bitwise identical to the old path (`max|diff| 0.0`), ids
-   unchanged, and it removes `E_64_32_64_4` from the graph (`rockchip_q8_embed_1_2048` replaces it).
-   **−0.60 ms** (69.53 / 69.77 across two runs). The 4B gate still passes with it enabled
-   (`8ea1b032100af4d4`), so the 4B gets it too.
+## The head tiling: 24576 -> 24384
 
-## The paired ABBA verdict, and the last 0.5 ms
+The lm_head (248320 columns) is the only layer wider than `TILE`, and `TILE=24576` is exactly
+3 x 8192, the per-core prefill width. The reference tiles at **24384** (3 x 8128): same bytes, and its
+rows are faster — 15.81 vs 16.245 ms for the ten wide tiles and 0.310 vs 0.191 ms for the tail, i.e.
+16.12 vs 16.436 ms/step for the head. `TILE = 24384` (`npu_linear.py`, 24384 % 32 == 0) measures
+**16.043 + 0.320 = 16.363**, a **-0.07 ms/step** gain in the replay probe and **-0.19 ms** on the
+official 69-protocol (68.965 -> 68.772 with identical greedy ids).
 
-A single-tree median cannot resolve 0.6 ms against a 1.4 ms spread, so the two were run as paired
-arms, `ref, ours, ours, ref`, three rounds, each arm its own process (2 warm-ups + 3 trials, 63
-intervals). `extra/rockchip/abba_2b.sh` + `abba_report.py`, log `abba-2b.log`:
+The tiling is not the whole story: per packed column the reference is still 1.5% faster at the same
+tiling (64.8 vs 65.8 ns), and the same 1.5-2% appears on every GEMM shape while the packed weight
+bytes are identical (1,881,276,416). That is a device-side DRAM-efficiency difference on the same
+shapes, not a kernel or graph difference, and it is the largest identified remaining item (~0.9 ms
+if fully closed). No mechanism for it has been found.
+
+## What the ledger closed (each was a hypothesis, each is now measured)
+
+**The scan is not the gap.** Its C entry is 82.4 us/call in-model (18 calls, 1.48 ms/step) against
+the reference's 1.61 — ours is *faster*. `recurrent.c` is byte-identical (491 lines, empty diff).
+
+**Ablating the scan overstates it by 2x.** The stub (zeros out, state untouched) saves 3.16 ms/step
+(`probe_scan_ablate.py`) while the scan's own wall is 1.48, because removing it also removes its
+share of DRAM traffic and the interference that costs the neighbouring NPU submits. Ablation is a
+bound on "what would the step save", never a component's cost.
+
+**The pool's dispatch is not the problem, and its 95x was an affinity bug.** `rkpool` reports 242
+dispatches per step; the mean dispatch is 13.0 us, the scan's own is 71 us, and an empty dispatch is
+77 us. The 6598 ms step that made the pool look broken was `AttentionPool.__enter__` narrowing the
+*main thread* to CPU4: `cpu4 pin only` reproduces 6578 ms, and with that narrowing removed the pool
+and rkpool are indistinguishable (69.2 vs 69.0).
+
+**Decode spin is neutral.** Keeping the helpers spinning instead of parked on `wfe` measured
+1.0006x and 1.0014x in an in-process A/B (`ab_pool_spin.py`) and cost +8 C per arm. The reference's
+`ONPU_GDN_DECODE_SPIN` has no counterpart win here; reverted.
+
+**The cache syncs are cheap.** Two `sync_mem` ioctls per fused call, 262 per step, **0.29 ms** total
+(1.15 us each, `fused_stats[5]`).
+
+**A four-way dequantise is a loss at decode.** The loop is 5.0 us per call on one core and a pool
+dispatch costs ~10.5 us: enabling the pool with a column split measured dequantise 0.66 -> 0.77 ms
+and pool total 3.09 -> 3.70 ms/step (wall 68.58 -> 68.89). The single-core loop is the floor at
+0.72 ns/element.
+
+## ABBA history
 
 ```
 round   ref1   ours1   ours2    ref2     r1      r2
-    1  68.77   69.43   70.91   68.77  1.0096  1.0311
+    1  68.77   69.43   70.91   68.77  1.0096  1.0311     first ABBA: 0/6, median 1.0114 (+1.14%)
     2  68.89   69.55   70.39   68.82  1.0097  1.0227
     3  69.07   69.62   69.65   68.75  1.0080  1.0131
-cross pairs: 0/6 ours faster; median ratio 1.0114 (+1.14%)
 ```
 
-So the gap is **real, not thermal noise**, and the reference is far more stable in this harness
-(68.75-69.07 across six arms) than we are. After the replay hot-loop fix below, our best median is
-**69.42**, i.e. **+0.9%** against the ABBA's reference median of 68.81.
-
-The replay hot-loop fix: `CReplay.run` did `getattr(self.lib, payload)` and set `restype` on every one
-of the 131 C calls per step; the entry points are now resolved once per plan. **69.53 -> 69.42** and
-the 70.37 outlier (device 62.5) disappeared. Two further candidates were measured and **dropped**:
-caching the 131 input pointers (arr 0.51 -> 0.34 ms, wall unchanged) and gating the per-call
-`Device[...]` counter (neutral).
-
-### Word-load rewrite for the 2B's `E_16_32_4`
-
-`E_16_32_4` assembles floats from four consecutive bytes
-(`bit_cast(float, b0 + (b1<<8) + (b2<<16) + (b3<<24))`) with 32 scalar byte loads per inner
-iteration. The tree already has that rewrite for the 4B's `E_2_16_32_4`; adding the 2B name makes it
-fire at **16 sites** on the captured source (`qwen35-2b-src/E_16_32_4.c`), bit-exact by construction.
-Census: 26.5 -> **18.7 us/call**; in-model 69.42 -> **69.36** with identical ids. Loop 0 pairs worse
-with the rewrite (69.49), so loop 1 stays.
-
-### The scan's true share: 3.16 ms, not 1.94 (ablation)
-
-The census's per-call timers understate the scan. Ablating it (stub returning zeros, same call
-sites, `probe_scan_ablate.py`):
-
 ```
-baseline    median 68.95 ms   [68.96, 68.93, 69.03, 68.95, 68.93]
-scan no-op  median 65.80 ms   [65.94, 66.87, 65.78, 65.79, 65.80]
-scan share +3.16 ms/step      (census said 1.94)
+round   ref1   ours1   ours2    ref2     r1      r2
+    1  68.739  68.849  68.803  68.813  1.0016  0.9999     final ABBA: 5 usable pairs, median 1.0020
+    2  68.753  69.048  68.897  68.758  1.0043  1.0020
+    3  68.691  68.986  69.208  70.598  1.0043  (ref arm 70.598 excluded: 1.8 ms outlier)
+cross pairs: 1/5 ours faster; median ratio 1.0020 (+0.20%)
 ```
 
-Per call that is **176 us against the reference's 88.7** — a factor of two — and the reference's row is
-**1.60 ms/step**. So the scan is the largest remaining row by a wide margin: **1.56 ms**, more than
-the 0.4 ms the wall gap implies, and the difference must be coming from somewhere else in our favour.
-
-**The source is identical and the dispatch is excluded.** `recurrent.c` is byte-identical (491 lines,
-empty diff), the pool handshake is 61 us, and sending the scan through `AttentionPool` changes the
-step by 0.2 ms at most. A 2x per-call difference with the same source, the same 18 calls and the same
-4-way split is not explained by anything measured here. JIT-captured scaling (`probe_scan_heads.py`,
-which removes the 11.8 ms eager overhead):
-
-```
-heads 16: 160.7 / 145.4 us per call   (~9-10 us/head)
-heads  8: 121.6 us per call           (15.2 us/head)
-```
-
-Doubling the heads costs only ~40 us, so **~100 us per call is fixed entry/dispatch, not arithmetic**;
-the reference's 88.7 is near our floor for 16 heads.
-
-The 4-way split is not the problem and must stay: going serial costs **+3.31 ms/step**
-(`probe_scan_pooled.py`, same model and steps, only `scan_native.POOLED` differs):
-
-```
-pooled=True   68.99 ms   [69.05, 69.22, 68.98, 68.94, 68.99]
-pooled=False  72.30 ms   [72.30, 72.30, 72.23, 72.33, 72.26]
-```
-
-That probe also shows a protocol effect worth recording: its **5-step** pooled arm reads **68.99**,
-at the target, while the same code under the 63-step harness reads 69.36. The step profiles are flat
-(first7 vs last7: 69.2 vs 69.3-69.5), so this is not drift inside a run. A 63-step model loop with no
-`.item()` and no harness bookkeeping measures **median 69.18 / mean 69.25** (first7 69.12, last7 69.60):
-
-| measurement | ms/token |
-| --- | --: |
-| model loop, 63 steps, no extraction | 69.18 (mean 69.25) |
-| harness, 63 steps | 69.36 |
-| model loop, 5 steps | 68.94-68.99 |
-| reference harness, 63 steps | 68.95 |
-
-So the harness adds ~0.15-0.2 ms and the **model itself is ~69.2** — a gap of **~0.25 ms** against the
-reference, smaller than the harness-to-harness 0.4. The 5-step figure is a warm-start artefact, not a
-comparable measurement. The remaining question is therefore what that
-fixed cost is, and it cannot be answered from Python: it needs a timestamp inside the kernel, which
-requires exporting a symbol from the loaded `.so` — a mechanism this kernel loader does not expose
-(the library is dlopen'd under a hashed name by `CPUProgram`, and a second `ctypes.CDLL` would get a
-separate copy of the statics).
-
-### Why the scan is still 18% behind, with the same source
-
-`diff` of the two `recurrent.c` files is **empty** (491 lines each). The difference is dispatch: the
-reference routes the scan through `AttentionPool`'s decode-spin address
-(`pool.address if capacity==1 and ONPU_GDN_DECODE_SPIN else pool.prefill_address`,
-`rockchip_recurrent.py:108`), while `scan_native.py` uses the generic `thread_split.pool_address()`.
-Our tree has `AttentionPool` (`tinygrad/llm/kernels/rockchip_pool.py`, workers on CPU5-7, fast and
-parked addresses), so this looked like the remaining scan lever: 18 x 107.9 us against 18 x 88.7.
-
-**Diagnosis (`probe_scan_dispatch.py`, one scan call, three dispatch paths, identical inputs):**
-
-```
-rkpool   median 11803.3 us  hash 9557df160d5ddc93  pool_calls +0
-fast     median 26659.3 us  hash 9557df160d5ddc93  pool_calls +23
-parked   median 25118.0 us  hash 9557df160d5ddc93  pool_calls +23
-```
-
-Three facts from that: the pool **is** dispatched (`pool_calls` increments once per call), its output is
-**bitwise identical** to rkpool's, and it costs **2.25x** the rkpool base per call even here. The probe
-also shows its own limits: rkpool is 11.8 ms in this eager harness against 107.9 us in-model, so the
-eager number is dispatch overhead, not the kernel — which means the pool's in-model cost (~360 ms per
-call, from the 6.5 s/step) cannot be predicted by scaling this ratio. The defect is in the wake
-protocol of the port, not in the scan: `idle_wait`/`wake_idle` are `wfe`/`sev` when
-`ONPU_HOST_POOL_WFE=1` and a spin otherwise, and both policies were tried.
-
-**Root cause of the 95x, found by instrumenting `parallel_work` and then separating the pin:**
-the pool's own handshake is **61 us parked / 1.41 ms fast** with main and workers at ~58-60 us, so
-the dispatch was never the problem. `AttentionPool.__enter__` also narrows the *main thread* to CPU4,
-and that alone reproduces the whole penalty:
-
-```
-no pool (affinity 4-7)   [69.2, 69.5, 69.2] ms   median 69.2
-cpu4 pin only            [6582.0, 6578.3, 6573.3] ms   median 6578.3
-```
-
-Our main thread runs the fused Linear's host half, so narrowing it to one core is fatal here. With
-the narrowing removed, the pool and rkpool are indistinguishable:
-
-```
-no pool        [69.0, 69.0, 69.0]  median 69.0
-pool, no pin   [69.2, 69.2, 69.1]  median 69.2
-```
-
-So the scan has **no pool lever at all** in this tree: the 18% gap against the reference is not
-dispatch, and the reference's `88.7 us` is not reachable by changing where the scan is sent. `probe_scan_dispatch.py`
-and `probe_cpu4_pin.py` are the reproductions.
-
-**It is not usable as ported.** Wiring the pool address into `scan_native` (with `set_pool`,
-`_pool_address(tokens==1)`, and a program-cache key that includes the address) and entering
-`with pool:` around the loop made a step **6598 ms** against 69.6 ms — 95x slower — with identical
-token ids, so the arithmetic stayed right and the dispatch was wrong (workers not running /
-parked-entry behaviour in this tree; `probe_scan_pool.py` is the reproduction). Reverted. The scan
-lever is therefore **closed** until the pool port itself is fixed, and it is not counted in the
-budget below.
-
-## What is left: +0.4 ms, and it is the fused call's host tail
-
-Ours charges quantise + two `sync_mem` + dequantise **inside** the fused C call, so they appear only
-as `linear-wall - submit`: **1.54 ms** for 131 calls. The reference's unfused replay charges the same
-work as separate kernels, which its profile totals at **0.93 ms** (dequantise 0.40 + quantise 0.25 +
-copies 0.28). So the row is **+0.61 ms**, matching the wall gap, and it is the only remaining row with
-real headroom:
-
-| component | ours (inside the C call) | reference (separate kernels) |
-| --- | --: | --: |
-| quantise | ~0.41 | 0.25 |
-| 2 x `sync_mem` / copies | ~0.42 | 0.28 |
-| dequantise | ~0.74 | 0.40 |
-
-Per call that is 5.6 us of dequantise against the reference's 3.8 us. **The obvious fix does not
-work:** the dequantise loop was rewritten to explicit 4-wide NEON float4/int4 (same multiply order,
-`contract(off)` already in force), it stayed bitwise identical on the 4B (`GATE OK`,
-`8ea1b032100af4d4`) and on the 2B ids, and it measured **69.48 vs 69.36 — neutral**. Clang `-O2`
-already auto-vectorizes `dst[j] = (float)src[j] * a * w_scale[...]` with restrict pointers, so the
-row is not a vectorization gap; the per-call comparison is also not like-for-like (our 131 calls
-against the reference's 107 dequantise calls over a different shape mix). Reverted.
-
-| row | ours | reference | delta |
-| --- | --: | --: | --: |
-| `E_16_32_4` (36 calls) | 0.96 | 0.42 | +0.54 |
-| scan (18 calls) | 1.94 | 1.60 | +0.34 |
-| `r_16_32_4` (54) | 0.63 | 0.42 | +0.21 |
-| `E_512_4` (127) | 0.83 | 0.68 | +0.15 |
-| `r_512_4_64_4` (1) | 0.26 | 0.12 | +0.14 |
-| `E_6144_4` (18) | 0.33 | 0.23 | +0.10 |
-| `E_2048_3` (24) | 0.55 | — (its swiglu 0.89) | −0.34 |
-| `rockchip_attn_1_512` (6) | 0.45 | 0.51 | −0.06 |
-| `rockchip_q8_embed` (1) | ~0.00 | 0.00 | 0 |
-
-Host is now 6.95 against the reference's 6.80, so the structural gap is closed; what remains is
-per-call efficiency on two ops. `E_16_32_4` is 26.5 us against the reference's 11.7 for the same 36
-calls, and the pooled scan is 107.9 against 88.7 us. Neither is a graph difference any more.
+Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
+thermal window. The first ABBA is the campaign's reference point; the second is this tree. **The gap
+went from +1.14% to +0.20%, which is the reference's own trial spread (0.12 ms).** It is not a
+demonstrated win, and it is not a measured loss beyond that spread.
 
 ## Negative results
 
 | tried | result |
 | --- | --: |
 | `--embd` (hoisted row lookup) | **81.10** ms, +10.9: the replay path loses more than the mask costs |
-| split `E_64_32_64_4` before attention | n/a: measured only after, ids identical |
-| scan `DIRECT_DECODE` | not applicable: needs `capacity==1`, ours is 256 |
+| pointer cache for 131 replay inputs | arr 0.51 -> 0.34 ms, wall unchanged |
+| `MAX_CALLS_PER_SEG` 64 -> 512 | neutral |
+| TRACE-counter gating | neutral |
+| explicit NEON dequantise (clang already vectorizes) | 69.48 vs 69.36, bitwise identical |
+| pointer/segment/trace changes | all neutral, reverted |
+| `AttentionPool` scan dispatch | 95x slower via its CPU4 pin; neutral without the pin |
+| decode spin (helpers never park) | +0.10%, +8 C |
+| 4-way column-split decode dequantise | dequantise 0.66 -> 0.77, pool 3.09 -> 3.70 |
 
 ## Reproduce
 
 ```
-python extra/rockchip/census_model.py --ckpt .../Qwen3.5-2B-Q8_0.gguf --prompt 128 --context 512 --json-out /tmp/2b.json
-bash docs/rknpu/results/qwen35-2b-ref/run.sh 3          # the reference's own report.json + profile
-python extra/rockchip/compare_model_shapes.py --ref <ref calls> --ours <census log>
+# ours, official protocol
+PARALLEL=0 DEV=CPU:CLANG .venv/bin/python extra/rockchip/bench_replay_c.py \
+  --ckpt .../Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf --npu --prompt 128 --gen 63 --context 512 \
+  --warmups 3 --runs 3 --expect-submits 131 --out docs/rknpu/results/<name>
+
+# the ledger
+... probe_replay_sites.py <gguf> 10        # per-kernel, per-call-site, inside the replay
+... probe_fused_decode.py <gguf> 12        # submit / quantise / syncs / dequantise / pool / rest
+... probe_pool_account.py <gguf> 10        # rkpool dispatch, caller and worker windows
+
+# the reference, and the paired test
+bash docs/rknpu/results/qwen35-2b-ref/run.sh 3
+bash extra/rockchip/abba_2b.sh             # ref, ours, ours, ref x 3 rounds
 ```
+
+Gates: 4B fused-vs-stock greedy **16/16 identical** at `TILE=24384`
+(`decode_gate.py --greedy --steps 16 --tokens 64`, then `--stock` with the same `--dir`); the 2B's
+63-token greedy sequence is identical to the pre-tiling run.

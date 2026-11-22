@@ -48,6 +48,18 @@ static long rk_calls_total, rk_refused_total;
 extern long write(int, const void *, unsigned long);
 long rk_calls(void) { return rk_calls_total; }
 long rk_refused(void) { return rk_refused_total; }
+/* Time accounting, accumulated over the process, in nanoseconds. `rk_dispatch` is entry-to-return of
+   rk_run (so it contains the wake); `rk_caller` is the caller's own group; `rk_worker[i]` is each
+   helper's group. Reading them from Python is exact because this library is a real file loaded by
+   path, so a second ctypes.CDLL in the same process shares these statics. */
+static volatile long long rk_dispatch_ns, rk_caller_ns, rk_worker_ns[RK_MAX];
+long long rk_dispatch_total(void) { return rk_dispatch_ns; }
+long long rk_caller_total(void) { return rk_caller_ns; }
+long long rk_worker_total(int i) { return (i >= 0 && i < RK_MAX) ? rk_worker_ns[i] : 0; }
+void rk_account_reset(void) {
+  rk_dispatch_ns = 0; rk_caller_ns = 0;
+  for (int i = 0; i < RK_MAX; i++) rk_worker_ns[i] = 0;
+}
 
 static void *rk_worker(void *opaque) {
   int idx = (int)(long)opaque;
@@ -71,7 +83,9 @@ static void *rk_worker(void *opaque) {
     seen = __atomic_load_n(&rk_slot[idx].seq, __ATOMIC_ACQUIRE);
     rk_cpu[rk_slot[idx].group] = sched_getcpu();
     rk_start[rk_slot[idx].group] = rk_now();
+    double w0 = rk_now();
     rk_slot[idx].fn(rk_slot[idx].args, 0, rk_slot[idx].group);
+    rk_worker_ns[rk_slot[idx].group] += (long long)((rk_now() - w0) * 1e6);
     rk_end[rk_slot[idx].group] = rk_now();
     __atomic_fetch_add(&rk_slot[idx].done, 1, __ATOMIC_RELEASE);
   }
@@ -99,8 +113,10 @@ int rk_run(rk_fn fn, void **args, int groups) {
   __asm__ volatile("sev" ::: "memory");
   rk_cpu[groups - 1] = sched_getcpu();
   rk_start[groups - 1] = rk_now();
+  double c0 = rk_start[groups - 1];
   fn(args, 0, groups - 1);                     /* the caller runs the last group */
   rk_end[groups - 1] = rk_now();
+  rk_caller_ns += (long long)((rk_end[groups - 1] - c0) * 1e6);
   /* Wait by spinning with a periodic `sev`, never by sleeping on `wfe`.
      Measured: a `wfe` wait costs up to **145 us per dispatch** whenever a worker finishes before
      the caller's own part does, because nothing signals the caller's event -- it wakes on the next
@@ -115,5 +131,6 @@ int rk_run(rk_fn fn, void **args, int groups) {
       else __asm__ volatile("" ::: "memory");
     }
   }
+  rk_dispatch_ns += (long long)((rk_now() - rk_t0) * 1e6);
   return 0;
 }

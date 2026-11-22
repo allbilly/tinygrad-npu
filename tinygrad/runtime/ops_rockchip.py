@@ -488,7 +488,8 @@ class _RockchipHardware:
     self.fused_stats = (ctypes.c_uint64 * 16)()  # submit_ns, submits, tasks, pool_hits,
     #                                             quantise_ns, sync_ns, dequantise_ns, hw_ns,
     #                                             submits_2560, submits_9216, submits_24576,
-    #                                             submits_10240, submits_other, [13]-[15] spare
+    #                                             submits_10240, submits_other, dequant_pool_hits,
+    #                                             [14]-[15] spare
 
 _hardware_lifetime_lock = threading.Lock()
 

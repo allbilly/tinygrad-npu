@@ -24,7 +24,13 @@ from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _int8_padded_depth, _matmul_parts, int8_task_plan, int8_task_plan_multi
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
-TILE = 24576  # max packed columns per weight tile
+# Max packed columns per weight tile. The lm_head (248320 columns) is the only layer wider than
+# this, so it decides the head's tiling: 24576 gives 10 x 24576 + 2560, and 24576 is exactly 3 x 8192,
+# the per-core prefill width. The reference tiles at 24384 (10 x 24384 + 4480, 8128 per core) and its
+# rows measure faster on the same bytes: 15.81 vs 16.245 ms for the ten wide tiles and 0.310 vs
+# 0.191 ms for the tail, i.e. 16.12 vs 16.436 ms per step for the head (`probe_replay_sites.py`).
+# 24384 % 32 == 0, so the kernel accepts it.
+TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 
 # Bytes of packed weights per IOMMU domain. The driver gives each domain an
@@ -634,6 +640,16 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     float *dst = dout + (long)t*{key.n} + {offset};
     for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{key.column_offset + offset} + j];
     }}}}""" for offset, width in key.parts)
+      # Work split: `total = regions*m` rows, one helper each. A column split for decode (where
+      # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
+      # 5.0 us per call and a pool dispatch costs ~10.5 us, so dequantise went 0.66 -> 0.77 ms and
+      # the pool total 3.09 -> 3.70 ms/step. The single-core loop is the floor (0.72 ns/element).
+      dq_loop = f"""  int total = {regions * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t = lo; t < hi; t++) {{
+    int g = t / {key.m}, row = t - g*{key.m};
+    float a = dscales[t];{dq_rows}
+  }}"""
       dq_prelude = """
 static void rockchip_linear_dq(void **ctx,int unused,int group);"""
       dq_group = f"""
@@ -643,12 +659,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
   float *dout = (float *)ctx[1];
   const float *dscales = (const float *)ctx[2];
   const float *dw = (const float *)ctx[3];
-  int total = {regions * key.m};
-  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
-  for (int t = lo; t < hi; t++) {{
-    int g = t / {key.m}, row = t % {key.m};
-    float a = dscales[g*{key.m}+row];{dq_rows}
-  }}
+{dq_loop}
 }}"""
       planes = f"""
   {{
@@ -659,13 +670,14 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     dt[0] = {dpool}ULL >> 32; dt[1] = {dpool}ULL & 0xFFFFFFFFUL;
     unsigned long daddr = (dt[0] << 32) | dt[1];
     rkq_dispatch_t *dfp = (rkq_dispatch_t *)daddr;
-    if (dfp(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[5] += 1;
+    if (dfp(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[13] += 1;
   }}"""
     dump_block = "" if not key.dump else f"""
   if (params[11]) {{ float *d = (float*)params[11]; for (int i = 0; i < {key.m * key.n}; i++) d[i] = out[i]; }}"""
-    # The two cache-maintenance syncs are the only part of the fused call that was never timed.
-    # Slot 5 of `fused_stats` was reserved for it; timing it there splits the fused non-submit row
-    # into quantise / sync / dequantise instead of one aggregate (ops_rockchip.py:421).
+    # The two cache-maintenance syncs, accumulated into `fused_stats[5]` (`sync_ns`). The dequantise
+    # pool-hit counter used to `stats[5] += 1` as well, which made the documented sync slot a mix of
+    # nanoseconds and a count and therefore unreadable; it now uses spare slot [13]. Without this,
+    # the syncs were the one part of the fused call that no measurement ever covered.
     sync_to = "" if SKIP_SYNCS else f"""  if (!err) {{
     long y0[2], y1[2];
     clock_gettime(1,y0);

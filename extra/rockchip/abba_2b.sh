@@ -45,9 +45,11 @@ try:
 except Exception:
     print(f"{label}: MISSING"); raise SystemExit
 if "median_decode_tps" in j:
-    tps = j["median_decode_tps"]
+    tps = j["median_decode_tps"]          # reference: its median over the 3 trials
 else:
-    tps = j["decode_tokens_per_second"][0]
+    # Ours: the same quantity. `decode_tokens_per_second[0]` is the FIRST trial only, which is a
+    # different statistic from the reference's median and was used in the first ABBA by mistake.
+    tps = j["median_decode_tokens_per_second"]
 print(f"{label}: {tps:.4f} tok/s  {1000/tps:.3f} ms/token")
 PY
   done

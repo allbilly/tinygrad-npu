@@ -235,6 +235,20 @@ WL_ONLY: tuple[str, ...] = ("r_16_32_4", "E_2_16_32_4", "E_1024_4", "E_8_32_4_4"
                             "E_8192_4", "E_16_64_4", "E_8192_3")
 _wl_cache: dict[tuple[str, str], object] = {}   # (name, source digest): prefill and decode share names but not sources
 wl_stats = {"rewritten": 0, "kept": 0, "failed": 0, "by_name": {}}
+# Probe-only per-kernel attribution for the replay path. The census cannot do this: with one call
+# per segment it puts the executor inside the timer, which inflated the 2B scan by 8x (107.9 vs the
+# 13.0 us rkpool measures). Here every emitted call site is wrapped in `clock_gettime` and charged
+# to its kernel name, inside the shipped C program, so the number is the replay path's own wall.
+# Costs ~2 clock_gettime per call (746 per 2B step, ~20 us), so it is off unless a probe sets it.
+SITE_TIMING = False
+SITE_SLOTS: dict[str, int] = {}
+COMPILED: list = []
+
+
+def site_slot(name: str) -> int:
+  if name not in SITE_SLOTS:
+    SITE_SLOTS[name] = len(SITE_SLOTS)
+  return SITE_SLOTS[name]
 wl_names: set[str] = set()
 WL_LOG = pathlib.Path("/tmp/opencode/wl_replay.log")
 
@@ -447,12 +461,20 @@ def build(linear, inputs):
             d = _desc(c.src[1 + g], inputs)
             args.append(f"((U64)in[{d[1]}] + {d[2]})" if d[0] == "b" else f"{d[2]}ULL")
             descs_raw.append(d)
-        call_names.append(ast.src[0].arg.name if hasattr(ast.src[0].arg, "name") else str(addr))
+        _call_name = ast.src[0].arg.name if hasattr(ast.src[0].arg, "name") else str(addr)
+        call_names.append(_call_name)
         # `rt.fxn` is CFUNCTYPE(None, c_void_p): ONE argument, a pointer to the packed args
         # buffer. Pass them unpacked and the callee dereferences an address as if it were the
         # buffer, which is the CALL 0 segfault. Pack on the stack, exactly like Program.__call__.
         stores = " ".join(f"a[{i}]={a};" for i, a in enumerate(args))
-        body.append(f"  {stores} ((void(*)(void *)){addr}ULL)(a);")
+        if SITE_TIMING:
+          slot = site_slot(_call_name)
+          body.append(f"  {{long _u0[2],_u1[2];clock_gettime(1,_u0);{stores} "
+                      f"((void(*)(void *)){addr}ULL)(a);clock_gettime(1,_u1);"
+                      f"rt_ns[{slot}]+=(U64)(_u1[0]-_u0[0])*1000000000ULL+(U64)(_u1[1]-_u0[1]);"
+                      f"rt_n[{slot}]++;}}")
+        else:
+          body.append(f"  {stores} ((void(*)(void *)){addr}ULL)(a);")
         calls_in_body += 1
         if calls_in_body >= MAX_CALLS_PER_SEG:
           seg = flush()
@@ -469,9 +491,18 @@ def build(linear, inputs):
   if not any(k == "c" for k, _ in plan):
     raise Unsupported("no compilable segment")
 
+  timing_decl = ""
+  if SITE_TIMING:
+    timing_decl = (f"extern int clock_gettime(int,void*);\n"
+                   f"static unsigned long long rt_ns[{len(SITE_SLOTS) or 1}],"
+                   f" rt_n[{len(SITE_SLOTS) or 1}];\n"
+                   f"void replay_times(unsigned long long *ns, unsigned long long *n) {{\n"
+                   + "".join(f"  ns[{i}]=rt_ns[{i}]; n[{i}]=rt_n[{i}];\n"
+                             for i in range(len(SITE_SLOTS) or 1))
+                   + "  for (int i = 0; i < 1; i++) rt_ns[i] = rt_ns[i];\n}\n")
   source = ("#include <string.h>\n#include <stdio.h>\n"
             "typedef unsigned long long U64;\n"
-            "typedef unsigned long UL;\n" + "\n".join(src))
+            "typedef unsigned long UL;\n" + timing_decl + "\n".join(src))
   d = pathlib.Path(tempfile.mkdtemp())
   cf, so = d / "replay.c", d / "libreplay.so"
   cf.write_text(source)
@@ -486,9 +517,12 @@ def build(linear, inputs):
   if r.returncode:
     raise Unsupported(f"compile: {r.stderr.strip().splitlines()[:1]}")
   stats["built"] += 1
-  return Compiled(ctypes.CDLL(str(so)), [p for k, p in plan if k == "c"], plan,
+  comp = Compiled(ctypes.CDLL(str(so)), [p for k, p in plan if k == "c"], plan,
                   n_inputs, tuple(var_order), tuple(id(u.buffer) for u in inputs),
                   tuple(per_call), bound, tuple(call_names), call_sites)
+  comp.lib_path = str(so)
+  COMPILED.append(comp)
+  return comp
 
 
 def install() -> None:
