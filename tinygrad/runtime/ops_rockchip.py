@@ -168,7 +168,7 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   if m==1 and k==4096 and n>=512: banks = 0xb1
   # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
-  if CBUF_BANKS_OVERRIDE is not None and m==1 and k==4096:
+  if CBUF_BANKS_OVERRIDE is not None and m==1 and k in (2048,4096):
     w = CBUF_BANKS_OVERRIDE
     # Field layout is (weight banks)<<4 | (data banks): 0xb1 is 11 weight, 1 data. The only
     # bank values observed to wedge at k=4096 were weight 1 and 0 (a mis-encoded sweep emitted
@@ -195,7 +195,12 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   return tuple(_cmd(t,r,values.get((t,r),0)) for t,registers in _MATMUL_REGISTERS for r in registers)
 
 
-CBUF_BANKS_OVERRIDE: int | None = None   # A/B only; weight banks 4..12 for m=1,k=4096 (fewer wedge)
+# A/B only; weight banks 4..12 for m=1, k in (2048,4096). Nothing ships with it set. Measured at
+# k=4096: 0x48 -> 0xb1 is 397.8 -> 340.2 us, which is why 0xb1 is the shipped rule for that depth. At
+# k=2048 the same move is NEUTRAL (probe_cbuf_decode.py A,B,B,A: default 68.721/68.645, 0xb1
+# 68.736/68.749, every GEMM row within +-0.02 ms), so k=2048 keeps the formula and the reference's
+# 1.5% per-column advantage is NOT a CBUF difference.
+CBUF_BANKS_OVERRIDE: int | None = None
 ALLOC_LOG: list[tuple[int, int]] | None = None   # set by a diagnostic to trace device allocations
 PLAN_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
 TASK_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None

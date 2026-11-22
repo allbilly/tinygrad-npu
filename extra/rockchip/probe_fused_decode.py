@@ -75,6 +75,7 @@ def main() -> int:
         cur = snap()
         d = [(cur[0][k] - prev[0][k]) for k in range(8)]
         submit, calls, quant, syncs, deq = d[0] / 1e6, d[1], d[4] / 1e6, d[5] / 1e6, d[6] / 1e6
+        hw_ms = d[7] / 1e6   # driver-reported NPU-busy (submit.user); do not shadow `hw`
         pool = (cur[2] - prev[2]) / 1e6
         exec_ms = RC.stats["exec_ms"] - prev_exec[0]
         prev_exec[0] = RC.stats["exec_ms"]
@@ -84,7 +85,7 @@ def main() -> int:
         # the submits and outside every pool dispatch.
         rest = wall - submit - pool
         rows.append((wall, submit, quant, syncs, deq, pool, calls, ncalls, rest,
-                     exec_ms, wall - exec_ms))
+                     exec_ms, wall - exec_ms, hw_ms))
         prev = cur
         print(f"{i:4d} {wall:7.2f} {submit:7.2f} {quant:6.2f} {syncs:6.2f} {deq:6.2f} "
               f"{pool:6.2f} {rest:6.2f}")
@@ -102,6 +103,8 @@ def main() -> int:
     print(f"  check: submit+pool+rest = {med(1)+med(5)+med(8):.2f} vs wall {med(0):.2f}")
     print(f"  of which: replay C segments {med(9):5.2f} ms (submit + pool + syncs + loop)")
     print(f"            everything else {med(10):5.2f} ms (non-replay kernels + Python executor)")
+    print(f"  driver-reported NPU-busy {med(11):7.2f} ms -> submit-path overhead "
+          f"{med(1)-med(11):+.2f} ms")
     print(f"  rkpool refused (serial fallback) {lib.rk_refused()} calls")
     return 0
 

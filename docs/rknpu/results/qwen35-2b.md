@@ -8,8 +8,8 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 | | ours | reference |
 | --- | --: | --: |
 | ms/token, 63 intervals, official 3+3 | **68.772** (68.795 / 68.763 / 68.772) | 68.95 (reproduced) |
-| ms/token, ABBA arms (3 rounds) | median 68.94 (68.80-69.21) | median 68.75 (68.69-68.81) |
-| paired ABBA, ours/reference | **1.0020** (+0.20%), 1/5 pairs favour ours | — |
+| ms/token, ABBA arms (6 rounds) | median 68.99 (68.80-69.44) | median 68.86 (68.69-70.60) |
+| paired ABBA, ours/reference | **1.0016** (+0.16%, 0.13 ms) over 11 usable pairs, 2/11 favour ours | — |
 | campaign start -> now | 77.01 -> 68.77 (**-10.7%**) | — |
 
 Protocol for both arms: 128-token prompt, 63 decode intervals, context 512, pinned clocks (NPU 1 GHz,
@@ -26,7 +26,9 @@ dispatch accounting, and a per-call-site timer inside the emitted replay program
 
 | class | ours | reference | delta | provenance |
 | --- | --: | --: | --: | --- |
-| device submit, 131 calls | **61.58** | 61.36 | +0.22 | ours `fused_stats[0]` ns; ref ROCKCHIP call wall |
+| device submit, 131 calls | **61.47** | 61.36 | +0.11 | ours `fused_stats[0]` ns; ref ROCKCHIP call wall |
+| -- of which driver-reported NPU-busy | 60.87 | — | — | ours `fused_stats[7]` (submit.user) |
+| -- of which submit-path overhead | 0.60 | — | — | 4.6 us x 131 ioctls |
 | quantise | 0.33 | 0.25 | +0.08 | ours `fused_stats[4]`; ref `rockchip_quantize` |
 | dequantise | 0.66 | 0.40 | +0.26 | ours `fused_stats[6]`; ref `rockchip_dequantize` |
 | cache syncs (262 ioctls) / copies | 0.29 | 0.28 | +0.01 | ours `fused_stats[5]`; ref copy rows |
@@ -85,11 +87,13 @@ rows are faster — 15.81 vs 16.245 ms for the ten wide tiles and 0.310 vs 0.191
 **16.043 + 0.320 = 16.363**, a **-0.07 ms/step** gain in the replay probe and **-0.19 ms** on the
 official 69-protocol (68.965 -> 68.772 with identical greedy ids).
 
-The tiling is not the whole story: per packed column the reference is still 1.5% faster at the same
-tiling (64.8 vs 65.8 ns), and the same 1.5-2% appears on every GEMM shape while the packed weight
-bytes are identical (1,881,276,416). That is a device-side DRAM-efficiency difference on the same
-shapes, not a kernel or graph difference, and it is the largest identified remaining item (~0.9 ms
-if fully closed). No mechanism for it has been found.
+**The "1.5% per packed column" deficit does not survive re-measurement.** It came from comparing one
+arm against the reference's row. Two *identical* configurations measured minutes apart differ by
+1.5-3% on those same rows (24384 row: 16.001 vs 16.480 in two banks11 arms), so a 1.5% row difference
+between trees is inside the row's own variance and is not an established deficit. The device total is
+robust even when the rows are not: NPU-busy is **60.87 ms** for 1,881,276,416 packed bytes, i.e.
+**30.9 GB/s of the 33.79 GB/s ceiling**, against the reference's 61.36 call wall (which contains its
+own host work).
 
 ## What the ledger closed (each was a hypothesis, each is now measured)
 
@@ -119,6 +123,17 @@ dispatch costs ~10.5 us: enabling the pool with a column split measured dequanti
 and pool total 3.09 -> 3.70 ms/step (wall 68.58 -> 68.89). The single-core loop is the floor at
 0.72 ns/element.
 
+**CBUF weight banks are not the device difference.** The formula gives **0x84** (8 weight / 4 data
+banks) for m=1,k=2048, where RKLLM's captured single-row register is 0xb1
+(11/1) and this tree already ships 0xb1 at k=4096 for a measured 397.8 -> 340.2 us. Tested at k=2048
+in three stages (`probe_cbuf_decode.py`): the knob provably reaches the register (two words, both
+CBUF_CON0, 0x84 -> 0xb1); one isolated geometry (m=1, n=4096, k=2048) is **bitwise identical** with
+no error line and the usual single teardown reset; and in-model A,B,B,A gives default
+**68.721 / 68.645** against 0xb1 **68.736 / 68.749**, with every GEMM row inside +-0.02 ms. Neutral,
+so k=2048 keeps the formula. A healthy process logs exactly one `RKNPU: soft reset, num: 6` at
+teardown (measured: a 1-second smoke run takes the count 151 -> 152 with no error lines), so a second
+line or any error/timeout line is the failure signal, not the message.
+
 ## ABBA history
 
 ```
@@ -130,11 +145,20 @@ round   ref1   ours1   ours2    ref2     r1      r2
 
 ```
 round   ref1   ours1   ours2    ref2     r1      r2
-    1  68.739  68.849  68.803  68.813  1.0016  0.9999     final ABBA: 5 usable pairs, median 1.0020
+    1  68.739  68.849  68.803  68.813  1.0016  0.9999
     2  68.753  69.048  68.897  68.758  1.0043  1.0020
-    3  68.691  68.986  69.208  70.598  1.0043  (ref arm 70.598 excluded: 1.8 ms outlier)
-cross pairs: 1/5 ours faster; median ratio 1.0020 (+0.20%)
+    3  68.691  68.986  69.208  70.598  1.0043  (ref arm 70.598: 1.8 ms outlier, pair dropped)
+    1  69.049  69.051  69.041  68.962  1.0000  1.0012
+    2  68.896  69.443  68.919  68.918  1.0079  1.0000
+    3  68.927  68.918  68.990  68.805  0.9999  1.0027
+11 usable pairs: median 1.00161 (+0.16%), 2/11 ours; arm medians ref 68.855, ours 68.988
 ```
+
+Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
+thermal window. Set A (3 rounds) medians 1.0020, set B (3 rounds) 1.0006 — the spread between two
+equal-sized sets is itself 0.14%, which is the honest resolution of this comparison. The campaign
+moved **+1.14% -> +0.16%**, and +0.16% (0.13 ms) is where the two trees sit: a small, consistently
+signed deficit, not a win and not a loss that a single-tree median can see.
 
 Both ABBAs are `ref, ours, ours, ref` per round, each arm its own process, the cross pairs sharing a
 thermal window. The first ABBA is the campaign's reference point; the second is this tree. **The gap
