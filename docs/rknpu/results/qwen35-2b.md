@@ -7,10 +7,10 @@ stream was already at the same 30.5 GB/s as the 4B, and the whole deficit was **
 
 | | ours (before) | ours (now) | reference |
 | --- | --: | --: | --: |
-| ms/token, 63 intervals, ctx 512 | 77.01 | **69.53-69.77** | 68.95 |
+| ms/token, 63 intervals, ctx 512 | 77.01 | **69.42** | 68.95 (ABBA median 68.81) |
 | device (submit) | 61.62 | 61.65 | 61.77 |
 | host | 15.2 | **6.95** | 6.80 |
-| tok/s | 12.99 | 14.35-14.39 | 14.50 |
+| tok/s | 12.99 | 14.40 | 14.50 |
 
 Protocol: 128-prompt, 63 decode intervals (matching the reference's 64-token row), context 512,
 pinned clocks, affinity [4,5,6,7]. Ours from `qwen35-2b-63step*` reports; the reference from its own
@@ -51,7 +51,31 @@ an fp32 near-tie, not a defect.
    **−0.60 ms** (69.53 / 69.77 across two runs). The 4B gate still passes with it enabled
    (`8ea1b032100af4d4`), so the 4B gets it too.
 
-## What is left: +0.6-0.8 ms
+## The paired ABBA verdict, and the last 0.5 ms
+
+A single-tree median cannot resolve 0.6 ms against a 1.4 ms spread, so the two were run as paired
+arms, `ref, ours, ours, ref`, three rounds, each arm its own process (2 warm-ups + 3 trials, 63
+intervals). `extra/rockchip/abba_2b.sh` + `abba_report.py`, log `abba-2b.log`:
+
+```
+round   ref1   ours1   ours2    ref2     r1      r2
+    1  68.77   69.43   70.91   68.77  1.0096  1.0311
+    2  68.89   69.55   70.39   68.82  1.0097  1.0227
+    3  69.07   69.62   69.65   68.75  1.0080  1.0131
+cross pairs: 0/6 ours faster; median ratio 1.0114 (+1.14%)
+```
+
+So the gap is **real, not thermal noise**, and the reference is far more stable in this harness
+(68.75-69.07 across six arms) than we are. After the replay hot-loop fix below, our best median is
+**69.42**, i.e. **+0.9%** against the ABBA's reference median of 68.81.
+
+The replay hot-loop fix: `CReplay.run` did `getattr(self.lib, payload)` and set `restype` on every one
+of the 131 C calls per step; the entry points are now resolved once per plan. **69.53 -> 69.42** and
+the 70.37 outlier (device 62.5) disappeared. Two further candidates were measured and **dropped**:
+caching the 131 input pointers (arr 0.51 -> 0.34 ms, wall unchanged) and gating the per-call
+`Device[...]` counter (neutral).
+
+## What is left: +0.5-0.6 ms
 
 | row | ours | reference | delta |
 | --- | --: | --: | --: |
