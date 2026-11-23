@@ -671,6 +671,32 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The six behind rows: what the ledgers say can close them
+
+Every remaining model now has a measured ledger. The picture is the same shape in four of six: the
+attention row is the largest single host item, at or near the native kernel's design point, and the
+reference gets its edge by putting QK/PV on the NPU (its own note: NPU 15.85 + CPU softmax 30.90 + sync
+3.65 = 50.27 ms for 28 layers).
+
+| model | wall | top rows (ms) | reference | gap | what the gap is |
+| --- | --: | --- | --: | --: | --- |
+| Qwen3-0.6B | 234.9 | attn 72.49, gate/up 38.80, 4096x1024 21.94, down 17.90, E_8_128 13.55, swiglu 13.30, submit 62.1 | 184.83 | -50 | attn is 31% of it; a perfect NPU attention (50.27) gives -22 → 213, still 15% off the *published* cell, and ahead of every arm the reference itself re-measured (247.6-271.6) |
+| Qwen2.5-1.5B | 410.5 | gate/up tile1 91.08, down 69.57, attn 54.01, swiglu 37.00, gate/up tile2 31.27, E_128_4480 23.11, submit 178.3 (43%) | 355.97 | -54.5 | device submit is 43% of the wall; the second gate/up tile is a ragged 5632 (2.9x first tile's time for 2.2x its width). Decode is already at parity: ledger 58.25 ms/step vs the reference's 57.4 |
+| Qwen2-0.5B | 163.5 | gate/up 40.96, attn 35.41, down 20.72, swiglu 17.44, submit 54.1 | 141.62 | -22 | decode is padding-bound (896 → k=1024 tiles); prefill is attention plus a 14% padded weight read |
+| TinyLlama-1.1B | 244.1 | attn 65.15, gate/up 62.14, down 31.53, swiglu 18.70, submit 97.3 | 235.18 | -9 | spread: no row holds it |
+| Gemma4-E2B | 713.1 | gate/up tiles 120.72 + 59.87, down 101.31, attn 99.64, swiglu 37.30, submit 265.0 | 479.08 | -234 | device-bound: submit 265 + the three GEMM classes |
+| DeepSeekOCR-3B | 3973 | expert GEMMs on the CPU | 617.63 | -3355 | NPU expert path is 35.4 tok/s but its int8 tiles break text at 11 layers; needs fp16 experts |
+
+Three conclusions the numbers force:
+
+1. **No single lever closes these.** For Qwen3-0.6B even a perfect NPU attention leaves 15% against the
+   published cell; for Qwen2.5-1.5B the device submit alone is larger than the gap.
+2. **The nearest wins are decode-side and structural, not kernels:** Qwen2.5-1.5B is at decode parity
+   in the ledger (58.25 vs 57.4 ms/step) - the -3.4% in its 3+3 was spread; Qwen2-0.5B's decode gap is
+   the recipe's 896->1024 padding; TinyLlama's prefill is 9 ms of spread.
+3. **The two real projects are named:** an NPU QK/PV attention path (worth ~22 ms on Qwen3-0.6B and
+   ~20 ms on TinyLlama) and fp16 expert GEMMs for DeepSeekOCR (its only route to a valid fast row).
+
 ## What the reference's own notes say about the small models
 
 Re-reading `~/oNPU/benchmark.md` changes what "the target" means for the small rows. Its Qwen3-0.6B
