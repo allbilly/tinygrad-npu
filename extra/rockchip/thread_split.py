@@ -169,6 +169,10 @@ GUARDED_SPLITS: list[tuple[re.Pattern, tuple[str, ...], int]] = [
   # Gemma4 decode: head loop (8) with the store indexed by `head<<8`, plain float4 accumulation.
   (re.compile(r"^r_8_64_4_28start_pos2B\d+29$"),
    ("(float4){(*(buf0+0))", "(float*)(val2))+((Lidx1_0<<9)+Lidx0)"), 0),
+  # Gemma4 prefill, 47 ms over 175 calls: the outer loop is a 32-row block and each row writes
+  # `Lidx0*6144 + Lidx1*3 + ...`, so both loops are disjoint (bitwise at both, check_split.py).
+  (re.compile(r"^E_32_512_3_4$"),
+   ("((Lidx0*6144)+alu0)", "((val5/val4[0])*val17)"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8

@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **1109.78 ms** (1109.8/1122.6/1109.5) | **10.319 tok/s** (10.236/10.326/10.319) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 2.32x off (was 5.0x) with all four reductions split |
+| 6 | Gemma4-E2B | **1093.12 ms** (1092.9/1093.1/1093.5) | **10.347 tok/s** (10.352/10.347/10.346) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 2.28x off (was 5.0x), four reductions + one elementwise split |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -250,9 +250,13 @@ from a real one.
 
 Gemma4 is now **1.10x off on decode** (was 1.28x) and **2.32x off on prefill** (was 5.0x):
 
+`E_32_512_3_4` (47 ms over 175 calls) was the next row: its outer loop is a 32-row block writing
+`Lidx0*6144 + Lidx1*3 + ...`, so both loops are disjoint and the harness proves both bitwise. It is
+content-gated like the colliding decode entry, and takes prefill to **1093.12 ms**.
+
 ```
-prefill  2387.59 (nothing split) -> 1109.78 (four reductions split, all bitwise)
-decode    8.878 -> 10.319 (three reductions split; the colliding one content-gated)
+prefill  2387.59 (nothing split) -> 1109.78 (four reductions) -> 1093.12 (+ E_32_512_3_4)
+decode    8.878 -> 10.319 -> 10.347 (three reductions split; the colliding one content-gated)
 ```
 
 Names are not unique across models, which the last of these splits exposed: `r_8_64_4_28start_pos2B129`
