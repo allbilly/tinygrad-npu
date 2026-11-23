@@ -671,6 +671,48 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The fp32 KV cache: 1.6x the kernel, and a decode cost that made it a net loss (reverted)
+
+The attention kernel converted every K/V lane group fp16->fp32 (`fcvtl`), one extra instruction per
+4-lane MAC in a loop that four separate experiments showed is at its issue limit. Making the cache fp32
+removed it, and the kernel gate (`attn-port/check_tile.py`, current kernel vs the frozen fp16 kernel,
+same values, against float64) shows both a **1.6x kernel** and a **3,700x smaller error**:
+
+| geometry | fp32 err | fp16 err | fp32 ms | fp16 ms |
+| --- | --: | --: | --: | --: |
+| tinyllama 32h/4kv/d64 | 5.98e-08 | 2.21e-04 | 7.33 | 11.68 (1.59x) |
+| qwen2-0.5b 14h/2kv/d64 | 1.00e-07 | 2.33e-04 | 3.21 | 5.20 (1.62x) |
+| decode 1 token | 6.64e-07 | 1.99e-04 | 0.15 | 0.18 (1.14x) |
+
+Model level it is inert where it matters: Qwen2-0.5B and Qwen2.5-1.5B generate **byte-identical text**
+to the fp16 run; Qwen3-0.6B diverges at token 32 into coherent English, not degenerate text.
+
+Prefill fell a long way -- TinyLlama 234.3 -> **212.99**, Qwen3-0.6B 194.23 -> **178.64**, Qwen2-0.5B
+143.41 -> **131.85**, Qwen2.5-1.5B 384.55 -> **363.37**, Phi3 735.84 -> **689.15**, Qwen3-VL 355.24 ->
+**313.35** -- but **decode regressed**, and that is what made it a net loss against the objective:
+
+| model | decode fp16 | decode fp32 | |
+| --- | --: | --: | --- |
+| Qwen3-0.6B | 38.536 / 38.463 | 36.125 / 36.092 | paired ABBA 2/2, -6.3% |
+| Phi3 | 7.691 (recorded) | 7.416 | -3.6%, its row was +0.14% ahead |
+| Qwen3-VL | 16.008/16.061 (ABBA) | 15.62 | -2.4%, its row was +0.8% ahead |
+| Qwen2-0.5B / Qwen2.5-1.5B | 41.40 / 16.97 | 41.10 / 16.84 | flat |
+
+It would have traded four improved prefill rows for two rows that were ahead on decode both ways. **Reverted.**
+
+**What the loss found, which is the real lead.** The decode cost is proportional to the cache *bytes*
+(~1.2-1.3 GB/s of cache per token: 2 MB -> 1.7 ms on Qwen3-0.6B, 6.3 MB -> 4.8 ms on Phi3, 0.25 MB ->
+0.17 ms on Qwen2-0.5B, 0.5 MB -> 0.5 ms on Qwen2.5-1.5B -- one constant across five models). Ablating
+`_update_cache` at decode removes only 0.4 of those 1.7 ms (36.64 against 36.13 tok/s), so it is not
+the store; but the same ablation at **prefill** removes 4.3 ms of Qwen3-0.6B's wall (169.98 against
+174.24), and the split ledger puts its KV-store kernel (`E_8_128_64_2_2`) at **4.32 ms for 262144
+elements** -- 40x off the 0.1 ms of traffic. Both point at the same thing: the cache is written/read
+through a masked, power-of-two-wrapped index over the **whole** buffer (`& 8191`, `& 4095` in the
+emitted source) instead of the `T` rows the store actually touches, because `start_pos` is a symbolic
+UOp at capture. A concrete-offset store would be a shared win: ~4 ms of prefill on Qwen3-0.6B and
+~0.5-5 ms/token of decode depending on the model, which is larger than everything left in the
+attention row.
+
 ## The four-way CPU split never ran in the replay path: -19.0 ms paired on TinyLlama
 
 `thread_split` installs itself by patching `ClangCompiler.compile_cached`, but a kernel the replay
