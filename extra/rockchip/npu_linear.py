@@ -456,6 +456,10 @@ class _FusedKey:
     # quantise to params[12].
     dump: bool = False
     in_dump: bool = False
+    # Merged column tiles: `(dst_col, weight_col, parts)` per tile, empty for a single tile. `n` is the
+    # merged width, so every dequantise loop's row stride is already right; the per-tile parts are the
+    # ones `int8_task_plan_multi` actually emitted, so the dequantise cannot disagree with the submits.
+    cols: tuple = ()
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -643,6 +647,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   }}
 }}"""
     regions = 2 if key.m_rows else 1
+    _tiles = key.cols or ((0, key.column_offset, key.parts),)
     if key.split_k:
       # Two int32 planes summed before the single dequantise. Adding dequantised fp32 partials
       # instead differs in 51.65% of elements; the int32 sum is bit-identical to one 2*k submit.
@@ -655,14 +660,17 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     for (int j = 0; j < {width}; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[{key.column_offset + offset} + j];
   }}""" for offset, width in key.parts)
     else:
+      # One tile means `((0, column_offset, parts),)`, i.e. the original formula exactly. With
+      # merged tiles every loop keeps `key.n` (the merged width) as its row stride, and the tile's
+      # own parts select the plane block and the weight-scale column.
       planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
-    const int *src = raw + g*{key.m * key.n} + {offset * key.m} + (long)row*{width};
-    float *dst = out + (long)(g*{key.m}+row)*{key.n} + {offset};
+    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+    float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset};
     float a = scales[g*{key.m}+row];
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{key.column_offset + offset} + j];
-  }}}}""" for offset, width in key.parts)
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{wcol + offset} + j];
+  }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
     dpool = _pool_addr() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
     if dpool is None:
@@ -671,10 +679,10 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     else:
       dq_rows = "".join(f"""
     {{{{
-    const int *src = draw + g*{key.m * key.n} + {offset * key.m} + (long)row*{width};
-    float *dst = dout + (long)t*{key.n} + {offset};
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{key.column_offset + offset} + j];
-    }}}}""" for offset, width in key.parts)
+    const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+    float *dst = dout + (long)t*{key.n} + {dst_col + offset};
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{wcol + offset} + j];
+    }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
       # Work split: `total = regions*m` rows, one helper each. A column split for decode (where
       # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
       # 5.0 us per call and a pool dispatch costs ~10.5 us, so dequantise went 0.66 -> 0.77 ms and
@@ -832,12 +840,14 @@ class _FusedInt8Plan:
                  m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
-                 private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0):
+                 private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
+                 col_tiles: tuple = ()):
         self.status = ctypes.c_int(0)
         self._raw_tensor = None
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
-        self.shape = (rows_total, n)
+        n_merged = max((dst + w for dst, _wc, w in col_tiles), default=n) if col_tiles else n
+        self.shape = (rows_total, n_merged)
         header = round_up(rows_total * 4, 64)
         stride = payload_stride or k
         if m_rows and stride != k:
@@ -848,13 +858,31 @@ class _FusedInt8Plan:
             # Carved from the build-time arena, not dev.allocate: an allocation here moves every
             # later mapping and changes the model's logits (M150).
             self.payload = _split_carve(dev, round_up(rows_total * 4, 64) + rows_total * stride)
-            self.out = _split_carve(dev, rows_total * n * 4 * plane_slots)
+            self.out = _split_carve(dev, rows_total * n_merged * 4 * plane_slots)
             dev.sync(self.payload, rk.RKNPU_MEM_SYNC_TO_DEVICE)
             dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
         else:
             self.payload = _payload_buffer(dev, rows_total, stride)
-            self.out = _plane_buffer(dev, rows_total, n, plane_slots, buffer_slot)
-        if m_rows and m_rows == 2 * m:
+            self.out = _plane_buffer(dev, rows_total, n_merged, plane_slots, buffer_slot)
+        if col_tiles:
+          # One submit for every (row half, column tile): `int8_task_plan_multi` bakes each source's
+          # own lhs/rhs/dst into the register program, and its docstring states the contract this
+          # uses - "callers that want one buffer must give disjoint column ranges. Parity is
+          # column-for-column". Disjoint here means planes at `(g*n_merged + dst_col)*m`, which is
+          # exactly where the dequantise reads them. Verified for this geometry: 4 sources at
+          # m=64,k=3072,n=12288/4096 give 12 tasks, tasks%3==0.
+          regions = 2 if m_rows else 1
+          srcs = tuple((m, w, k, self.payload.dma + header + g * m * k,
+                        weight_dma + wc * k, self.out.dma + (g * n_merged + dst) * m * 4)
+                       for g in range(regions) for dst, wc, w in col_tiles)
+          cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs)
+          # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
+          if any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
+                 for i in range(len(col_tiles))) and regions == 2:
+            raise ValueError("merged column tiles disagree across row halves")
+          col_parts = tuple((dst, wc, tuple(part_tables[i])) for i, (dst, wc, _w) in enumerate(col_tiles))
+          parts = col_parts[0][2]
+        elif m_rows and m_rows == 2 * m:
           # The payload stores quantised rows k-wide (`codes + row*k`), NOT at the source
           # stride. `m * row_stride` walked past the allocation whenever row_stride != k, which
           # is exactly the ffn_down prefill case (row_stride 9216, k tile 4096): measured 61,952
@@ -865,10 +893,12 @@ class _FusedInt8Plan:
               (m, n, k, self.payload.dma + header + m * k,
                           weight_dma + column_offset * k, self.out.dma + m * n * 4)))
           parts = parts[0]
+          col_parts = ()
         else:
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
               self.payload.dma + header + payload_offset, weight_dma + column_offset * k)
+          col_parts = ()
         # Second chain for the shared-scale split: same geometry, its own weight half, the payload
         # window at +split_k, and the next plane slot. Its address rides in params[10].
         cmd_b = task_b = None
@@ -881,14 +911,14 @@ class _FusedInt8Plan:
             raise ValueError("split chain geometry disagrees with the first chain")
         self.owned = (cmd, task, cmd_b, task_b)
         self.key = _FusedKey(
-            m=m, n=n, k=k, depth_in=depth_in, header=header, row_stride=row_stride, row_offset=row_offset,
+            m=m, n=n_merged, k=k, depth_in=depth_in, header=header, row_stride=row_stride, row_offset=row_offset,
             k_offset=k_offset, column_offset=column_offset, parts=parts,
             payload_stride=stride, plane_slots=plane_slots, split_k=split_k,
             dump=dump_buf is not None,
             in_dump=in_dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
-            m_rows=m_rows, raw_out=raw_out, in_half=in_half)
+            m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -1113,18 +1143,22 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
-                buffer_slot: int = 0) -> _FusedInt8Plan:
+                buffer_slot: int = 0, col_tiles: tuple = ()) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
     # narrow n (e.g. ssm_beta, n=num_v_heads=32), and the two-source chain needs 3 parts per source.
+    # The row-half merge is legal only if every submitted tile splits 3 ways: for a merged-column
+    # plan `n` is the combined width (16384 for Phi3's gate/up), which no single call may take, so
+    # the decision uses the widest individual tile (12288) instead.
+    n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
     m_task, m_rows = ((64, m) if (m == 128 and k > 2048
-                                 and len(_matmul_parts(64, n, k, 3, True)) == 3) else (m, 0))
+                                 and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out, buffer_slot)
+           raw_out, buffer_slot, col_tiles)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -1139,7 +1173,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       split_k=split_k,
                                                       weight_b_dma=weight_b_dma,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
-                                                      in_dump_buf=in_dump_buf)
+                                                      in_dump_buf=in_dump_buf, col_tiles=col_tiles)
     return plan
 
 
@@ -1273,6 +1307,37 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
                        private=private, buffer_slot=buffer_slot)
     if plan_out is not None:
         plan_out.append(plan)
+    return plan(dense)
+
+
+def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor,
+                                  tiles: tuple[tuple[int, int, int], ...], device: str, m: int,
+                                  row_offset: int = 0, k_offset: int = 0, cores: int = 3) -> Tensor:
+    """One INT8 Linear whose column tiles write disjoint ranges of ONE output buffer.
+
+    `tiles` is `(dst_col, weight_col, width)` per tile. The quantisation is still the single pass over
+    the full depth, so the codes and the per-row scale are exactly the ones two separate calls
+    produce; every tile's GEMM and dequantise is unchanged. What is removed is the `Tensor.cat` that
+    assembled the tiles plus the extra submit: `int8_task_plan_multi` puts every (row half, tile) in
+    one chain - 12 tasks for the Phi3 geometry (m=128 at k=3072, 12288 + 4096).
+
+    Why this is exact rather than approximate: the quantise is per row over the full K and feeds all
+    tiles from one payload, and a tile's output column depends only on its own weight rows and its own
+    K reduction order, which this does not touch. The gate is therefore bitwise equality against the
+    two-call-plus-cat path (`docs/rknpu/results/phi3-cols/check_cols.py`).
+    """
+    FUSED_INPUT_DTYPES[str(dense.dtype)] += 1
+    if dense.dtype not in (dtypes.float, dtypes.half):
+        dense = dense.float()
+    n = max(dst + w for dst, _wc, w in tiles)
+    k = weight.shape[1] * 32
+    depth_in = max(0, min(k, dense.shape[1] - k_offset))
+    if w_scale.shape[0] < max(wc + w for _dst, wc, w in tiles):
+        raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs "
+                         f"{max(wc + w for _dst, wc, w in tiles)}")
+    plan = _fused_plan(_device(device), m, n, k, depth_in, cores, 0, dense.shape[1],
+                       row_offset, k_offset, weight, w_scale, dense.dtype is dtypes.half,
+                       col_tiles=tiles)
     return plan(dense)
 
 
@@ -1437,6 +1502,31 @@ class NPULinear:
         for r0 in range(0, rows, step):
             part = dense[r0:r0 + step]
             width = 24576 if part.shape[0] == 1 else 12288
+            # One fused call covering every column tile: they write disjoint ranges of one output
+            # buffer, so the assembly copy and one submit per row tile disappear. Only for the shape
+            # this was measured on - one packed K tile, one column group, prefill - where the tile's
+            # output column equals its weight column. Bitwise against the two-call-plus-cat path
+            # (docs/rknpu/results/phi3-cols/check_cols.py).
+            _cols = [(c0 + col, min(width, min(TILE, self.columns - c0) - col))
+                     for c0 in range(0, self.columns, TILE)
+                     for col in range(0, min(TILE, self.columns - c0), width)]
+            _one_k = [e for e in self.packed if e[0] == 0]
+            # `int8_task_plan_multi` builds one chain over 3 cores, so EVERY tile must split 3 ways.
+            # A narrow tail cannot: the 4B's fused qkv+gate is 12352 = 12288 + 64, and a 64-wide
+            # tile is one part, which the chain reads as a missing core (IndexError). Those keep the
+            # two-call path; their copy is 32 KB, not 8 MB.
+            _task_m = 64 if (part.shape[0] > 64 and self.depth > 2048) else part.shape[0]
+            _ok_parts = all(len(_matmul_parts(_task_m, w, min(self.depth, K_TILE), 3, True)) == 3
+                            for _c, w in _cols)
+            if (FUSED_CALL and part.shape[0] > 1 and len(_cols) > 1 and self.columns <= TILE
+                    and self.depth <= K_TILE and len(_one_k) == 1 and _ok_parts
+                    and not SPLIT_PROBE and not ALL_LAYER_DUMP):
+                _pc, _pk, _pw, _ps = _one_k[0]
+                out_rows.append(packed_matmul_int8_fused_cols(
+                    dense, _pw, _ps, tuple((col, col, w2) for col, w2 in _cols), self.device,
+                    part.shape[0], row_offset=r0, k_offset=_pk,
+                    cores=CORES_OVERRIDE.get(max(w for _c, w in _cols), 3)))
+                continue
             pieces = []
             for c0 in range(0, self.columns, TILE):
                 n = min(TILE, self.columns - c0)

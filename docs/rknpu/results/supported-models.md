@@ -14,7 +14,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
-| 10 | Phi3-3.8B | **761.79 ms** (762.0/761.8/761.3) | **7.692 tok/s** | 748.45 ms | 7.68 tok/s | decode ahead; prefill +1.8% (the tile-assembly copy; both alternatives measured worse) |
+| 10 | Phi3-3.8B | **736.34 ms** (736.1/736.3/736.7; second run 744.17) | **7.691 tok/s** (6 trials, 7.641-7.708) | 748.45 ms | 7.68 tok/s | **prefill ahead by 1.1-1.6%**, decode at parity |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
 Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
@@ -275,45 +275,39 @@ the NPU wants - while two 8192-wide calls split 3 ways into a ragged 2731 per co
 the price of an efficient tile width.** Removing it without that cost requires both tiles to write
 into one output buffer (a device-level change to the captured program), not a graph or kernel edit.
 
-### The next Phi3 step: merge the two column tiles into one submit (designed, not landed)
+### Phi3's 23.4 ms assembly copy is gone: the two column tiles now share one submit
 
-The 23.4 ms is `Tensor.cat(pieces, dim=1)` in `NPULinear.__call__` (`extra/rockchip/npu_linear.py`,
-the `for col in range(0, n, width)` loop), because a 16384-wide fused gate/up becomes a 12288 tile and
-a 4096 tile with separate output buffers. The tree already has the mechanism to avoid it:
-`int8_task_plan_multi` (`tinygrad/runtime/ops_rockchip.py:270`) puts several INT8 matmuls in **one
-submit**, takes `(m, n, k, lhs_dma, rhs_dma, out_dma)` per source, allows a different `n` per source,
-and its docstring states the contract - "callers that want one buffer must give disjoint column
-ranges. Parity is column-for-column". The `m_rows == 2*m` branch in `_FusedInt8Plan.__init__` already
-uses it with per-task output offsets.
+`Tensor.cat(pieces, dim=1)` existed because a 16384-wide fused gate/up ran as a 12288 tile and a 4096
+tile with separate output buffers. `int8_task_plan_multi` already put several INT8 matmuls in one
+submit with per-source `out_dma`, so the tiles now write **disjoint ranges of one plane buffer**:
 
-Three changes, no arithmetic change at all (same per-row quantisation over the full K, same per-tile
-GEMM, same dequantise order - only the addresses move):
+* `_FusedKey` gained `cols = (dst_col, weight_col, parts)` per tile; `n` is the merged width, so every
+  dequantise loop's row stride is already right, and the parts are the ones the chain emitted, so the
+  dequantise cannot disagree with the submits.
+* the plan builds one chain over (row half, tile) - 12 tasks at m=128/64, verified `tasks % 3 == 0`
+  with parts `12288 -> 3x4096` and `4096 -> 1376+1376+1344`.
+* `packed_matmul_int8_fused_cols` is the entry point; `NPULinear.__call__` uses it when a prefill has
+  more than one column tile, one packed K tile, one column group, and every tile splits 3 ways.
 
-1. `_FusedKey` gains `out_stride` (default `n`) and `cols: tuple[tuple[int, int, int], ...]` =
-   `(dst_col, plane_base, scale_base)` per column tile.
-2. `_FusedInt8Plan` builds `int8_task_plan_multi` with one source per column tile
-   (`out_dma = self.out.dma + plane_base*m*4`, weight `+ col*k`) and allocates the plane buffer at the
-   merged width (`_plane_buffer(dev, rows_total, n_total, ...)`).
-3. `_fused_source`'s dequantise loops iterate `cols` and write with `out_stride` as the row stride
-   (today they use `key.n`, which is per-tile).
+The quantisation is still one pass over the full K feeding both tiles, and each tile's GEMM and
+dequantise are unchanged, so the gate is bitwise equality against two calls plus `cat`
+(`docs/rknpu/results/phi3-cols/check_cols.py`):
 
-The task geometry is verified with the real shape: four sources (2 row halves x 2 column tiles) at
-m=64, k=3072, n=12288/4096 build a **12-task chain, `tasks % 3 == 0`**, with per-source parts
-`12288 -> (0,4096)(4096,4096)(8192,4096)` and `4096 -> (0,1376)(1376,1376)(2752,1344)`, core mask 7.
-So the enabler accepts exactly this case; what remains is the plan/dequantise indexing above.
+```
+bitwise equal: True   mismatching elements: 0
+shapes: ref (128, 16384) merged (128, 16384)
+```
 
-Gate before any model run: build both paths on one real activation - two `packed_matmul_int8_fused`
-calls plus `cat` versus the merged call - and require **bitwise equality**. Then ids, then the 3+3.
-Expected: the 23.4 ms copy disappears and one submit per layer is saved (`int8_task_plan_multi`'s
-docstring measures the fixed cost at 0.92 ms/submit), so Phi3's 761.79 ms should land near 738 ms,
-i.e. ahead of 748.45 on prefill while decode stays ahead.
+```
+Phi3-3.8B   TTFT 761.79 -> 736.34 ms (736.1/736.3/736.7), second run 744.17, ids identical
+            reference 748.45 ms -> prefill ahead by 1.1-1.6%
+            decode 7.649 / 7.707 across the two runs (median of six trials 7.691 vs 7.68): parity
+Qwen3.5-4B  TTFT 1250.72 -> 1249.0, decode 6.703 -> 6.728, ids identical (regression gate)
+```
 
-Why it was not landed in this turn: it is a device-task change, and this project's own notes record
-that an invalid submit is what reboots this board (`RKNPU: soft reset, num: 6`), so it is not worth
-landing without the bitwise gate above. The alternative - returning the two pieces and K-splitting the
-down GEMM - would avoid the copy too, but each half would take its own activation scale, i.e. it is a
-numerics change (the same class as the DeepSeekOCR int8 bodies, which held ids), and it needs a
-K-range entry point on `NPULinear`.
+The 4B also caught the guard this needs: its fused qkv+gate is 12352 = 12288 + 64, and a 64-wide tile
+is a single part, which the 3-core chain reads as a missing core. Every tile must split 3 ways or the
+call keeps the two-call path - and a 64-wide tile's copy is 32 KB, not 8 MB.
 
 ### The K-split, kept as the rejected alternative
 
