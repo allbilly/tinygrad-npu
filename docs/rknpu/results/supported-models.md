@@ -16,9 +16,9 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **378.32 ms** (was 388.73) | 17.489 tok/s | 355.97 ms | 17.42 tok/s | **decode ahead**; prefill -6.3% (was -9.2%) |
-| 11 | Qwen2-0.5B | **144.20 ms** (was 146.26) | 42.80 tok/s | 141.62 ms | 48.78 tok/s | prefill -1.8% (was -3.3%); decode -12.3%, the 896->1024 padding |
-| 9 | TinyLlama-1.1B | **233.35 / 234.04 ms** (was 235.67) | 25.97 / 26.10 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead by 0.5-0.8%** after the fused residual; decode -3.5% |
+| 3 | Qwen2.5-1.5B | **376.80 ms** (was 378.32) | 17.624 tok/s | 355.97 ms | 17.42 tok/s | **decode +1.2% ahead**; prefill -5.9% |
+| 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
+| 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -710,6 +710,30 @@ a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The 
 recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
+
+## K/V is read once per KV head now (bitwise), and the rows after it
+
+`attn_row` fetched the visible K and V slice once per *query* head; 8 of TinyLlama's 32 query heads share
+a KV head (2 of 16/8, 7 of 14/2, 1 for MHA). Pinning K/V to one row so the reads stay in L1 -- arithmetic
+untouched -- measured the serial kernel **215.5 -> 92.2 us**, i.e. the reads were 57% of it, which is what
+made this worth doing. `attn_headgroup` loads each K/V row once per KV head and accumulates every head in
+the group, clamping the group when the 4-way split boundary falls inside one.
+
+Gate: `check_tile.py` bitwise True with `max rel err 0.00e+00` on every geometry, and the kernel faster
+everywhere -- tinyllama 11.78 -> 10.63 ms (1.11x), phi3 1.05x, gemma2 1.02x.
+
+The in-model gain is smaller than the serial test suggests: the decode row went 1.374 -> **1.231 ms/step**,
+not to ~0.5, because the 4-way pool already had those reads served from L2. So the prefill is where it
+pays (attention 62 -> ~56 ms on TinyLlama) and the decode gains ~0.15 ms/step.
+
+| model | before | after | reference |
+| --- | --: | --: | --: |
+| TinyLlama-1.1B | 233.35 / 234.04, 25.97/26.10 | **231.69 / 230.51**, 26.21/26.26 | 235.18 / 27.04 -> **prefill 1.5-2.0% ahead** |
+| Qwen2-0.5B | 144.20, 42.80 | **141.62**, 43.09 | 141.62 / 48.78 -> **prefill a tie**, decode -11.7% |
+| Qwen2.5-1.5B | 378.32, 17.489 | **376.80**, 17.624 | 355.97 / 17.42 -> **decode +1.2%**, prefill -5.9% |
+| Qwen3-0.6B | 195.47, 38.42 | 197.94, 38.69 | 184.83 / 40.48 -> both behind |
+
+`generated_ids` identical to the pre-change runs on all four.
 
 ## The attention residual is fused into the dequantise (bitwise): TinyLlama prefill ahead
 
