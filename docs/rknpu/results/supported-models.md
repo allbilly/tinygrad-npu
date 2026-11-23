@@ -16,9 +16,9 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **384.55 ms** (383.51/384.55/385.30) | 16.97 tok/s | 355.97 ms | 17.42 tok/s | prefill -8.0% (was -17.3%) after four split kernels; decode -2.6%, within spread |
-| 11 | Qwen2-0.5B | **143.41 ms** (143.47/143.41/143.33) | 41.40 tok/s (41.397/41.319/41.225) | 141.62 ms | 48.78 tok/s | prefill -1.3% (was -12.2%) after five split kernels; decode -15.1%, the 896->1024 padding |
-| 9 | TinyLlama-1.1B | **236.64 ms** today (238.07/236.35/236.64), best arm 235.32; pre-change tree 258.23 same session | 25.46 tok/s (25.510/25.479/25.437) | 235.18 ms | 27.04 tok/s | prefill -0.6% at today's level and **-7.2% vs its own pre-change tree**; -5.9% decode; projects +4.0% at the recorded level (labelled projection) |
+| 3 | Qwen2.5-1.5B | **388.73 ms** this run (recorded 384.55) | **17.58 tok/s** (was 16.97) | 355.97 ms | 17.42 tok/s | **decode +0.9% (ahead)**; prefill -9.2%, the only phase behind |
+| 11 | Qwen2-0.5B | **146.26 ms** this run (recorded 143.41) | **42.81 tok/s** (was 41.40) | 141.62 ms | 48.78 tok/s | prefill -3.3%, decode -12.2% (from -15.7%); decode is the 896->1024 padding plus the 24.5 MB/token expert-free weight stream |
+| 9 | TinyLlama-1.1B | **235.67 ms** (recorded 236.64) | **26.08 tok/s** (was 25.50) | 235.18 ms | 27.04 tok/s | prefill -0.2%, decode -3.5%; decode closed from -5.7% with the native swiglu, ids identical |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -710,6 +710,25 @@ a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The 
 recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
+
+## The native swiglu was refused at exactly the widths that needed it (decode +2.3..3.6%)
+
+`swiglu_native.supported()` declined a single row above `half = 4096`, a threshold set from a
+measurement at **6144** where the graph's own emission is 3x better per element than at other widths.
+The new decode ledger (`probe_decode_sites.py`) shows what that costs at the widths this tree actually
+uses -- the graph kernel is scalar-per-lane exp2, one call per layer:
+
+| model | width | graph kernel | ms/step | native after | decode tok/s |
+| --- | --: | --- | --: | --: | --- |
+| TinyLlama-1.1B | 5632 | `E_1408_4`, 66 us/call | 1.452 | 0.569 | 25.50 -> **26.08** |
+| Qwen2-0.5B | 4864 | `E_1216_4`, 57 us/call | 1.371 | ~0.2 | 41.40 -> **42.81** |
+| Qwen2.5-1.5B | 8960 | `E_2240_4`, 105 us/call | 2.935 | ~0.3 | 16.97 -> **17.58** |
+
+`generated_ids` are identical to the pre-change runs on all three (the native kernel is the same
+polynomial in float4), and **Qwen2.5-1.5B's decode is now +0.9% against the reference** (17.58 vs
+17.42) -- that row is now ahead on decode and behind only on prefill (-9.2%). 6144 stays out, and the
+set is a measured list rather than a threshold so the next width can be added without re-litigating
+6144.
 
 ## Two attempts at the cache-sized costs, both measured and rejected
 
