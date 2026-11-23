@@ -710,6 +710,34 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### The prefill program, attempt 1: five interface details found, the submit still hangs
+
+Writing the C form directly (bypassing `npu_linear`'s generated program) required finding five things by
+measurement, none of which is documented anywhere:
+
+1. **the register-word patch is a contiguous 32-bit field**, `(w & ~(0xffffffff<<16)) | (addr<<16)` -- a
+   split high/low encoding was wrong and silently wrote a neighbouring value;
+2. **the submit struct is 104 bytes**: u32 flags/timeout/task_start/task_number/task_counter/priority,
+   u64 task_obj_addr, u32 iommu_domain_id/reserved, u64 task_base_addr/hw_elapse_time, u32
+   core_mask/fence_fd, then 5 x 8-byte `{u32,u32}` subcore entries; request `0xc0686441`;
+3. **job flags are PC=1, BLOCK=0, PINGPONG=4** (5, not the 14 a 4/2/8 guess gives -- that is `EINVAL`);
+4. **`iommu_domain_id` must be `dev.domain`**: with 0 the ioctl returns success and the planes stay all
+   zero, which reads exactly like a broken gather;
+5. **cache maintenance decides what the CPU sees**: the CPU-written lhs needs TO_DEVICE before the submit
+   and the device-written planes need FROM_DEVICE before the scatter; syncing a CPU-written buffer FROM
+   the device throws its contents away.
+
+With 1-4 fixed the submit writes real planes (2880 non-zero values on the first check). Adding the two
+syncs (5) then **hung the submit for the full 30-minute timeout**. The board was checked afterwards and is
+healthy -- `smoke_matmul.py` still prints `max_abs_err=0.0000` and nothing holds the NPU lock -- but a
+blocked submit skips a driver trace, so the prototype is deleted rather than pushed further.
+
+What that means for the next attempt: the remaining unknown is the sync/submit interaction only. The tree
+already does exactly this inside `npu_linear`'s generated C (same 32-byte packed `Sync`, request
+`0xc0206445`, `sync_mem(fd, 1, ...)` before and `(fd, 2, ...)` after), so the next form should **copy that
+sequence verbatim** rather than re-derive it -- and it must be tried under a short timeout with the smoke
+test ready, because a wrong sync request blocks.
+
 ### The prefill program: what the batch needs that the checks do not have
 
 The mixture is proven in Python (`check_expert_batch.py`: gather 768 (token, expert) pairs, one 192-task
