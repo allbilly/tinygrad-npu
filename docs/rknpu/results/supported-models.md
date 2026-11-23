@@ -14,7 +14,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | 43363.6 ms | **6.829 tok/s** | 617.63 ms | 37.24 tok/s | **3.6x faster** than before, still 5.5x off (per-expert scalar FF) |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
-| 10 | Phi3-3.8B | **766.44 ms** (trials 766.0 / 766.6 / 766.4) | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +2.4% |
+| 10 | Phi3-3.8B | **766.44 ms** (766.0/766.6/766.4; re-run 775.7/779.2/764.0) | **7.706 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +2.4% (re-run +3.6%) |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
 Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
@@ -164,7 +164,12 @@ decode          7.691 tok/s (reference 7.68)
 ids             identical to the pre-change build
 ```
 
-Phi3 is now +2.4% on prefill (was +10%) and at parity on decode.
+Phi3 is now +2.4% on prefill (was +10%) and at parity on decode. The residual is dominated by
+`E_128_4096_4`: a two-source concat whose loads are scalarised by a per-lane conditional. Its row reads
+23.36 ms whichever loop is split (0 or 1) and 23.4 ms serial, so parallelising cannot reach it - it needs
+a hand-written copy kernel, the same class as the head's select-cat. A re-run of the whole model read
+775.7 / 779.2 / 764.0, i.e. the difference between the entry being present or absent is inside the
+spread.
 
 ### The K-split, kept as the rejected alternative
 

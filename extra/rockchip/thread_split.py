@@ -49,6 +49,10 @@ THREAD_SPLIT: dict[str, int] = {
   "E_393216_3": 0,         # 393216 iterations, disjoint 3-element groups; bitwise A/B passed
 
   # Phi3-3.8B prefill host rows: 135.4 ms of a 826.9 ms prefill in five kernels, each verified on its
+  # dumped source to store through the split loop variable. `E_128_4096_4` (23.4 ms) is a two-source
+  # concat whose loads are scalarised by a per-lane conditional: splitting loop 0 or loop 1 leaves the
+  # kernel row at 23.36/23.62 ms, so the entry is kept (it never hurts) but the row needs a hand-written
+  # copy kernel to fall.
   # dumped source to store through the split loop variable (E_32_1024_4_3 stride 12288 * Lidx0,
   # E_32_128_48_2_2 Lidx1<<9, E_128_4096_4 Lidx0<<14, E_32_128_48_2 Lidx0*12288, r_128_768_4 owns
   # val0[Lidx1] with its buf0 accumulator hoisted). None carries start_pos in its name.
