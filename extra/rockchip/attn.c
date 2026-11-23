@@ -98,16 +98,18 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
   for (int j = 0; j <= last; j++) scores[j] *= inv_sum;
   /* Output is token-major: token i's whole row is H_*D_ contiguous, so the graph can reshape
    * (1,TOK,H*D) directly and no transpose kernel is scheduled. Each (head, token) row is still
-   * D_ contiguous, so the PV tiling below is unchanged. The head-major alternative cost one
-   * 262144-element permute per layer (E_32_512_4_4, 0.56 ms/layer on TinyLlama's ledger). */
+   * D_ contiguous, so the PV tiling below is unchanged. Head-major cost one 262144-element permute
+   * per layer (E_128_32_16_4: 22 calls, 2.32 ms of TinyLlama's 262 ms prefill ledger, and 22 calls
+   * disappear from that ledger when this changed). */
   float *oi = out + ((size_t)i * H_ + bh_q) * D_;
   /* PV: tile the output row into 16-lane groups held in registers, then walk the keys. The old nest
    * was `for j { for d: out[d] += p[j]*v[j][d] }`, which loads and stores the whole output row on
-   * every key -- 64 keys x D floats of read + the same of write per (head, query), twice the FLOPs
-   * in traffic. Interchanging the loops keeps, for each output lane, exactly the same ascending j
-   * sequence of `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
-   * docs/rknpu/results/attn-port/check_tile.py) while the row is touched once and v is re-read from
-   * L1 per 16-lane group (D/16 passes over 64 rows of 16 B, versus one pass over 64 rows of D). */
+   * every key -- 64 keys x D floats of read plus the same of write per (head, query). Interchanging
+   * the loops keeps, for each output lane, exactly the same ascending j sequence of
+   * `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
+   * docs/rknpu/results/attn-port/check_tile.py), and the row is touched once while v is re-read per
+   * 16-lane group. Measured worth is small (3-5% of the kernel) because the output row was already
+   * L1-resident: the traffic removed was not the limit, so do not read this as a memory-bound fix. */
   for (int d0 = 0; d0 < D_; d0 += 16) {
     F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
     for (int j = 0; j <= last; j++) {
