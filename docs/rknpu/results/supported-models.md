@@ -10,7 +10,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 2 | Qwen3.5-4B | **1250.72 ms** (trials 1553 / 1245 / 1251, 5 warm-ups) | **6.703 tok/s** | 1263.09 ms | 6.48 tok/s | **both ahead** |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
-| 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
+| 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
