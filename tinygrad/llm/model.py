@@ -80,6 +80,9 @@ def gated_activation(gate:Tensor, up:Tensor, config:TransformerConfig) -> Tensor
   # 3.12 -> 3.15 tok/s decode, at the cost of a 1-ULP change in ~22% of elements (fusion
   # reassociates): max relative difference 1e-7 over 20 cases incl. NaN/inf/ties. That is deliberate
   # and quantified, not bit-identical -- see FINDINGS.md.
+  # Gemma4 gates with gelu (tanh approximation) instead of SiLU; every other model keeps the default.
+  if config.ffn_activation == "gelu_tanh": return up * gate.gelu(approximate="tanh")
+  if config.ffn_activation not in ("silu", ""): raise ValueError(f"unsupported ffn_activation {config.ffn_activation!r}")
   return gate * (gate * alpha).sigmoid() * (up + up_bias)
 
 def apply_rope(x:Tensor, freqs_cis:Tensor, interleaved:bool=False, last:bool=False) -> Tensor:
@@ -377,6 +380,11 @@ class FFNBlock:
     # --- RMSNorms --------------------------------------------------------
     self.attn_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
     self.ffn_norm:  Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
+    # Gemma4 applies a second norm after each residual add; `post_norm` is False everywhere else, so
+    # these attributes (and the GGUF keys that fill them) exist only for that model.
+    if config.post_norm:
+      self.attn_post_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
+      self.ffn_post_norm:  Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
     if config.hc is not None:
       hc = GatedResidual if config.hc.low_rank else HyperConnection
       self.hc_attn, self.hc_ffn = hc(config), hc(config)
@@ -998,6 +1006,11 @@ class GatedDeltaNetBlock(FFNBlock):
                                           axis=1 if kda else None).clone()
 
 class Transformer:
+  def _softcap_logits(self, logits: Tensor) -> Tensor:
+    """`final_logit_softcapping`: tanh cap on the logits. Inert (0.0) for every other model."""
+    cap = self.config.final_logit_softcap
+    return logits if not cap else (logits / cap).tanh() * cap
+
   def __init__(self, config:TransformerConfig):
     dense_config = replace(config, num_experts=0, num_experts_per_tok=0, shared_expert_dim=0, hidden_dim=config.dense_hidden_dim or config.hidden_dim)
     if config.ssm: config = replace(config, qk_norm=config.head_dim)
@@ -1054,6 +1067,10 @@ class Transformer:
       _idx = self.output.head_argmax(head_in)
       if _idx is not None: return _idx.reshape(1, 1)
     logits = self.output(head_in)[:, -1, :].to(tokens.device)
+    return self._sample_logits(logits, temperature, tokens)
+
+  def _sample_logits(self, logits:Tensor, temperature:Tensor, tokens:Tensor) -> Tensor:
+    """Logits -> next token id. Shared by the generic forward and Gemma4's own decoder."""
     if LOGITS_OUT: return logits
     # Gumbel-max trick: argmax(logits/temp - log(-log(uniform))) is equivalent to sampling from softmax(logits/temp)
     # At temperature 0 the Gumbel-max term is provably dead: argmax(logits/temp - gumbel) with
@@ -1088,11 +1105,15 @@ class Transformer:
     # TODO: remove the need for copy to default device
     kv, entries = gguf_parse(gguf.to(None).realize() if isinstance(gguf, Tensor) else gguf)
     arch = kv['general.architecture']
-    # Gemma4 needs its own decoder: per-layer input embeddings and shared K/V layers. The reference
-    # tree's `gemma4.py` was ported and got as far as `Gemma4Block` needing `attn_k` on layers that
-    # share K/V, which is a newer `TransformerBlock` than this tree has - so the port needs that block
-    # machinery too, not just the module. Reverted; the config fields and the rope `factors` support
-    # it needed are kept below, where they are inert for every other model.
+    # Gemma4 needs its own decoder: per-layer input embeddings (`per_layer_token_embd`, which is
+    # segmented by vocabulary rows) and shared K/V layers. It is dispatched here, before that entry
+    # is popped below, and before the generic config/state-dict path. The block hooks it needs are
+    # in the base classes and inert for every other model: `post_norm` creates attn_post_norm /
+    # ffn_post_norm, `ffn_activation='gelu_tanh'` selects the gated activation, and
+    # `final_logit_softcap` is applied by Transformer._softcap_logits.
+    if arch == 'gemma4':
+      from tinygrad.llm.gemma4 import Gemma4Transformer
+      return Gemma4Transformer.from_gguf(gguf, max_context=max_context, realize=realize, shard=shard)
     # kimi-k31 is kimi-k3 plus dsa indexers
     if arch == 'kimi-k31': arch, kv = 'kimi-k3', {k.replace('kimi-k31.', 'kimi-k3.', 1): v for k, v in kv.items()}
     kda, mla_nope = arch in ('kimi-linear', 'glm5-next', 'kimi-k3', 'bailingmoe3'), arch in ('kimi-linear', 'glm5-next', 'kimi-k3')

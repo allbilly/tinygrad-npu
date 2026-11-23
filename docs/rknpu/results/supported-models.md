@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
+| 6 | Gemma4-E2B | **2387.59 ms** (2386.1/2387.6/2388.2) | **9.012 tok/s** (9.013/9.012/9.004) | 479.08 ms | 11.37 tok/s | **runs and is measured**: decode 1.26x off, prefill 5.0x off (explicit attention = 72% of it) |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -169,25 +169,57 @@ Gemma2, and the fused head argmax applies to every model with a tiled output.
 
 ## Two blockers examined closely
 
-**Gemma4-E2B needs more than its module.** The reference tree's `gemma4.py` (223 lines) was ported,
-the config fields it needs were added (`embedding_scale`, `final_logit_softcapping`, `swa_rope_theta`,
-`sliding_layers`, `rope_factors`, `ffn_activation`, `post_norm`), `precompute_freqs_cis` gained the
-`factors` argument, and its bf16 tensors were cast to half (the freestanding arm64 target refuses
-`__bf16`: 20 errors). It then failed at `Gemma4Block` having no `attn_k` on shared-K/V layers - the
-module is written against a newer `TransformerBlock` than this tree has. The port is reverted; the
-inert config fields and rope `factors` support are kept, with the finding in the dispatch comment.
+**Gemma4-E2B runs and is measured.** The reference's 223-line `gemma4.py` is now in the tree and
+dispatched from `Transformer.from_gguf` before the generic config path (it needs
+`per_layer_token_embd`, which the generic loader pops). The block hooks it depends on were added to
+the base classes and are inert for every other model:
 
-The exact shape of the remaining work, read from both trees: the reference keeps Gemma4 in that
-separate module and dispatches to it *before* constructing the generic `Transformer`
-(`model.py:836-838`), so the module subclasses `TransformerBlock` and overrides `_attend`,
-`forward_with_inputs` and a `run(self, ...)` wrapper, plus `Gemma4Transformer` overrides
-`_side_inputs`, `_decode`, `logits`, `logits_from_embeddings` and `from_gguf`. Three of those hooks
-(`_attend` taking a `shared` tensor, `forward_with_inputs` with a `side` input, and the per-layer
-`hiddens`/`sliding` tuples) do not exist in this tree's block, which is why the K/V tensors the
-shared layers expect are absent. Two routes, both bounded: add the shared-K/V and side-input hooks to
-`TransformerBlock` (core change, touches every model, needs a full-model regression), or make
-`gemma4.py` self-contained by implementing its block's attention locally (no core change, more code).
-Neither is a config-field problem, and the previous attempt failed on exactly this.
+| hook | why | inert because |
+| --- | --- | --- |
+| `post_norm` creates `attn_post_norm`/`ffn_post_norm` | Gemma4 normalises after each residual add | `post_norm` is False everywhere else |
+| `ffn_activation='gelu_tanh'` in `gated_activation` | Gemma4 gates with gelu, not SiLU | default is `"silu"` |
+| `Transformer._softcap_logits` | `final_logit_softcapping` | 0.0 for every other model |
+| `Transformer._sample_logits` (factored out of `forward`) | Gemma4's decoder shares the sampling tail | body moved verbatim |
+
+The port also needed four things that are specific to this tree or this checkpoint:
+
+* **fused q/k/v slicing.** `fuse_linears` merges q/k/v on layers that keep their own K/V; the block's
+  `_attend` expected three tensors and now slices the fused one, as the generic block does.
+* **`allow_implicit=True`** on the block's `@function`: the fused Linear's parameter block is an
+  implicit input, exactly as in the base block.
+* **`TinyJit` for the step.** Without it every step re-executed ~35 block functions eagerly:
+  **2965 -> 107.1 ms/step**. This was the whole difference between "runs" and "competes".
+* **bf16 entry widened to fp32.** One tensor (`per_layer_model_proj`) is bf16 and the freestanding
+  arm64 target refuses `__bf16`; bf16 -> fp32 is lossless, so no value changes. The other 600 entries
+  keep their stored types (Q8_0 stays packed), unlike the reference which materialises f16.
+
+Measured, 128 tokens:
+
+```
+Gemma4-E2B  TTFT 2387.59 ms (2386.1/2387.6/2388.2)   decode 9.012 tok/s (9.013/9.012/9.004)
+reference   479.08 ms                                11.37 tok/s
+            -> decode 1.26x off, prefill 5.0x off
+```
+
+Where the prefill goes, from the in-model ledger - the explicit attention fallback, not the GEMMs:
+
+```
+r_128_2_64_4_4_(start_pos+128)        701.40 ms  28 calls
+r_8_32_(start_pos+128)_4_2_32_4       444.57     28
+r_128_2_128_4_4_(start_pos+128)       350.42      7
+r_8_32_(start_pos+128)_4_2_64_4       221.88      7       -> 1.72 s of 2.38 s (72%)
+rockchip_linear_* (all GEMMs)        ~280 ms
+device submit                          270.8 ms
+```
+
+The block sets `prefill_attention = decode_attention = None`, so attention runs as an explicit masked
+softmax with the score scale 1.0 (Gemma4 normalises Q, K and V). That is the next lever: the native
+attention kernel would have to accept scale 1.0 and the normalised V, which is why the reference marks
+this block `prepared_attention_compatible = False`.
+
+**Known limitation:** `SimpleTokenizer` has no Gemma preset in either tree, so the bench falls back to
+its synthetic 127-token fixture. The timings above are unaffected (same shapes) but the generated text
+is not meaningful and text quality is unverified.
 
 **Qwen3-VL's 1.1% was the window, and it is now measured against its own tree.** The archive's runner
 (`~/r2-lfm-20261116/candidate_timing_child.py`) no longer exists on this machine, but the tree it ran
