@@ -710,6 +710,26 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### The prefill program: what the batch needs that the checks do not have
+
+The mixture is proven in Python (`check_expert_batch.py`: gather 768 (token, expert) pairs, one 192-task
+submit, probs-weighted scatter, **3.840e-04** against the dense reference). Moving it into the capture
+runs into two build-time constraints the checks sidestep:
+
+- **`m` is baked into 12 words of each body** (measured by diffing `_matmul_body(1,...)` against
+  `_matmul_body(4,...)`: words 8, 10, 11, 16, 28, 29, 30, 54, 62, 63, 74, 94, with value fields `(m<<16)|1`,
+  `m`, `40*m`, `4*m`, `-3*m`, `m-1`, `16*m`, `64*m`), while an expert's row count is only known at run
+  time. Patching all twelve is mechanical but must be exact;
+- **a fixed task order forces padding**. 768 pairs over 64 experts need at least 64 chunk slots, so a
+  static chain computes `NCH*MCH >= 2048` padded rows (2.7x the real work) and, worse, ~200 unused slots
+  each re-reading an expert's 2.3 MB of weights (~14 ms of wasted NPU time per matrix). The exact form is
+  a **dynamic task array**: rebuild the descriptors per call for the used chunks only (they are 32-byte
+  entries pointing at fixed bodies), which is a small amount of C but not something to hand-roll blind.
+
+The lhs layout is worth repeating here because it is silent: the body reads `(k/8, m, 8)`, which is the
+identity only at `m == 1`, and blocks must be tight in `m` (prefix-sum offsets). Both cost a debugging
+cycle: padded blocks read at the wrong stride gave a 1.9 relative error with no error raised.
+
 ## DeepSeekOCR: the 64-expert batched chain works, and its cost model reaches the reference
 
 The fp16 six-expert submit is proven but per-token submission costs ~2.1 s of prefill. The reference's
