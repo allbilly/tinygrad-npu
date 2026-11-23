@@ -102,6 +102,19 @@ THREAD_SPLIT: dict[str, int] = {
                            # val0 + (Lidx1<<6) + Lidx2 + (Lidx0<<13), so the token loop owns both
                            # stores (+32 and +0) and the partition is disjoint. 5.81 ms serial
                            # on TinyLlama's prefill.
+  "E_4_128_32_2_2": 1,     # RoPE + KV-cache store: loops Lidx1(4 kv heads), Lidx2(128 tokens),
+                           # Lidx3(32); k at (val0<<6)+(Lidx2<<6)+(Lidx1<<15)+Lidx3, v at
+                           # (((val0+Lidx2+(Lidx1<<9)+2048)&4095)<<6)+Lidx3. Both are functions of
+                           # Lidx2 and the 4096-row ring does not reuse a row inside one 128-token
+                           # block, so the token loop owns disjoint stores. 1.94 ms serial.
+  # Qwen2-0.5B (hidden 896, 14 heads, 2 kv heads): same loop nests, head count differs; each was
+  # read off its own dumped source.
+  "E_32_224_4_4": 0,       # fused q/k/v rope+layout: store at Lidx0*3584 + Lidx1*4 (+0/896/1792/2688),
+                           # so the Lidx0 loop (32) owns disjoint output blocks. 5.91 ms serial.
+  "r_128_224_4": 0,        # row norm: 128 rows, store at val0[Lidx1], its own buf0 accumulator.
+  "E_14_128_32_2": 1,      # q RoPE: store at (Lidx1<<6) + Lidx2 + (Lidx0<<13), token loop owns it.
+  "E_2_128_32_2_2": 1,     # RoPE + KV store: k at (val0<<6)+(Lidx2<<6)+(Lidx1<<15)+Lidx3, v at
+                           # (((val0+Lidx2+(Lidx1<<9)+1024)&2047)<<6)+Lidx3; both from Lidx2.
   "r_128_512_4": 0,        # row norm: 128 rows, each owns val0[Lidx1] and its own buf0 accumulator
   "E_131_1536_4": 0,       # 131 x 1536 (131 is not divisible by 4; the transform partitions by
                            # n*group/threads, so the groups get 32/33/33/33)

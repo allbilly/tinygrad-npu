@@ -38,7 +38,8 @@ from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
 import npu_linear as NL  # noqa: E402
 
-CKPT = pathlib.Path("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/TinyLlama-1.1B/"
+CKPT = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else
+                    "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/TinyLlama-1.1B/"
                     "tinyllama-1.1b-chat-v1.0.Q8_0.gguf")
 
 
