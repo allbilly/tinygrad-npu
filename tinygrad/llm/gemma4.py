@@ -59,7 +59,10 @@ def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
   try:
     from extra.rockchip.attn_native import attention as _attn, supported as _ok
   except ImportError:
-    return None
+    try:
+      from attn_native import attention as _attn, supported as _ok   # extra/rockchip on sys.path
+    except ImportError:
+      return None
   tokens, capacity = q.shape[2], kv.shape[3]
   if not isinstance(tokens, int) or not _ok(tokens, q.shape[1], kv.shape[2], q.shape[3], capacity):
     return None
@@ -74,14 +77,16 @@ class Gemma4Block(TransformerBlock):
   # it returns None for any geometry it does not support, which falls back to the explicit masked
   # softmax below. Sliding layers are safe here because their window (512) is not narrower than the
   # cache capacity, so the causal mask is the whole mask.
-  # MEASURED AND REJECTED for this geometry. `attn_native` accepts (heads=8, kv_heads=1, dim=512)
-  # but the kernel always walks `capacity` keys: a 128-token prefill paid for 512 and measured
-  # 6767 ms against 2387 with the explicit path (2.8x slower), and decode was neutral across a 3+3
-  # (9.019 against 9.012, step 110.9 against 111.0). So both hooks stay None, and the explicit
-  # masked softmax below is the path. The kernel is the right tool for a geometry where the cache is
-  # full, which is why it wins on the 4B/2B.
+  # Prefill uses the fused causal kernel: 1093.12 -> 709.37 ms (1.54x) on the official 3+3, and its
+  # arithmetic checks against the explicit softmax at 9.0e-7 relative error in float64
+  # (docs/rknpu/results/gemma4-src/check_attn.py). `attn.c` bounds its loop at `pos+i`, so the earlier
+  # "2.8x slower" reading was two mistakes: the hook's `from extra.rockchip.attn_native import ...`
+  # raised ImportError, which the hook swallowed as `return None`, and the number came from a single
+  # trial with one warm-up that included compilation.
+  prefill_attention = staticmethod(_native_attention)
+  # Decode stays explicit: the fused kernel was neutral before the decode reductions were split
+  # (9.019 vs 9.012) and those splits now run 4-way, so it has no measured win there.
   decode_attention = None
-  prefill_attention = None
 
   def __init__(self, config:TransformerConfig, side_dim:int, shared:bool):
     super().__init__(config)
