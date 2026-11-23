@@ -711,6 +711,28 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## Two more rows priced and found at their floor: the decode attention and the down k-tiling
+
+**The decode attention has no per-call gap.** The decode ledger puts TinyLlama's
+`rockchip_attn_1_512` at 1.379 ms/step, i.e. **63 us per call** over 22 calls. The standalone kernel
+measures **215 us/call at pos=150** (and 185 us at pos=127) -- *slower*, not faster: `check_tile.py`
+builds its source with `RK_SPLIT=0`, so its arm is serial, while the in-model decode runs the 4-way
+pool (`SPLIT_DECODE`), and 215/4 = 54 us against the measured 63. At 32 heads x 150 keys x 64 d the call
+moves 1.2 MB of K/V, whose DRAM floor is 36 us, so the in-model row is 1.75x off a pure memory bound and
+compute-bound at the same ~10 GFLOP/s the prefill kernel reaches. There is nothing to remove.
+
+**The down k-tiling is already the better ordering.** `K_TILE=2048` (so `m<=128` applies at `k<=2048`)
+on Qwen2.5-1.5B's 8960-deep down projection, against the shipped `k=4096, row_tile=64`:
+
+| | calls/layer | per call | total |
+| --- | --: | --: | --: |
+| `128_1536_2048` (k-tiled at 2048) | 4 | 0.667 ms | 74.66 ms |
+| `64_1536_4096` (shipped) | 2 | 1.28 ms | 71.66 ms |
+
+Each call covers all 128 rows in both cases (the `64` in the name is the row *tile*, not the call's
+rows), so splitting k doubles the row passes without shortening them: 0.63 TOPS per call becomes
+1.21 TOPS, but at twice the calls. Reverted. The k=4096/m=64 shape is the better one at this width.
+
 ## The native swiglu was refused at exactly the widths that needed it (decode +2.3..3.6%)
 
 `swiglu_native.supported()` declined a single row above `half = 4096`, a threshold set from a
