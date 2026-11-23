@@ -442,6 +442,24 @@ class FFNBlock:
       if gating == ExpertGating.SOFTMAX_WEIGHT: probs = probs.softmax(-1)
       if normalize_topk: probs = probs / probs.sum(axis=-1, keepdim=True)
       probs = probs * self.config.routed_scaling_factor
+      # DeepSeekOCR decode: the six experts' three projections run as NPU submits
+      # (extra/rockchip/moe_npu.py). Installed only when the pre-packed plans are attached, and only at
+      # T == 1 - the plans are m=1, and the CPU path's own kernels are the ones measured at 21.6 ms.
+      if (plans := getattr(self, "_npu_experts", None)) is not None and x.shape[0] == 1 and x.shape[1] == 1:
+        g_plan, u_plan, d_plan = plans
+        sel_f = sel.reshape(-1).float()
+        xf = x.reshape(-1).float()   # the plan's placeholder is fp32
+        g = g_plan.call_graph(xf, sel_f)
+        u = u_plan.call_graph(xf, sel_f)
+        act = gated_activation(g.reshape(1, 1, -1, g.shape[-1]), u.reshape(1, 1, -1, u.shape[-1]), self.config)
+        x_down = d_plan.call_graph(act.reshape(-1), sel_f)
+        out = (x_down.reshape(1, 1, -1, self.config.dim) * probs.unsqueeze(-1)).sum(axis=-2)
+        if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
+        if hasattr(self, 'ffn_gate_shexp'):
+          shexp = self.ffn_down_shexp(gated_activation(self.ffn_gate_shexp(x), self.ffn_up_shexp(x), self.config).contiguous())
+          if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
+          out = out + shexp
+        return out
       gate, up = self.ffn_gate_exps(sel, h), self.ffn_up_exps(sel, h)
       x_down = self.ffn_down_exps(sel, gated_activation(gate, up, self.config).contiguous())  # ([ndev,] B, T, k, D)
       out = (x_down * probs.unsqueeze(-1)).sum(axis=-2)  # ([ndev,] B, T, D)

@@ -63,9 +63,9 @@ def main() -> int:
   print(f"case A experts {cases[0][2]}   case B experts {cases[1][2]}")
 
   xa = Tensor(cases[0][1]).to("ROCKCHIP").realize()
-  pa = Tensor(cases[0][0].astype(np.float32)).to("ROCKCHIP").realize()
+  pa = Tensor(np.array(cases[0][2], dtype=np.float32)).to("ROCKCHIP").realize()
   xb = Tensor(cases[1][1]).to("ROCKCHIP").realize()
-  pb = Tensor(cases[1][0].astype(np.float32)).to("ROCKCHIP").realize()
+  pb = Tensor(np.array(cases[1][2], dtype=np.float32)).to("ROCKCHIP").realize()
   for t in (xa, xb, pa, pb): dev.sync(t.uop.buffer._buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
 
   # ROCKCHIP has no host mapping for a freshly UOp.alloc'd tensor (`.numpy()` raises "need map"), so the
@@ -74,7 +74,7 @@ def main() -> int:
     return np.frombuffer(bytes((ctypes.c_ubyte * (6 * N * 4)).from_address(plan.planes.addr)),
                          dtype=np.int32).reshape(6, N).copy()
 
-  step = TinyJit(lambda x, p: plan.call_graph(x, p))
+  step = TinyJit(lambda x, s: plan.call_graph(x, s))
   step(xa, pa).realize()
   pl_a = planes()
   step(xb, pb).realize()

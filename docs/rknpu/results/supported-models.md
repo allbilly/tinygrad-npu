@@ -241,6 +241,28 @@ because packing the six selected experts per call would cost ~20 ms/token.
 
 That is the remaining engineering, not a measurement question.
 
+### The NPU expert path runs at 28 ms/step but is numerically wrong (not a valid row)
+
+The hook, the installer and the plan all work: a fresh-process 3+3 with the experts on the NPU read
+**decode 35.55 tok/s (step 28.0 ms)** against the CPU path's 24.93 (40.1 ms), TTFT 3262 ms. But the
+generated text degenerates after a few tokens:
+
+```
+CPU path   ' by hand, one letter at a time, and a single mistake could ruin an entire sheet. ...'
+NPU path   ' by hand, one letter at one. the a of modern and the the the the the the ...'
+```
+
+So the row is **invalid** and recorded as such. The cause is narrowed to the expert indices: the hook
+passes the model's `sel`, while the captured CPU kernel's experts are the **positions of the values
+58..63 in the 64-int permutation** (verified by the best-match control: `[23,19,35,50,14,0]`, which is
+not the permutation's leading values). Passing `sel` therefore selects different experts, which is
+exactly the kind of change that degrades text without a crash.
+
+What the next attempt needs: feed the plan the same 64-int buffer the CPU kernel reads (the argsort-like
+permutation computed inside `_feed_forward`) rather than `sel`, i.e. revert the plan's second input to
+that permutation - the emitter already supported it (its first version read it and passed the rule gate
+at 1.297e-2).
+
 ### The CPU bound, and why the reference cannot be matched there
 
 Five routes were measured and ruled out before concluding the experts have to move:

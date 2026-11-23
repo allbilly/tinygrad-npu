@@ -70,14 +70,14 @@ def main() -> int:
   rule = [int(np.where(perm == 58 + k)[0][0]) for k in range(6)]
   print(f"rule experts: {rule}")
 
-  perm_t = Tensor(perm, dtype=dtypes.int32).to("ROCKCHIP").realize()
+  sel_t = Tensor(np.array(rule, dtype=np.float32)).to("ROCKCHIP").realize()
   x_t = Tensor(x).to("ROCKCHIP").realize()
   # ROCKCHIP has no renderer, so a device-side zeros() cannot run: copy a host array in instead
   out_t = Tensor(np.zeros(6 * N, dtype=np.float32)).to("ROCKCHIP").realize()
-  dev.sync(perm_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
+  dev.sync(sel_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
   dev.sync(x_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
 
-  plan.call(x_t, perm_t, out_t)
+  plan.call(x_t, sel_t, out_t)
   got = out_t.numpy()
 
   worst = 0.0
@@ -88,7 +88,7 @@ def main() -> int:
     print(f"  slot {i} expert {e:2d}: relative error {err:.3e}")
   ts = []
   for _ in range(20):
-    t0 = time.perf_counter(); plan.call(x_t, perm_t, out_t); ts.append((time.perf_counter() - t0) * 1e3)
+    t0 = time.perf_counter(); plan.call(x_t, sel_t, out_t); ts.append((time.perf_counter() - t0) * 1e3)
   print(f"worst {worst:.3e}   per call median {np.median(ts):.3f} ms")
   ok = worst < 5e-2
   print("PASS" if ok else "FAIL")

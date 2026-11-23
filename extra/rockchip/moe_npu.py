@@ -81,9 +81,9 @@ static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 o
 void moe_experts(void *args) {{
   float *out = *(float**)args;
   const float *x = *((const float**)args + 1);
-  const float *perm = *((const float**)args + 2);   /* 0..63, exact in fp32; an int32 placeholder is
-                                                       the one input dtype the CPU program ABI here has
-                                                       never carried and it fails to map */
+  /* The six expert indices, 0..63 (exact in fp32). Inside the model this is `sel` directly, so the
+     permutation rule is only needed for the captured CPU kernel, not here. */
+  const float *sel = *((const float**)args + 2);
   const U64 *params = *((const U64**)args + 3);
   float *sc = (float*)params[0];
   signed char *codes = (signed char*)(params[0] + {PAD64});
@@ -93,11 +93,7 @@ void moe_experts(void *args) {{
   const U64 fd = params[8];
 
   int eidx[6];
-  for (int t = 0; t < 6; t++) {{
-    int pos = 0;
-    for (int i = 0; i < 64; i++) if ((int)perm[i] == 58 + t) {{ pos = i; break; }}
-    eidx[t] = pos;
-  }}
+  for (int t = 0; t < 6; t++) eidx[t] = (int)sel[t];
 
   /* rows == 1: one activation shared by the six experts (gate/up). rows == 6: six activation rows,
      one per expert (the down projection's input is each expert's own gated activation). */
@@ -206,16 +202,16 @@ class ExpertPlan:
       name = name or f"moe_experts_{self.n}_{self.k}_{self.rows}"
       out = UOp.placeholder((6 * self.n,), dtypes.float, 0)
       inp = UOp.placeholder((self.rows * self.k,), dtypes.float, 1)
-      perm = UOp.placeholder((64,), dtypes.float, 2)
+      sel = UOp.placeholder((6,), dtypes.float, 2)
       params = UOp.placeholder((10,), dtypes.uint64, 3)
-      sink = UOp.sink(out, inp, perm, params, arg=KernelInfo(name))
+      sink = UOp.sink(out, inp, sel, params, arg=KernelInfo(name))
       renderer = NL._cpu_renderer()
       info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
       # compiling allocates, which a capture forbids; same context the fused plan build uses
       with Context(ALLOW_DEVICE_USAGE=1):
         binary = renderer.compiler.compile_cached(src)
       self._program = UOp(Ops.PROGRAM, arg=info, src=(
-        sink, UOp(Ops.LINEAR, src=(out, inp, perm, params)),
+        sink, UOp(Ops.LINEAR, src=(out, inp, sel, params)),
         UOp(Ops.SOURCE, arg=src), UOp(Ops.BINARY, arg=binary)))
       # A real host allocation, not UOp.new_buffer: the latter leaves the buffer with size None and the
       # executor then asks the Rockchip allocator to map it ("need map"). The fused plans get away with
@@ -223,11 +219,11 @@ class ExpertPlan:
       self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
     return self._program
 
-  def call_graph(self, x: Tensor, perm: Tensor) -> Tensor:
+  def call_graph(self, x: Tensor, sel: Tensor) -> Tensor:
     """Run the plan as part of the graph: the result is a Tensor the capture will re-execute."""
     prog = self.program()
     out = Tensor(UOp.alloc((6 * self.n,), dtypes.float, device=x.device, bind_on_realize=True))
-    call = prog.call(out.uop, x.uop, perm.uop, self._params_uop)
+    call = prog.call(out.uop, x.uop, sel.uop, self._params_uop)
     return Tensor(out.uop.after(call))
 
   def compile(self, name: str = "moe_experts"):
@@ -251,3 +247,39 @@ class ExpertPlan:
                                  perm.uop.buffer._buf.addr, ctypes.addressof(self.params))
     err = self._lib.moe_experts(ctypes.c_void_p(ctypes.addressof(args)))
     if err: raise RuntimeError(f"moe_experts failed with {err}")
+
+
+def install_npu_experts(model, dev: Device | None = None, layers: int | None = None) -> int:
+  """Pre-pack every expert matrix and attach a three-plan group to each MoE block.
+
+  The model holds the experts as f16 `(64, n, k)` tensors (the Q8_0 decode is fused into the CPU
+  kernel's expression, so the values - not the bytes - are what a packer wants). One stacked pack per
+  matrix reproduces 64 separate packs byte for byte, so a layer costs ~2.5 s and 3 x 84 MB; 11 layers
+  is ~80 s and 2.86 GB, which the board's 14 GB spare covers.
+
+  Attaches `blk._npu_experts = (gate_plan, up_plan, down_plan)`; `_feed_forward` uses it for T == 1.
+  """
+  from tinygrad.runtime.ops_rockchip import _int8_padded_depth
+  dev = dev or Device["ROCKCHIP"]
+  count = 0
+  for blk in model.blk:
+    if not hasattr(blk, "ffn_gate_exps"): continue
+    if layers is not None and count >= layers: break
+    plans = []
+    for name, rows in (("ffn_gate_exps", 1), ("ffn_up_exps", 1), ("ffn_down_exps", 6)):
+      ew = getattr(blk, name)
+      w = ew.weight.numpy()                     # (64, n, k) f16
+      ne, n, k = w.shape
+      padded = _int8_padded_depth(k)
+      stacked = np.concatenate([w.reshape(ne * n, k).astype(np.float32),
+                                np.zeros((ne * n, padded - k), dtype=np.float32)], axis=1)
+      codes, scales = NL.pack_weight_int8(Tensor(stacked), "ROCKCHIP")
+      codes, scales = codes.realize(), scales.realize()
+      dev.sync(codes.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
+      plan = ExpertPlan(n, k, codes, scales, dev, rows=rows)
+      plan.program()          # compile now: a capture forbids it later (ALLOW_DEVICE_USAGE)
+      plans.append(plan)
+    blk._npu_experts = tuple(plans)
+    print(f"[npu-install] attached to blk id={id(blk)%10000}", flush=True)
+    count += 1
+  return count
