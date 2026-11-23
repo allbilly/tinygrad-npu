@@ -35,7 +35,29 @@ import npu_linear as NL   # _SUBMIT_REQUEST / _SYNC_REQUEST live there, not in o
 PAD64 = 64          # payload header: one fp32 scale, rounded up to 64 bytes
 
 
-def _source(n: int, k: int, padded: int, expert_bytes: int, offsets: list[int], orig: list[int], tasks: int,
+def _buf(t) -> object:
+  """The allocation behind a realized tensor.
+
+  tinygrad gives a `RockchipBuffer` for some tensors and a raw CPU address (an int) for views such as
+  the packed weight scales, so every address this module needs goes through these two accessors.
+  """
+  return t.uop.buffer._buf
+
+
+def _addr(t) -> int:
+  """CPU-mapped address (what the C program dereferences for the scales)."""
+  b = _buf(t)
+  return b if isinstance(b, int) else b.addr
+
+
+def _dma(t) -> int:
+  """Device address (what the NPU reads, e.g. the packed weights)."""
+  b = _buf(t)
+  if isinstance(b, int): raise TypeError("expected a RockchipBuffer for a device address, got an int")
+  return b.dma
+
+
+def _source(n: int, k: int, padded: int, expert_bytes: int, offsets: list[int], orig: list[int], tasks: int, rows: int,
             core_mask: int, subcores: tuple[tuple[int, int], ...], payload_size: int,
             planes_size: int, cmd_size: int) -> str:
   offs = ",".join(str(o) for o in offsets)
@@ -72,15 +94,21 @@ int moe_experts(void *args) {{
     eidx[t] = pos;
   }}
 
-  float mx = 0.0f;
-  for (int i = 0; i < {k}; i++) {{ float a = x[i]; if (a < 0.0f) a = -a; if (a > mx) mx = a; }}
-  float s = mx > 0.0f ? mx / 127.0f : 1.0f;
-  *sc = s;
-  for (int i = 0; i < {k}; i++) {{
-    float v = x[i] / s;
-    codes[i] = (signed char)(v < -127.0f ? -127 : (v > 127.0f ? 127 : (int)(v < 0.0f ? v - 0.5f : v + 0.5f)));
+  /* rows == 1: one activation shared by the six experts (gate/up). rows == 6: six activation rows,
+     one per expert (the down projection's input is each expert's own gated activation). */
+  for (int r = 0; r < {rows}; r++) {{
+    const float *xr = x + (long)r * {k};
+    signed char *cr = codes + (long)r * {padded};
+    float mx = 0.0f;
+    for (int i = 0; i < {k}; i++) {{ float a = xr[i]; if (a < 0.0f) a = -a; if (a > mx) mx = a; }}
+    float sr = mx > 0.0f ? mx / 127.0f : 1.0f;
+    sc[r] = sr;
+    for (int i = 0; i < {k}; i++) {{
+      float v = xr[i] / sr;
+      cr[i] = (signed char)(v < -127.0f ? -127 : (v > 127.0f ? 127 : (int)(v < 0.0f ? v - 0.5f : v + 0.5f)));
+    }}
+    for (int i = {k}; i < {padded}; i++) cr[i] = 0;
   }}
-  for (int i = {k}; i < {padded}; i++) codes[i] = 0;
 
   /* The patch is absolute, not additive: the body's original (expert-0) address is baked, and each
      call writes base + idx*stride. An additive patch would drift by idx*stride on every call, walking
@@ -106,7 +134,7 @@ int moe_experts(void *args) {{
 
   for (int e = 0; e < 6; e++)
     for (int j = 0; j < {n}; j++)
-      out[e * {n} + j] = (float)planes[e * {n} + j] * s * wsc[eidx[e] * {n} + j];
+      out[e * {n} + j] = (float)planes[e * {n} + j] * sc[{rows} == 1 ? 0 : e] * wsc[eidx[e] * {n} + j];
   return 0;
 }}
 """
@@ -115,18 +143,18 @@ int moe_experts(void *args) {{
 class ExpertPlan:
   """One compiled 6-expert NPU call for one (n, k) matrix of one layer."""
 
-  def __init__(self, n: int, k: int, codes: "Tensor", scales: "Tensor", dev: Device):
+  def __init__(self, n: int, k: int, codes: "Tensor", scales: "Tensor", dev: Device, rows: int = 1):
     from tinygrad.runtime.ops_rockchip import _int8_padded_depth
-    self.n, self.k = n, k
+    self.n, self.k, self.rows = n, k, rows
     self.padded = _int8_padded_depth(k)
     self.expert_bytes = n * self.padded
     self.dev = dev
     self.wsc = scales
-    self.payload = NL._payload_buffer(dev, 1, self.padded)
+    self.payload = NL._payload_buffer(dev, rows, self.padded)
     self.planes = NL._plane_buffer(dev, 1, n, 6, 0)
-    base = codes.uop.buffer._buf.dma
-    srcs = tuple((1, n, self.padded, self.payload.dma + PAD64, base, self.planes.dma + i * n * 4)
-                 for i in range(6))
+    base = _dma(codes)
+    srcs = tuple((1, n, self.padded, self.payload.dma + PAD64 + (i if rows > 1 else 0) * self.padded,
+                  base, self.planes.dma + i * n * 4) for i in range(6))
     self.cmd, self.task, self.tasks, self.core_mask, self.subcores, self.parts = \
         int8_task_plan_multi(dev, srcs)
     bodies = []
@@ -142,14 +170,14 @@ class ExpertPlan:
       _off, _w = self.parts[t % 6][t // 6]
       orig.append(base + _off * self.padded)
     if o * 8 > self.cmd.size: raise ValueError("offset table exceeds the command buffer")
-    src = _source(n, k, self.padded, self.expert_bytes, offs, orig, self.tasks, self.core_mask,
+    src = _source(n, k, self.padded, self.expert_bytes, offs, orig, self.tasks, rows, self.core_mask,
                   self.subcores, self.payload.size, self.planes.size, self.cmd.size)
     self._lib = None
     self._src = src
     params = (ctypes.c_uint64 * 9)(
       self.payload.addr, self.payload.meta.obj_addr,
       self.planes.addr, self.planes.meta.obj_addr,
-      self.wsc.uop.buffer._buf.addr, self.cmd.meta.obj_addr,
+      _addr(self.wsc), self.cmd.meta.obj_addr,
       self.cmd.addr, self.task.meta.obj_addr, dev.fd.fd)
     self.params = params
 

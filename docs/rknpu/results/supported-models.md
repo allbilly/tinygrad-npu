@@ -197,6 +197,22 @@ Cost model, measured: 33 calls/token x 0.317 ms = **10.5 ms of expert time again
 i.e. a step near 29 ms and ~34 tok/s, against the reference's 37.24. Still short by 1.1x, but the CPU
 path's own bound (31-36) is passed.
 
+* **Both projection variants are gated.** The down projection takes six *different* activation rows
+  (each expert's gated activation), so the payload carries six rows and every source's `lhs` points at
+  its own. Synthetic six-row activation, random permutation, real 1280x896 Q8_0 weights:
+
+```
+gate/up (rows=1, shared activation):  worst 1.297e-02, 0.317 ms/call
+down    (rows=6, per-expert rows):    worst 1.258e-02, 0.318 ms/call
+```
+
+**The one integration fact left**: `ExpertPlan.call` is a Python ctypes call, so inside the model's
+`@function` capture it would run once and freeze - the decode steps would reuse the first token's
+planes. It has to become a **PROGRAM UOp** with the output as a placeholder, exactly as
+`_FusedInt8Plan.__call__` does (`Tensor(UOp.alloc(...))` + `program.call(out, x, params)` +
+`Tensor(out.uop.after(call))`). That is ~20 lines mirroring `_fused_program`, and it is the last
+mechanism before the model hook.
+
 **What wiring needs, with its costs stated.** The plan needs a pre-packed 64-expert buffer per matrix,
 because packing the six selected experts per call would cost ~20 ms/token.
 
