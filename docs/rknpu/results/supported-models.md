@@ -16,7 +16,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **376.80 ms** (was 378.32) | 17.624 tok/s | 355.97 ms | 17.42 tok/s | **decode +1.2% ahead**; prefill -5.9% |
+| 3 | Qwen2.5-1.5B | **352.68 ms** (was 376.80) | 17.321 tok/s | 355.97 ms | 17.42 tok/s | **prefill +0.9% ahead**; decode -0.6%, the price of the aligned tile |
 | 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
@@ -710,6 +710,33 @@ a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The 
 recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
+
+## The fused gate/up's column tile now matches its consumer's split (Qwen2.5 prefill -24 ms)
+
+The gate/up fusion produces one GEMM and the FFN immediately slices it at the gate width. When the fused
+width exceeds one 12288-wide piece, that cut does not line up with the consumer's (Qwen2.5: 12288 + 5632
+for a 17920-wide GEMM split at 8960), so the pieces are cat'ed and sliced across the boundary and the two
+tiles are unbalanced:
+
+| tiling | gate/up calls (prefill) | time | wall |
+| --- | --- | --: | --: |
+| `TILE` (12288 + 5632) | `128_12288_1536` + `128_5632_1536` | 89.88 + 31.19 = 121.07 ms | 382.6 |
+| gate width (8960 + 8960) | `128_8960_1536` x2 | **94.95 ms** | **355.3** |
+
+`fuse_linears` sets `tile_width` on the fused Linear; `NPULinear` carries it as `self.tile`, used by the
+packer and every column loop. Two measured guards keep it from hurting anyone else:
+
+- **depth <= 2048**: deeper linears (Gemma2 2304, Phi3 3072) take the merged-column path, which requires
+  ONE weight and scales buffer covering every tile -- aligning breaks it outright (`w_scale has 9216
+  entries but the call needs 18432`).
+- **columns > 12288**: a gate/up that already fits one piece is faster as one call. Splitting
+  Qwen2-0.5B's 9728 into two 4864 tiles cost **141.62 -> 153.13 ms**.
+
+`generated_ids` identical to the pre-change runs on Qwen2.5-1.5B, Qwen2-0.5B and Gemma2-2B.
+
+Qwen2.5-1.5B is now the closest row on the board: **prefill 352.68** (354.95/352.68/352.26) against
+355.97, i.e. **0.9% ahead**, and decode **17.321** against 17.42, i.e. 0.6% behind -- the aligned tile
+costs ~1.5% of decode (17.593 on the old grid), which is what separates this row from a full flip.
 
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
