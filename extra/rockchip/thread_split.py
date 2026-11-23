@@ -140,6 +140,15 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   # The same accumulation in prefill has a token-major loop outside: disjoint iterations,
   # and the leading field is the captured token count.
   (re.compile(r"^r_\d+_896_6_40_32$"), 0),
+
+  # Gemma4 prefill: the explicit masked-softmax reductions, 1.72 s of a 2.38 s prefill (701.40 ms /
+  # 28 calls for the largest). The outer loop is the query position (128), `buf0` is zeroed inside
+  # each (query, kv, head) iteration, and the store is query-major, so partitioning the query loop is
+  # exact. Names are the sanitised form of `(start_pos+N)`: `(`->28, `+`->2B, `)`->29.
+  (re.compile(r"^r_128_2_64_4_4_28start_pos2B\d+29$"), 0),
+  (re.compile(r"^r_128_2_128_4_4_28start_pos2B\d+29$"), 0),
+  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_32_4$"), 0),
+  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_64_4$"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8

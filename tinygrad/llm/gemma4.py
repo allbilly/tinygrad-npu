@@ -48,12 +48,38 @@ def segment_embedding_entries(entries:dict, name:str, rows:int) -> dict:
   return result
 
 
+def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
+  """Fused causal attention for Gemma4's geometry, or None to use the explicit masked path.
+
+  `q` is (1,H,T,D) float, `kv` the whole fp16 cache (1,2,KVH,CAP,D), `end` the exclusive position of
+  the last query. Gemma4 scores at **1.0** (Q and K are per-head normalised) while the kernel bakes
+  1/sqrt(D), so q is pre-scaled by sqrt(D): one fp32 multiply, and (q*sqrt(D))·k * 1/sqrt(D) = q·k up
+  to the rounding of that multiply. The ids gate checks the result.
+  """
+  try:
+    from extra.rockchip.attn_native import attention as _attn, supported as _ok
+  except ImportError:
+    return None
+  tokens, capacity = q.shape[2], kv.shape[3]
+  if not isinstance(tokens, int) or not _ok(tokens, q.shape[1], kv.shape[2], q.shape[3], capacity):
+    return None
+  start = end - tokens if isinstance(end, int) else end - tokens
+  return _attn(q * math.sqrt(q.shape[3]), kv, start)
+
+
 class Gemma4Block(TransformerBlock):
   prepared_attention_compatible = False  # Generic prepared attention uses a different score scale.
   attention_score_scale = 1.0
-  # No prepared/native attention for this block: Q/K/V are normalised and the scale is 1.0, so the
-  # explicit masked softmax below is the reference path. These are the hooks the base block offers;
-  # None means "use that explicit path".
+  # The fused causal kernel handles the normalised Q/K/V at score scale 1.0 (see _native_attention);
+  # it returns None for any geometry it does not support, which falls back to the explicit masked
+  # softmax below. Sliding layers are safe here because their window (512) is not narrower than the
+  # cache capacity, so the causal mask is the whole mask.
+  # MEASURED AND REJECTED for this geometry. `attn_native` accepts (heads=8, kv_heads=1, dim=512)
+  # but the kernel always walks `capacity` keys: a 128-token prefill paid for 512 and measured
+  # 6767 ms against 2387 with the explicit path (2.8x slower), and decode was neutral across a 3+3
+  # (9.019 against 9.012, step 110.9 against 111.0). So both hooks stay None, and the explicit
+  # masked softmax below is the path. The kernel is the right tool for a geometry where the cache is
+  # full, which is why it wins on the 4B/2B.
   decode_attention = None
   prefill_attention = None
 
@@ -104,8 +130,10 @@ class Gemma4Block(TransformerBlock):
       assigned = Tensor(self.cache_kv.uop.after(store))
     end = start_pos+length
     if batch==1 and (attention:=(self.decode_attention if resolve(length==1) else self.prefill_attention)) is not None:
-      result = attention(q.float(),assigned,end).transpose(1,2).reshape(batch,length,-1)
-      return self.attn_output(result)
+      # A fused kernel may decline this geometry (heads < 4, a symbolic extent, a wider window than
+      # the cache); then fall through to the explicit masked path below instead of returning None.
+      fused = attention(q.float(),assigned,end)
+      if fused is not None: return self.attn_output(fused.transpose(1,2).reshape(batch,length,-1))
     k,v = assigned[0,:,:,:end,:],assigned[1,:,:,:end,:]
     if heads!=kv_heads:k,v = k.repeat_interleave(heads//kv_heads,dim=1),v.repeat_interleave(heads//kv_heads,dim=1)
     query = Tensor.arange(x.max_shape[1],dtype=dtypes.int).to(x.device)[:length]+Tensor(start_pos,device=x.device,dtype=dtypes.int)

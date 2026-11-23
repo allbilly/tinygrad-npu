@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **2387.59 ms** (2386.1/2387.6/2388.2) | **9.012 tok/s** (9.013/9.012/9.004) | 479.08 ms | 11.37 tok/s | **runs and is measured**: decode 1.26x off, prefill 5.0x off (explicit attention = 72% of it) |
+| 6 | Gemma4-E2B | **1123.29 ms** (1123.8/1122.2/1123.3) | **8.878 tok/s** (8.874/8.893/8.878) | 479.08 ms | 11.37 tok/s | runs and is measured; prefill 2.13x faster this turn (2387.6 -> 1123.3, ids identical), now 2.34x off prefill / 1.28x off decode |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -212,10 +212,33 @@ rockchip_linear_* (all GEMMs)        ~280 ms
 device submit                          270.8 ms
 ```
 
-The block sets `prefill_attention = decode_attention = None`, so attention runs as an explicit masked
-softmax with the score scale 1.0 (Gemma4 normalises Q, K and V). That is the next lever: the native
-attention kernel would have to accept scale 1.0 and the normalised V, which is why the reference marks
-this block `prepared_attention_compatible = False`.
+Two routes were measured for that 1.72 s, and only one works.
+
+**The fused kernel was rejected for this geometry.** `attn_native` accepts (heads=8, kv_heads=1,
+dim=512), and folding Gemma4's scale-1.0 scores into q (pre-scale by sqrt(D), since the kernel bakes
+1/sqrt(D)) makes it exact in principle. But the kernel always walks `capacity` keys while a prefill
+needs only `end`: a 128-token prompt paid for 512, and prefill measured **6767 ms against 2387** (2.8x
+slower); decode was neutral across a 3+3 (9.019 against 9.012). Both hooks stay None.
+
+**The reduction kernels were split instead.** The block's explicit softmax emits four reductions whose
+outer loop is the query position, with `buf0` zeroed inside each (query, kv, head) iteration and a
+query-major store, so partitioning that loop is exact. Four `THREAD_SPLIT_PATTERNS` entries in their
+sanitised name form (`(start_pos+N)` becomes `28start_pos2B<N>29`):
+
+```
+r_128_2_64_4_4_(start_pos+128)    700.86 -> 171.90 ms   (4.08x)
+r_8_32_(start_pos+128)_4_2_32_4   444.43 -> 125.09      (3.55x)
+r_128_2_128_4_4_(start_pos+128)   350.40 ->  85.99      (4.08x)
+r_8_32_(start_pos+128)_4_2_64_4   221.79 ->  62.08      (3.57x)
+prefill wall                     2385.5 -> 1106.7 ms   (ledger)
+official 3+3                     2387.59 -> 1123.29 ms  (1123.8/1122.2/1123.3), ids identical
+```
+
+Gemma4 is now 2.34x off on prefill (1123.29 against 479.08) and 1.28x off on decode, from 5.0x and
+1.26x. Caveat on the gate: with no Gemma preset in `SimpleTokenizer` the prompt is the synthetic
+fixture and its greedy output degenerates to one repeated token, so "ids identical" is weaker evidence
+than usual here; the correctness argument for the split is structural (per-iteration zeroing,
+query-major store) and the speedups are 3.5-4x on each row.
 
 **Known limitation:** `SimpleTokenizer` has no Gemma preset in either tree, so the bench falls back to
 its synthetic 127-token fixture. The timings above are unaffected (same shapes) but the generated text
