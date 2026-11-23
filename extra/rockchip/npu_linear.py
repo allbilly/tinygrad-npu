@@ -1841,7 +1841,7 @@ def fuse_linears(model) -> int:
             # ... and only when the fused width already exceeds one 12288-wide piece, which is where
             # the uneven cut (Qwen2.5: 12288 + 5632) costs: a gate/up that fits in one piece
             # (Qwen2-0.5B: 9728) is faster as one call, measured 141.62 -> 153.13 when split.
-            if parts[0].weight.shape[1] <= 2048 and node.ffn_gateup.weight.shape[0] > 12288:
+            if (parts[0].weight.shape[1] <= 2048 and 12288 < node.ffn_gateup.weight.shape[0] <= TILE):
                 node.ffn_gateup.tile_width = node._gateup_width
             for name in ("ffn_gate", "ffn_up"):
                 delattr(node, name)

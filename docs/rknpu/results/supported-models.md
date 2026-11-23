@@ -710,6 +710,40 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### Gemma4's prefill ledger, and why its gate/up is not aligned
+
+The pack failure that looked like a leaked IOVA was the **dual-grid pack**: Gemma4's gate/up is 32768
+wide, so packing both the aligned and the base grid doubled its largest allocation and
+`DRM_IOCTL_RKNPU_MEM_CREATE` returned `EFAULT` (with 12 GB of host RAM free and 200 MB allocations
+succeeding). The aligned tile is now gated to linears that fit one base tile (`columns <= TILE`), which
+keeps Qwen2.5's flip and lets Gemma4 pack.
+
+First Gemma4-E2B prefill ledger (128 tokens):
+
+| row | ms | calls |
+| --- | --: | --: |
+| gate/up tile 1 `128_12288_1536` | 120.86 | 35 |
+| down `64_1536_4096` | 103.87 | 82 |
+| attention `128_512` | 93.22 | 35 |
+| gate/up tile 2 `128_12096_1536` | 59.09 | 20 |
+| `E_32_512_3_4` (KV store / rope class) | 41.86 | 175 |
+| swiglu `128_12288` + `128_6144` | 38.17 + 14.34 | 20 + 15 |
+| `E_32_35_8_8_4_4` | **33.78** | **1** |
+| `E_128_6144_4` | 31.39 | 20 |
+| `128_1536_2048` | 27.25 | 43 |
+| **wall** | **680.7** | 1022 |
+
+Two findings:
+
+- **~110 ms is elementwise kernels**, one of them a *single* 33.78 ms call (`E_32_35_8_8_4_4`) -- the
+  largest single kernel on the board outside a GEMM or the attention.
+- **Aligning its gate/up is worse, not better**: with the aligned 16384-wide grid the wall is **740.1 ms**
+  (gate/up tile 1 181.78 over 55 calls, attention 125.48), so the base grid stays. The Qwen2.5 result
+  does not generalise to a gate/up wider than one base tile.
+
+Qwen2.5-1.5B re-measured after the gate: **352.01 ms / 17.595 tok/s**, i.e. still ahead on both phases
+(+1.1% / +1.0%).
+
 ### Board state: the blocked DSOCR submits leaked NPU IOVA
 
 The three blocked submits left the rknpu driver unable to map large buffers. Evidence, in order:
