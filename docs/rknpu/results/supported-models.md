@@ -105,6 +105,29 @@ Remaining: prefill is 6.4x off (3973.34 vs 617.63) and decode 1.5x off (24.93 vs
 in the expert GEMM's bandwidth: 241 MB of expert weights per token (3 x 1218560 B x 6 experts x 11
 layers) at 33.79 GB/s is 7.1 ms of the 26.85 ms reference step.
 
+### The prefill batch no longer needs a body per expert: 14 patched words, one fixed 192-task chain
+
+The blocker recorded as M289 was that a body bakes its `m`, which is the router's per-expert count and
+so cannot exist at capture time. `docs/rknpu/results/dsocr-npu/check_batch_patch.py` removes it:
+
+| step | result |
+| --- | --- |
+| emit all 192 bodies once at `m=1` (never executed as-is) | 108 words each, shape-independent |
+| patch, per body, the **14** registers `m` lives in | union over `m=1..51`; the m=1->2 diff misses `banks`, which sits in words 0 and 15 and moves at `m=13` |
+| patch the 3 addresses: lhs word **25**, weight word **34**, dst word **61** | derived by moving each address and diffing, not assumed |
+| one submit, 768 pairs over 64 experts (max 21/expert) | **5.306e-04** relative error vs float64 -- identical to the per-expert-emitted chain |
+| control: addresses patched, every body left at `m=1` | **1.572** -- the m patch is what does the work |
+| cost of the patched submit | **4.995 ms** median (4.983-5.032), against 5.26 for the emitted chain |
+
+So the chain's *shape* is fixed at capture time; only 17 words per body depend on the routing. The
+`m` formulas are the ones `_matmul_body` already writes (`(m<<16)|1`, `m`, `m*k/32`, `m*4`,
+`(-3m)&0xfffffff`, `m-1`, `m<<4`, `m*64`, and `((12-banks)<<4)|banks`).
+
+That makes the remaining build a program, not an algorithm: one C function per layer that reads the
+pairs and counts from CPU buffers, gathers into the tight `(k/8,m,8)` layout at prefix-sum offsets,
+patches, submits gate/up, runs swiglu, gathers the down input, submits down, and scatters with the
+router's probs -- 33 submits at ~5 ms is ~165 ms of MoE for the whole prefill.
+
 ### The NPU expert route is viable: 0.145 ms/call when captured
 
 The CPU bound (below) says no CPU expert body reaches 37.24. The NPU route was measured before being
