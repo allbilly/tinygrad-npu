@@ -275,6 +275,41 @@ the NPU wants - while two 8192-wide calls split 3 ways into a ragged 2731 per co
 the price of an efficient tile width.** Removing it without that cost requires both tiles to write
 into one output buffer (a device-level change to the captured program), not a graph or kernel edit.
 
+### The next Phi3 step: merge the two column tiles into one submit (designed, not landed)
+
+The 23.4 ms is `Tensor.cat(pieces, dim=1)` in `NPULinear.__call__` (`extra/rockchip/npu_linear.py`,
+the `for col in range(0, n, width)` loop), because a 16384-wide fused gate/up becomes a 12288 tile and
+a 4096 tile with separate output buffers. The tree already has the mechanism to avoid it:
+`int8_task_plan_multi` (`tinygrad/runtime/ops_rockchip.py:270`) puts several INT8 matmuls in **one
+submit**, takes `(m, n, k, lhs_dma, rhs_dma, out_dma)` per source, allows a different `n` per source,
+and its docstring states the contract - "callers that want one buffer must give disjoint column
+ranges. Parity is column-for-column". The `m_rows == 2*m` branch in `_FusedInt8Plan.__init__` already
+uses it with per-task output offsets.
+
+Three changes, no arithmetic change at all (same per-row quantisation over the full K, same per-tile
+GEMM, same dequantise order - only the addresses move):
+
+1. `_FusedKey` gains `out_stride` (default `n`) and `cols: tuple[tuple[int, int, int], ...]` =
+   `(dst_col, plane_base, scale_base)` per column tile.
+2. `_FusedInt8Plan` builds `int8_task_plan_multi` with one source per column tile
+   (`out_dma = self.out.dma + plane_base*m*4`, weight `+ col*k`) and allocates the plane buffer at the
+   merged width (`_plane_buffer(dev, rows_total, n_total, ...)`).
+3. `_fused_source`'s dequantise loops iterate `cols` and write with `out_stride` as the row stride
+   (today they use `key.n`, which is per-tile).
+
+Gate before any model run: build both paths on one real activation - two `packed_matmul_int8_fused`
+calls plus `cat` versus the merged call - and require **bitwise equality**. Then ids, then the 3+3.
+Expected: the 23.4 ms copy disappears and one submit per layer is saved (`int8_task_plan_multi`'s
+docstring measures the fixed cost at 0.92 ms/submit), so Phi3's 761.79 ms should land near 738 ms,
+i.e. ahead of 748.45 on prefill while decode stays ahead.
+
+Why it was not landed in this turn: it is a device-task change, and this project's own notes record
+that an invalid submit is what reboots this board (`RKNPU: soft reset, num: 6`), so it is not worth
+landing without the bitwise gate above. The alternative - returning the two pieces and K-splitting the
+down GEMM - would avoid the copy too, but each half would take its own activation scale, i.e. it is a
+numerics change (the same class as the DeepSeekOCR int8 bodies, which held ids), and it needs a
+K-range entry point on `NPULinear`.
+
 ### The K-split, kept as the rejected alternative
 
 The instructed change (m=128 over two accumulated K tiles instead of two m=64 passes) was implemented
