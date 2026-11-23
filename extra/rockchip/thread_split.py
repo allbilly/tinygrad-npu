@@ -111,6 +111,12 @@ THREAD_SPLIT: dict[str, int] = {
 # the dumped source (loop 0 = 16 heads, stores indexed by it) before being listed here.
 THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   (re.compile(r"^E_16_\d+_64_2$"), 0),
+  # Qwen3.5-4B prefill: the leading `\d{3}` is the sequence extent (captured as 113, prefill 128).
+  # Measured in the 4B prefill ledger at 186.79 ms (24 calls) and 50.82 ms (8 calls); both split on
+  # the position loop, which each iteration owns (the row accumulator hoists into the part function,
+  # as r_16_32_4 does). `\d{3,}` keeps the decode shapes E_8_32_4_4 off these patterns.
+  (re.compile(r"^E_\d{3,}_8_32_4_4$"), 0),
+  (re.compile(r"^E_\d{3,}_16_64_4$"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8

@@ -7,7 +7,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
-| 2 | Qwen3.5-4B | 1428.98 ms | **6.679 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +13% |
+| 2 | Qwen3.5-4B | **1333.24 ms** | **6.570 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +5.6% |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
@@ -61,7 +61,13 @@ Gemma2, and the fused head argmax applies to every model with a tiled output.
    win. `dump_sources.py` dumps a model's sources (it must set `CACHELEVEL=0`, or the disk cache means
    nothing compiles and the dump is empty).
 
-   **Names that embed a capture-time extent need patterns, not names.** On Qwen3-VL the prefill
+   **Names that embed a capture-time extent need patterns, not names.** This applies to whole
+   families, not one kernel: on the 4B the two largest unsplit prefill rows were
+   `E_128_8_32_4_4` (186.79 ms, 24 calls) and `E_128_16_64_4` (50.82, 8 calls), dumped as
+   `E_113_...` because the capture happened at start_pos 113. Patterns `^E_\d{3,}_8_32_4_4$` and
+   `^E_\d{3,}_16_64_4$` took them to 47.43 and 12.84 ms, 4B prefill 1481.6 -> 1274.5 ms in the
+   ledger and 1428.98 -> **1333.24 ms** officially (reference 1263.09), with the 4B gate 8/8 and
+   the 0.8B unchanged (356.66 / 31.20, ids identical). On Qwen3-VL the prefill
    instance is `E_16_128_64_2`, the decode one `E_16_64_2` and the next capture `E_16_113_64_2`, so
    an exact-name table could never fire and the row stayed serial forever at 27.74 ms of a 384.6 ms
    prefill. `THREAD_SPLIT_PATTERNS` now matches `^E_16_\d+_64_2$`: the row went 27.74 -> 5.31 ms and
