@@ -133,6 +133,11 @@ THREAD_SPLIT: dict[str, int] = {
   # ONE call. Store base = (Lidx18<<5) + alu319 + (Lidx17<<8) + (Lidx16*35840), so each outer iteration
   # owns a disjoint 35840-element block and the split is exact.
   "E_32_35_8_8_4_4": 0,
+  # Gemma4's PLE/side residual: `out = x + ((a+b+c)/scale)*gate` over Lidx0(32) x Lidx1(512), 41.86 ms
+  # in 175 calls. Store base = Lidx0*6144 + Lidx1*3, and its +1536/+3072/+4608 offsets mean an INNER
+  # partition would overlap (Lidx1=128 writes up to 4994, inside the next partition), so the split must
+  # take the outer Lidx0 loop, which owns a disjoint 6144-block.
+  "E_32_512_3_4": 0,
   # Qwen2.5-1.5B (hidden 1536, 12 heads, 2 kv heads): 56.5 ms of serial elementwise kernels on a
   # 404 ms prefill. Store rules read off its dumped sources.
   "E_128_4480_4": 0,       # qkv select/concat: store at Lidx0*17920 + Lidx1*4, so a token owns its row.
