@@ -710,6 +710,35 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## DeepSeekOCR: the 64-expert batched chain works, and its cost model reaches the reference
+
+The fp16 six-expert submit is proven but per-token submission costs ~2.1 s of prefill. The reference's
+617 ms needs expert-major batching, and its riskiest unknown was the geometry: one chain over all 64
+experts, each body with its own row count. `check_expert_batch.py` proves it on the real Q8_0 weights:
+
+```
+pairs 768 over 64 experts, max rows/expert 21
+chain: 192 tasks, core mask 7
+worst relative error over 64 experts: 5.306e-04
+one 64-expert submit: median 5.257 ms
+```
+
+Three things had to be right and each was isolated:
+
+- bodies are grouped **by core** (`bodies[core*64 + e]`), matching `_encode_task_chain`'s contiguous
+  `tasks//3` per core; with every expert at m=1 it passed at 5.096e-04 first, which validated the
+  grouping, the word-34 patch and the per-expert addresses;
+- the lhs layout is `(k/8, m, 8)` -- the identity only at m == 1, which is why the six-expert check
+  never needed it;
+- lhs and output blocks are **tight in m**, so per-expert offsets are prefix sums; padding a block to
+  the widest expert reads it at the wrong stride (that was the 1.9 relative error).
+
+Cost model: 5.257 ms per matrix is 147 MB of expert weights at **28 GB/s**, i.e. the DRAM floor. Three
+matrices x 11 layers = 4.85 GB -> **~173 ms of expert GEMMs** for a 128-token prefill, against the
+3973 ms that row takes today and the reference's 617 ms. What is left is the gather/scatter of 768 rows
+per matrix per layer (~0.3 ms each on the CPU) and the model's own dense work, both of which the row
+already pays.
+
 ## Qwen3-0.6B's decode is at its floors too: the gap is per-call, not per-row
 
 Attributed with `probe_decode_sites.py` (28 layers, 119 fused calls/step):
