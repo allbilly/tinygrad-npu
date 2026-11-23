@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
+| 6 | Gemma4-E2B | **659.99 ms** (was 709.37) | 10.354 tok/s | 479.08 ms | 11.37 tok/s | the aligned gate/up tile took 49 ms off prefill; still 1.38x on prefill, 1.10x on decode |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
 | 3 | Qwen2.5-1.5B | **351.57 / 351.89 ms** (was 376.80) | **17.597 / 17.614 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +1.2%, decode +1.1% |
@@ -725,6 +725,9 @@ lookup miss and surfaced as `NPULinear.prepare() was not called`.
 | 2 | 351.89 (351.89 / 351.86 / 352.36) | 17.614 |
 | reference | 355.97 | 17.42 |
 | | **+1.2% ahead** | **+1.1% ahead** |
+
+Gemma4-E2B also gets an aligned tile under the same rule (depth 2048, fused gate/up wider than 12288):
+**709.37 -> 659.99 ms** prefill, decode 10.321 -> 10.354.
 
 `generated_ids` identical to the previous run. Extra memory is one more copy of the aligned linear's
 weights (Qwen2.5's gate/up, 27.5 MB per layer). Only linears with depth <= 2048 *and* a fused gate/up
