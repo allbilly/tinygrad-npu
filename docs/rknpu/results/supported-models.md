@@ -15,9 +15,12 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
-| 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
+| 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
+| 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
+| 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
+| 9 | TinyLlama-1.1B | downloading | — | 235.18 ms | 27.04 tok/s | GGUF arriving (wget, resumable) |
 
-Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
+Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
 splits at load and this port had no branch for - the same split as the reference's loader, added inline
 (note: Spark GGUFs share the layout but still fail earlier, on a per-layer `head_count_kv` list).
@@ -668,17 +671,31 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
-## Blocked on the user: four checkpoints are not on this machine
+## The four absent checkpoints: fetched, not blocked
 
-Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B and Qwen2-0.5B are four of the twelve and have no file here
-(`ls checkpoints | grep -iE "tinyllama|qwen3-0.6|qwen2.5-1.5"` is empty). They need to be fetched
-before those rows can be measured; nothing in this tree blocks them (the archs are llama/qwen2
-relatives that the generic loader handles).
+All four are on disk or arriving, fetched with `hf download`/`wget` against the official Q8_0 repos;
+none needs anything from the user:
+
+| model | repo | file | size | state |
+| --- | --- | --- | --: | --- |
+| Qwen3-0.6B | `Qwen/Qwen3-0.6B-GGUF` | `Qwen3-0.6B-Q8_0.gguf` | 639 MB | measured |
+| Qwen2-0.5B | `Qwen/Qwen2-0.5B-Instruct-GGUF` | `qwen2-0_5b-instruct-q8_0.gguf` | 531 MB | measured |
+| Qwen2.5-1.5B | `Qwen/Qwen2.5-1.5B-Instruct-GGUF` | `qwen2.5-1.5b-instruct-q8_0.gguf` | 1.89 GB | measured |
+| TinyLlama-1.1B | `TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF` | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf` | ~1.1 GB | downloading (wget, resumable) |
+
+Two notes from the fetch, for the next person: `hf download` failed on the two larger files with
+`peer closed connection` after 1-5 retries while the two small ones succeeded, so `wget -c` against
+`/resolve/main/` was used instead; and all three fetched models measure **behind on both phases**
+(prefill 12-20%, decode 3-16%), so they are rows to optimise, not rows that arrive ahead.
 
 ## Next
 
-- Qwen3-VL-2B prefill is 5% behind: check whether its prefill elementwise names are missing from
-  `THREAD_SPLIT` (the 2B/0.8B pattern) before touching anything else.
-- DeepSeekOCR-3B fails graph verification on an `EXPAND`; that is a loader/graph bug, not a tuning one.
-- Gemma4-E2B and Phi3-3.8B need their GGUF key layouts understood (`ple.layers`, `ffn_gate`).
+- **Qwen3-0.6B / Qwen2.5-1.5B / Qwen2-0.5B**: all three share a prefill gap (12-20%) that the larger
+  models do not have; their decode gaps are 3-16%. Same lever order as elsewhere: prefill ledger first.
+- **DeepSeekOCR-3B**: the NPU expert path is fast (35.4 tok/s) but its int8 per-row tiles give ~4e-3 per
+  projection, which is coherent at one layer and compounds to broken text at eleven - it needs an fp16
+  expert GEMM (or another precision fix) before that row can be claimed.
+- **Qwen3-VL-2B**: decode -0.3% at its own harness; within the cross-process spread, needs a paired
+  ref/ours/ours/ref run to be quoted as parity rather than a gap.
+- **Gemma4-E2B**: prefill 1.48x off, dominated by NPU submit time and the gate/up column tiles.
 - Four of the twelve are not on disk, so they cannot be measured here.
