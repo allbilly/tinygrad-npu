@@ -673,6 +673,33 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## Two attempts at the cache-sized costs, both measured and rejected
+
+**A concrete-offset KV store** (`kv_store_native.py`, a C program that writes only the `T` rows with
+`pos` as a runtime scalar, following `attn_native`'s program pattern). Its self-test is bitwise against
+the reference store on four geometries (T=128 at pos 0 and 300, T=1 at pos 191, 16 blocks/dim 128), and
+the model-level gate is bitwise too (`check_logits.py` refstore vs native: `e4a3e892a5cdfedd` both).
+Measured, it is a wash:
+
+| model | reference store | concrete-offset store |
+| --- | --: | --: |
+| Qwen3-0.6B | 194.23 | 193.26 |
+| TinyLlama | 236.64 | 235.43 |
+| Qwen2-0.5B | 143.41 | 145.04 |
+
+so it was reverted. The reason is in its own numbers: the masked write costs 4.32 ms because it
+*iterates* the whole cache, not because it stores more -- a targeted copy writes the same 262144
+elements and saves only the iteration, about 1 ms, while the 1-element `pos` input adds a kernel per
+layer. The 4.3 ms ablation figure is a removal of the store entirely (with its ordering edge), not
+something a better copy can recover.
+
+**A Newton-refined reciprocal for the swiglu's `g / d`.** Two `vrecps` steps leave ~1e-7 relative error,
+comfortably below the 1/127 int8 quantisation the row immediately goes through, and it replaces a
+10-14 cycle `fdiv v4f32` with four instructions. Measured on TinyLlama's prefill: swiglu **18.70 ->
+22.18 ms**, i.e. 19% *slower*, so clang's vector divide wins on this core and the row was reverted.
+The swiglu is at its floor: 1.18 ns/element, ~10 cycles per 4-lane iteration of exp2 polynomial plus
+the divide.
+
 ## The fp32 KV cache: 1.6x the kernel, and a decode cost that made it a net loss (reverted)
 
 The attention kernel converted every K/V lane group fp16->fp32 (`fcvtl`), one extra instruction per
