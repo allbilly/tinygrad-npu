@@ -689,9 +689,20 @@ cache-resident, so the re-read cost the change was meant to remove was not there
 and four output accumulators cost registers. Reverted (`extra/rockchip/attn.c` restored, gate kept at
 `docs/rknpu/results/attn-port/check_tile.py`).
 
-Two things this establishes: the attention is **compute-bound** (3.3 GFLOP/s serial, ~7 with the pool),
-not memory-bound, so closing it needs fewer instructions per MAC - fp16 arithmetic or the NPU's QK/PV -
-not better locality.
+A second attempt unrolled the QK dot into two accumulators (breaking the 4-cycle FMA latency chain) and
+the PV loop by 8 (bit-exact, accumulation stays in memory):
+
+```
+geometry                  max rel err   old      new      ratio
+qwen3-0.6b               9.28e-08      10.29    10.28    1.00x
+qwen3-0.6b pos=64        5.04e-07      20.48    20.44    1.00x
+tinyllama                7.22e-08      11.76    11.96    0.98x
+```
+
+No win either (the +7% seen mid-way was a broken PV variant that simply wrote less). So the attention is
+not latency- or locality-limited at this instruction mix: it sits at ~1 instruction per MAC, and only a
+narrower instruction - fp16 multiply with fp32 accumulation (`vfmlalq_low/high_f16`, ~2x) or the NPU's
+QK/PV - changes that. Both changes were reverted; the probe numbers stand as the bound.
 
 ## The six behind rows: what the ledgers say can close them
 
