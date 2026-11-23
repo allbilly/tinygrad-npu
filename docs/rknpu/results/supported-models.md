@@ -197,11 +197,23 @@ Cost model, measured: 33 calls/token x 0.317 ms = **10.5 ms of expert time again
 i.e. a step near 29 ms and ~34 tok/s, against the reference's 37.24. Still short by 1.1x, but the CPU
 path's own bound (31-36) is passed.
 
-**What wiring needs, with its cost stated**: the plan needs a pre-packed 64-expert buffer per matrix,
-because packing the six selected experts per call would cost ~20 ms/token. 64 experts x
-(1.38 + 1.38 + 1.31) MB x 11 layers = **2.86 GB** of packed weights, plus the pack time at load
-(~0.5-1 min per matrix geometry in the tests here, i.e. tens of minutes for 33 matrices unless it is
-pooled or generated faster). That is the remaining engineering, not a measurement question.
+**What wiring needs, with its costs stated.** The plan needs a pre-packed 64-expert buffer per matrix,
+because packing the six selected experts per call would cost ~20 ms/token.
+
+* **Memory**: 64 experts x (1.38 + 1.38 + 1.31) MB x 11 layers = **2.86 GB**. The board reports 15 GB
+  total and **14 GB available**, so model (3.4 GB) + packed (2.86 GB) = 6.3 GB fits.
+* **Load time**: packing one expert at a time (as the gates here do) would be tens of minutes for 33
+  matrices. The fix is one `pack_weight_int8` per matrix over the *stacked* 64 experts
+  (`64*896` output rows, whose tile is exactly the contiguous 64-expert layout the patch assumes), with
+  the Q8_0 -> float dequantise done in numpy per matrix (~352 MB transient). That is ~33 calls of
+  ~1-2 s instead of 2112 calls.
+* **A second chain variant for the down projection**: its six experts take six *different* activation
+  rows, so the payload carries six rows and each source's `lhs` differs - `int8_task_plan_multi` already
+  takes `lhs` per source, so this is a parameter of the emitter, not a new mechanism.
+* **The model hook**: `_feed_forward` for `T == 1` (decode), with prefill left on the CPU path because
+  the plan is m=1.
+
+That is the remaining engineering, not a measurement question.
 
 ### The CPU bound, and why the reference cannot be matched there
 
