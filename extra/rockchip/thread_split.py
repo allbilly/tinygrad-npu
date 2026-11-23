@@ -48,6 +48,16 @@ THREAD_SPLIT: dict[str, int] = {
   "r_32_16_4_32_4": 0,     # Lidx1(32); buf0[4] accumulator hoists into <name>_part, so no race
   "E_393216_3": 0,         # 393216 iterations, disjoint 3-element groups; bitwise A/B passed
 
+  # Phi3-3.8B prefill host rows: 135.4 ms of a 826.9 ms prefill in five kernels, each verified on its
+  # dumped source to store through the split loop variable (E_32_1024_4_3 stride 12288 * Lidx0,
+  # E_32_128_48_2_2 Lidx1<<9, E_128_4096_4 Lidx0<<14, E_32_128_48_2 Lidx0*12288, r_128_768_4 owns
+  # val0[Lidx1] with its buf0 accumulator hoisted). None carries start_pos in its name.
+  "E_32_1024_4_3": 0,
+  "E_32_128_48_2_2": 0,
+  "E_128_4096_4": 0,
+  "r_128_768_4": 0,
+  "E_32_128_48_2": 0,
+
   # Decode kernels. Every entry below was measured on its own captured source by
   # docs/rknpu/results/split-bench/bench_kernel.py, which compiles the source bare and through this
   # transform, times both ABBA in one process, and requires the outputs to be bitwise equal. None of

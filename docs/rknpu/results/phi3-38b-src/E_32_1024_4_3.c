@@ -1,0 +1,64 @@
+typedef float float4 __attribute__((aligned(4),ext_vector_type(4)));
+void E_32_1024_4_3(unsigned char* restrict args_32) {
+  unsigned long val0 = (*(((unsigned long*)(args_32))+0));
+  unsigned long val1 = (*(((unsigned long*)(args_32))+1));
+  unsigned long val2 = (*(((unsigned long*)(args_32))+2));
+  unsigned long val3 = (*(((unsigned long*)(args_32))+3));
+  for (int Lidx0 = 0; Lidx0 < 32; Lidx0++) {
+    float4 val4 = (*((float4*)((((float*)(val2))+(Lidx0<<2)))));
+    for (int Lidx1 = 0; Lidx1 < 1024; Lidx1++) {
+      int alu0 = (Lidx1*12);
+      unsigned char val5 = (*(((unsigned char*)(val3))+(alu0+1)));
+      unsigned char val6 = (*(((unsigned char*)(val3))+(alu0+10)));
+      unsigned char val7 = (*(((unsigned char*)(val3))+(alu0+11)));
+      unsigned char val8 = (*(((unsigned char*)(val3))+(alu0+2)));
+      unsigned char val9 = (*(((unsigned char*)(val3))+(alu0+3)));
+      unsigned char val10 = (*(((unsigned char*)(val3))+(alu0+4)));
+      unsigned char val11 = (*(((unsigned char*)(val3))+(alu0+5)));
+      unsigned char val12 = (*(((unsigned char*)(val3))+(alu0+6)));
+      unsigned char val13 = (*(((unsigned char*)(val3))+(alu0+7)));
+      unsigned char val14 = (*(((unsigned char*)(val3))+(alu0+8)));
+      unsigned char val15 = (*(((unsigned char*)(val3))+(alu0+9)));
+      unsigned char val16 = (*(((unsigned char*)(val3))+alu0));
+      int alu1 = ((Lidx0*12288)+(Lidx1*3));
+      int alu2 = (alu1+1);
+      float val17 = (*(((float*)(val1))+alu2));
+      int alu3 = (alu1+2);
+      float val18 = (*(((float*)(val1))+alu3));
+      int alu4 = (alu1+3072);
+      float val19 = (*(((float*)(val1))+alu4));
+      int alu5 = (alu1+3073);
+      float val20 = (*(((float*)(val1))+alu5));
+      int alu6 = (alu1+3074);
+      float val21 = (*(((float*)(val1))+alu6));
+      int alu7 = (alu1+6144);
+      float val22 = (*(((float*)(val1))+alu7));
+      int alu8 = (alu1+6145);
+      float val23 = (*(((float*)(val1))+alu8));
+      int alu9 = (alu1+6146);
+      float val24 = (*(((float*)(val1))+alu9));
+      int alu10 = (alu1+9216);
+      float val25 = (*(((float*)(val1))+alu10));
+      int alu11 = (alu1+9217);
+      float val26 = (*(((float*)(val1))+alu11));
+      int alu12 = (alu1+9218);
+      float val27 = (*(((float*)(val1))+alu12));
+      float val28 = (*(((float*)(val1))+alu1));
+      float cast0 = ((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val10))+(((unsigned int)(val11))<<8u)+(((unsigned int)(val12))<<16u)+(((unsigned int)(val13))<<24u))))))));
+      float cast1 = ((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val14))+(((unsigned int)(val15))<<8u)+(((unsigned int)(val6))<<16u)+(((unsigned int)(val7))<<24u))))))));
+      float cast2 = ((float)(((__fp16)(__builtin_bit_cast(float, (unsigned int)((((unsigned int)(val16))+(((unsigned int)(val5))<<8u)+(((unsigned int)(val8))<<16u)+(((unsigned int)(val9))<<24u))))))));
+      *(((float*)(val0))+alu2) = ((val17/val4[0])*cast0);
+      *(((float*)(val0))+alu3) = ((val18/val4[0])*cast1);
+      *(((float*)(val0))+alu4) = ((val19/val4[1])*cast2);
+      *(((float*)(val0))+alu5) = ((val20/val4[1])*cast0);
+      *(((float*)(val0))+alu6) = ((val21/val4[1])*cast1);
+      *(((float*)(val0))+alu7) = ((val22/val4[2])*cast2);
+      *(((float*)(val0))+alu8) = ((val23/val4[2])*cast0);
+      *(((float*)(val0))+alu9) = ((val24/val4[2])*cast1);
+      *(((float*)(val0))+alu10) = ((val25/val4[3])*cast2);
+      *(((float*)(val0))+alu11) = ((val26/val4[3])*cast0);
+      *(((float*)(val0))+alu12) = ((val27/val4[3])*cast1);
+      *(((float*)(val0))+alu1) = ((val28/val4[0])*cast2);
+    }
+  }
+}

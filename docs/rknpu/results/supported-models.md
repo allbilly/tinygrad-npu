@@ -14,7 +14,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | 43363.6 ms | **6.829 tok/s** | 617.63 ms | 37.24 tok/s | **3.6x faster** than before, still 5.5x off (per-expert scalar FF) |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
-| 10 | Phi3-3.8B | 824.91 ms (trials 824.1 / 826.5 / 824.9, stable) | **7.690 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +10% is structural (`m=64` at k>2048) |
+| 10 | Phi3-3.8B | **766.44 ms** (trials 766.0 / 766.6 / 766.4) | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +2.4% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
 Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
@@ -143,7 +143,30 @@ read NPU 300 MHz, CPU 2208000) against our pinned ones.
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
 5. **CBUF banks**: shipped rule for m=1,k=4096; neutral at k=2048/1024/3584, so do not chase it.
 
-## Phi3 prefill: the K-split was built, measured and rejected
+## Phi3 prefill: the host rows were the gap, not the row split
+
+The K-split was rejected (below), and the ledger then showed where the time actually was: **five host
+kernels worth 135.4 ms** of an 826.9 ms prefill, none of them named with `start_pos`, all storing
+through their outer loop variable:
+
+| kernel | before | after | store index |
+| --- | --: | --: | --- |
+| `E_32_1024_4_3` | 37.35 | **11.84** | `Lidx0*12288 + Lidx1*3` |
+| `E_32_128_48_2_2` | 32.22 | **17.49** | `... + (Lidx1<<9) + ...` |
+| `E_128_4096_4` | 23.38 | 23.36 | `Lidx0<<14` (transform fires, row does not move: 8 MB written at 0.35 GB/s) |
+| `r_128_768_4` | 22.73 | **6.95** | owns `val0[Lidx1]`, `buf0` hoisted |
+| `E_32_128_48_2` | 19.71 | **8.40** | `... + Lidx0*12288` |
+
+```
+prefill ledger  842.7 -> 780.8 ms
+official 3+3    TTFT 826.87 -> 766.44 ms   (trials 766.0 / 766.6 / 766.4)
+decode          7.691 tok/s (reference 7.68)
+ids             identical to the pre-change build
+```
+
+Phi3 is now +2.4% on prefill (was +10%) and at parity on decode.
+
+### The K-split, kept as the rejected alternative
 
 The instructed change (m=128 over two accumulated K tiles instead of two m=64 passes) was implemented
 narrowly: 3072 splits **symmetrically** into two 1536-deep tiles sharing one per-row scale, both halves
