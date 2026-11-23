@@ -177,10 +177,31 @@ semantics, reproducible in 8 lines of C:
 for (int k = 0; k < 6; k++) { int pos = 0; for (int i = 0; i < 64; i++) if (perm[i] == 58+k) { pos = i; break; } eidx[k] = pos; }
 ```
 
-What remains is C generation and wiring: a fused program that computes those six indices, quantises
-once, rebuilds and patches word 34 of the 18 command-buffer bodies, submits once and dequantises six
-planes with `w_scale[idx*n + j]`; then the `ExpertWeights.__call__` wiring, gated on the CPU kernel's
-arithmetic (3e-3 above) and then ids.
+* **The fused program works end to end.** `extra/rockchip/moe_npu.py` emits one C function per (n, k)
+  that computes the six indices, quantises the activation once, patches the 18 command-buffer bodies,
+  submits once and dequantises six planes. Gated on a synthetic permutation/activation against float64:
+
+```
+rule experts for a random permutation: [10, 28, 1, 15, 16, 31]
+per-slot relative error: 9.61e-03, 1.14e-02, 9.54e-03, 1.19e-02, 1.30e-02, 9.28e-03
+worst 1.297e-02, per call 0.317 ms
+```
+
+One defect this gate caught: the patch was **additive**, so the second call added `idx*stride` on top of
+an already-patched word, walking the address out of range and blocking each later submit on its 6 s
+timeout (the first call's values were correct, so the error bound passed while every call cost 6400 ms).
+The patch is now absolute - the expert-0 address is baked per body and each call writes
+`base + idx*stride` - and the errno is returned and checked, so a failure is loud instead of slow.
+
+Cost model, measured: 33 calls/token x 0.317 ms = **10.5 ms of expert time against the CPU's 21.6**,
+i.e. a step near 29 ms and ~34 tok/s, against the reference's 37.24. Still short by 1.1x, but the CPU
+path's own bound (31-36) is passed.
+
+**What wiring needs, with its cost stated**: the plan needs a pre-packed 64-expert buffer per matrix,
+because packing the six selected experts per call would cost ~20 ms/token. 64 experts x
+(1.38 + 1.38 + 1.31) MB x 11 layers = **2.86 GB** of packed weights, plus the pack time at load
+(~0.5-1 min per matrix geometry in the tests here, i.e. tens of minutes for 33 matrices unless it is
+pooled or generated faster). That is the remaining engineering, not a measurement question.
 
 ### The CPU bound, and why the reference cannot be matched there
 
