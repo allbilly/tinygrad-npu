@@ -400,7 +400,7 @@ def _noop_source(src: str, name: str) -> str | None:
   return src[:body_open + 1] + f"\n  (void){m.group('arg')};\n" + src[body_close:]
 
 
-def transform(src: str) -> str:
+def transform(src: str, split_only: bool = False) -> str:
   # Idempotent: a source that already carries the pool dispatch must never be wrapped again. The
   # wrapper declares `static void NAME_part(...)`, so `_part` is the marker; the dispatcher itself
   # is called through a baked address, not by the `rk_run` symbol.
@@ -422,7 +422,7 @@ def transform(src: str) -> str:
     if replaced is not None:
       MOE_HITS[key] = MOE_HITS.get(key, 0) + 1
       out = replaced
-  if WORD_LOAD and key in WORD_LOAD_KERNELS:
+  if WORD_LOAD and key in WORD_LOAD_KERNELS and not split_only:
     out = word_loads(out)
   if key in NOOP:
     replaced = _noop_source(out, key)

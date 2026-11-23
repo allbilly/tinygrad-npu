@@ -281,6 +281,35 @@ def _wl_program(ast, dev: str):
   _wl_log(f"loaded at 0x{prg.buf.buf:x}")
   return prg
 
+# The four-way CPU kernels (`THREAD_SPLIT`) are applied inside `ClangCompiler.compile_cached`, but a
+# kernel that the replay inlines into its own C never goes through that function -- it is copied out of
+# the capture with the binary from `ast.src[3]`. So their split, which the table says they are supposed
+# to have, never ran in this path: on TinyLlama's 128-token prefill `E_32_512_4_4` (12.37 ms),
+# `r_128_512_4` (10.33) and `E_65536_4` (6.20) ran serially, 28.9 ms of a 262 ms prefill. This rewrites
+# the source with the split only (the word-load pass stays off), compiles it, and hands the call site
+# the new address. Splits partition disjoint output ranges, so the result is bitwise; the model-level
+# gate is `docs/rknpu/results/attn-port/check_logits.py`.
+SPLIT_IN_REPLAY = True
+split_stats: dict[str, object] = {"seen": 0, "rewritten": 0, "by_name": {}}
+_split_cache: dict[tuple, object] = {}
+
+
+def _split_program(ast, dev: str):
+  """Split-rewritten program for `ast`, or None when the split table does not cover it."""
+  from tinygrad.device import Device
+  from tinygrad.renderer import TinyELF
+  import thread_split as TS
+  src = ast.src[2].arg
+  out = TS.transform(src, split_only=True)
+  if out == src: return None
+  d = Device[dev]
+  obj = d.compiler.compile(out)
+  sig = tuple((p.arg.name, p.arg.addrspace, p.dtype, p._shape) for p in ast.kernel_params)
+  target = getattr(ast.arg, "target", None) or getattr(d, "target", None)
+  elf = TinyELF(obj, ast.src[0].arg.function_name, target, sig, ast.key)
+  return d.runtime(elf)
+
+
 def build(linear, inputs):
   """Return a Compiled for this (linear, input set) or raise Unsupported."""
   stats["linear"] += 1
@@ -420,6 +449,17 @@ def build(linear, inputs):
         if addr is None:
           _probe_rt(rt)
           raise Unsupported("no code address")
+        if SPLIT_IN_REPLAY:
+          _nm = getattr(getattr(ast.src[0], "arg", None), "function_name", "<none>")
+          _key = (_nm, __import__("hashlib").sha256(ast.src[2].arg.encode()).hexdigest()[:16])
+          if _key not in _split_cache:
+            _split_cache[_key] = _split_program(ast, c.device if isinstance(c.device, str) else c.device[0])
+            split_stats["seen"] = int(split_stats["seen"]) + 1
+            if _split_cache[_key] is not None:
+              split_stats["rewritten"] = int(split_stats["rewritten"]) + 1
+              split_stats["by_name"][_nm] = split_stats["by_name"].get(_nm, 0) + 1
+          _sp = _split_cache[_key]
+          if _sp is not None: addr = _sp.buf.buf
         wl_names.add(getattr(getattr(ast.src[0], "arg", None), "function_name", "<none>"))
         if WORD_LOAD_IN_REPLAY and wl_stats.get("seen", 0) < 0:
           wl_stats["seen"] = wl_stats.get("seen", 0) + 1
