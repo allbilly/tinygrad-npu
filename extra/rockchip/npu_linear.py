@@ -1375,6 +1375,11 @@ class NPULinear:
         self.layer_index = _LAYER_SEQ[0]; _LAYER_SEQ[0] += 1
         self.weight, self.bias = linear.weight, linear.bias
         self.columns, self.depth = self.weight.shape
+        # Column tile width, TILE by default. A fused gate/up sets it to the gate width so the tile
+        # boundary coincides with the split its consumer makes: otherwise the two pieces have to be
+        # cat'ed and then sliced across that boundary, which tinygrad lowers into a select that reads
+        # BOTH pieces for every element (Qwen2.5's E_128_4480_4: 21.83 ms, 611 MB at 28 GB/s).
+        self.tile = getattr(linear, "tile_width", TILE)
         self.packed: list[tuple[int, int, Tensor, Tensor]] = []
         self.device = "ROCKCHIP"
 
@@ -1386,8 +1391,8 @@ class NPULinear:
         # Reserve what a k=4096 split would allocate, unconditionally: enabling the split must not
         # move the device allocator (M150).
         _build_reserve(_device(self.device))
-        for c0 in range(0, self.columns, TILE):
-            n = min(TILE, self.columns - c0)
+        for c0 in range(0, self.columns, self.tile):
+            n = min(self.tile, self.columns - c0)
             for k0 in range(0, self.depth, K_TILE):
                 k = min(K_TILE, self.depth - k0)
                 tile = self.weight[c0:c0 + n, k0:k0 + k].contiguous()
@@ -1528,9 +1533,9 @@ class NPULinear:
         # splits tiles into 12288-wide pieces, and a fused tile can end in a narrow tail (12352 ->
         # 12288 + 64) that cannot take a 128-row task. Requiring all pieces keeps the merge only
         # where every call supports it; decode (m=1) never reaches this.
-        _piece_w = [min(12288, min(TILE, self.columns - c0) - col)
-                    for c0 in range(0, self.columns, TILE)
-                    for col in range(0, min(TILE, self.columns - c0), 12288)]
+        _piece_w = [min(12288, min(self.tile, self.columns - c0) - col)
+                    for c0 in range(0, self.columns, self.tile)
+                    for col in range(0, min(self.tile, self.columns - c0), 12288)]
         merge = (2 * row_tile if (rows == 2 * row_tile and _piece_w
                                   and all(len(_matmul_parts(row_tile, w, k_max, 3, True)) == 3
                                           for w in _piece_w)) else 0)
@@ -1543,9 +1548,9 @@ class NPULinear:
             # this was measured on - one packed K tile, one column group, prefill - where the tile's
             # output column equals its weight column. Bitwise against the two-call-plus-cat path
             # (docs/rknpu/results/phi3-cols/check_cols.py).
-            _cols = [(c0 + col, min(width, min(TILE, self.columns - c0) - col))
-                     for c0 in range(0, self.columns, TILE)
-                     for col in range(0, min(TILE, self.columns - c0), width)]
+            _cols = [(c0 + col, min(width, min(self.tile, self.columns - c0) - col))
+                     for c0 in range(0, self.columns, self.tile)
+                     for col in range(0, min(self.tile, self.columns - c0), width)]
             _one_k = [e for e in self.packed if e[0] == 0]
             # `int8_task_plan_multi` builds one chain over 3 cores, so EVERY tile must split 3 ways.
             # A narrow tail cannot: the 4B's fused qkv+gate is 12352 = 12288 + 64, and a 64-wide
@@ -1573,8 +1578,8 @@ class NPULinear:
                     cores=CORES_OVERRIDE.get(max(w for _c, w in _cols), 3)))
                 continue
             pieces = []
-            for c0 in range(0, self.columns, TILE):
-                n = min(TILE, self.columns - c0)
+            for c0 in range(0, self.columns, self.tile):
+                n = min(self.tile, self.columns - c0)
                 for col in range(0, n, width):
                     w2 = min(width, n - col)
                     acc = None
@@ -1819,6 +1824,16 @@ def fuse_linears(model) -> int:
             parts = [node.ffn_gate, node.ffn_up]
             node._gateup_width = parts[0].weight.shape[0]
             node.ffn_gateup = _cat_linears(parts)
+            # Tile the fused GEMM at the gate width so `[..., :w]` and `[..., w:]` are each one piece.
+            # Only where the merged-column path cannot apply anyway: that path needs ONE weight and
+            # scales buffer covering every tile (`len(_one_k) == 1`), and it requires `merge`, i.e.
+            # rows == 2*row_tile, which for depth <= 2048 means 256 rows and never happens at a
+            # 128-token prefill. Deeper linears (Gemma2 2304, Phi3 3072) keep the old grid.
+            # ... and only when the fused width already exceeds one 12288-wide piece, which is where
+            # the uneven cut (Qwen2.5: 12288 + 5632) costs: a gate/up that fits in one piece
+            # (Qwen2-0.5B: 9728) is faster as one call, measured 141.62 -> 153.13 when split.
+            if parts[0].weight.shape[1] <= 2048 and node.ffn_gateup.weight.shape[0] > 12288:
+                node.ffn_gateup.tile_width = node._gateup_width
             for name in ("ffn_gate", "ffn_up"):
                 delattr(node, name)
             count += 1
