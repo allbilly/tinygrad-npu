@@ -102,6 +102,32 @@ Remaining: prefill is 6.4x off (3973.34 vs 617.63) and decode 1.5x off (24.93 vs
 in the expert GEMM's bandwidth: 241 MB of expert weights per token (3 x 1218560 B x 6 experts x 11
 layers) at 33.79 GB/s is 7.1 ms of the 26.85 ms reference step.
 
+### The NPU expert route is viable: 0.145 ms/call when captured
+
+The CPU bound (below) says no CPU expert body reaches 37.24. The NPU route was measured before being
+built, and the first number was wrong in the instructive way:
+
+```
+eager call      2.90 ms/call  -> projected 96 ms/token vs 21.64 on CPU  ("NPU loses 4.4x")
+captured call   0.145 ms/call -> projected 4.81 ms/token                ("NPU wins 4.5x")
+```
+
+The 2.90 ms was graph construction that the model never pays (the counters showed submit at 67 us and
+the rest host-side), i.e. the identical isolated-vs-in-model error this project has recorded before.
+Measured through a `TinyJit`, with the weight padded to a legal INT8 depth (k=1280 -> 1536, 896 ->
+1024, exactly as `NPULinear.prepare` does), the expert shapes cost **0.145-0.146 ms** per call with 3
+tasks and a 67 us submit.
+
+So the route is worth building, and its cost model is: 33 calls/token (22 gate/up + 11 down) if each
+call covers one expert, or 33 *submits* if the six selected experts ride one `int8_task_plan_multi`
+chain. The second is the design, because 6 separate submits would add ~5x67 us per call
+(3 x 11 x 6 = 198 ioctls/token, ~13 ms). What remains to build:
+
+1. a Q8_0 -> int8-tile packer for all 64 experts at load (per-row scales, the NPU's `w_scale` form);
+2. a submit whose task body's weight word is patched from the runtime expert index (the C program
+   already reads those indices for the CPU kernel, so the selection stays on the device);
+3. wiring `ExpertWeights.__call__` to it for this model, gated on the CPU kernel's arithmetic.
+
 ### The CPU bound, and why the reference cannot be matched there
 
 Five routes were measured and ruled out before concluding the experts have to move:
