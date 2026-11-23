@@ -15,8 +15,8 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
-| 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
-| 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
+| 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
+| 3 | Qwen2.5-1.5B | **384.55 ms** (383.51/384.55/385.30) | 16.97 tok/s | 355.97 ms | 17.42 tok/s | prefill -8.0% (was -17.3%) after four split kernels; decode -2.6%, within spread |
 | 11 | Qwen2-0.5B | **143.41 ms** (143.47/143.41/143.33) | 41.40 tok/s (41.397/41.319/41.225) | 141.62 ms | 48.78 tok/s | prefill -1.3% (was -12.2%) after five split kernels; decode -15.1%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **236.64 ms** today (238.07/236.35/236.64), best arm 235.32; pre-change tree 258.23 same session | 25.46 tok/s (25.510/25.479/25.437) | 235.18 ms | 27.04 tok/s | prefill -0.6% at today's level and **-7.2% vs its own pre-change tree**; -5.9% decode; projects +4.0% at the recorded level (labelled projection) |
 
@@ -838,8 +838,8 @@ reference gets its edge by putting QK/PV on the NPU (its own note: NPU 15.85 + C
 
 | model | wall | top rows (ms) | reference | gap | what the gap is |
 | --- | --: | --- | --: | --: | --- |
-| Qwen3-0.6B | 234.9 | attn 72.49, gate/up 38.80, 4096x1024 21.94, down 17.90, E_8_128 13.55, swiglu 13.30, submit 62.1 | 184.83 | -50 | attn is 31% of it; a perfect NPU attention (50.27) gives -22 → 213, still 15% off the *published* cell, and ahead of every arm the reference itself re-measured (247.6-271.6) |
-| Qwen2.5-1.5B | 410.5 | gate/up tile1 91.08, down 69.57, attn 54.01, swiglu 37.00, gate/up tile2 31.27, E_128_4480 23.11, submit 178.3 (43%) | 355.97 | -54.5 | device submit is 43% of the wall; the second gate/up tile is a ragged 5632 (2.9x first tile's time for 2.2x its width). Decode is already at parity: ledger 58.25 ms/step vs the reference's 57.4 |
+| Qwen3-0.6B | 227.6 -> 199.2 | attn 68.4, gate/up 37.1, 4096x1024 21.9, down 17.5, swiglu 13.2; 44.1 ms of serial elementwise kernels (now ~15) | 184.83 | -50 | now -5.1% (recorded 194.23); attention is 34% of what is left, and the published cell is unreachable while the reference's own arms read 247.6-271.6 |
+| Qwen2.5-1.5B | 410.3 -> ~377 | gate/up 92.4, down 71.7, attn 51.2, swiglu 37.0, gate/up tile2 33.2; 56.5 ms of serial elementwise kernels (now ~23) | 355.97 | -54.5 | now -8.0% (recorded 384.55); device submit remains ~43% of the wall and the ragged 5632 tile is still there. Decode -2.6% |
 | Qwen2-0.5B | 160.9 -> 148.5 | gate/up 40.1, attn 33.8, down 20.7, swiglu 17.4, and 16.0 ms of serial elementwise kernels (now 5.1) | 141.62 | -22 | now -1.3% (recorded 143.41): 10.9 ms of it was unsplit kernels; what remains is attention 33.8 and the 896 -> 1024 padded read |
 | TinyLlama-1.1B | 258.9 -> 237.9 | attn 62.1, gate/up 61.7, down 31.1, swiglu 18.7, submit 97.0, and 21.2 ms of it was unsplit elementwise kernels (now 11.4) | 235.18 | -9 | **23.7 ms of prefill work removed by two bitwise changes** (paired 4/4); projects to ~219.7 at the recorded level, blocked only by the prefill level drift |
 | Gemma4-E2B | 713.1 | gate/up tiles 120.72 + 59.87, down 101.31, attn 99.64, swiglu 37.30, submit 265.0 | 479.08 | -234 | device-bound: submit 265 + the three GEMM classes |
