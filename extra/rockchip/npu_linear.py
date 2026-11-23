@@ -1516,8 +1516,14 @@ class NPULinear:
             # tile is one part, which the chain reads as a missing core (IndexError). Those keep the
             # two-call path; their copy is 32 KB, not 8 MB.
             _task_m = 64 if (part.shape[0] > 64 and self.depth > 2048) else part.shape[0]
-            _ok_parts = all(len(_matmul_parts(_task_m, w, min(self.depth, K_TILE), 3, True)) == 3
-                            for _c, w in _cols)
+            # the plan's k is the padded tile depth (a 256-deep side projection runs as 512), so the
+            # guard must ask about that depth, not the source depth
+            _k_plan = _int8_padded_depth(min(self.depth, K_TILE))
+            try:
+              _ok_parts = all(len(_matmul_parts(_task_m, w, _k_plan, 3, True)) == 3
+                              for _c, w in _cols)
+            except ValueError:
+              _ok_parts = False
             # Only where it was measured to win: the row-halves merge (`merge`) is the geometry that
             # gained 25 ms on Phi3 and held the 4B. At k<=2048 no row merge applies and the 2B read
             # 472.1 against 467.6 on the old path, so those keep two calls.
