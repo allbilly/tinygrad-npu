@@ -8,7 +8,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
 | 2 | Qwen3.5-4B | **1250.72 ms** (trials 1553 / 1245 / 1251, 5 warm-ups) | **6.703 tok/s** | 1263.09 ms | 6.48 tok/s | **both ahead** |
-| 6 | Gemma4-E2B | **625.06 ms** (624.70/625.06/626.63; was 650.42) | 10.347 tok/s | 479.08 ms | 11.37 tok/s | prefill -30.5% after two split rows (embedding gather 33.78 -> 8.31, PLE residual 41.86 -> 35.97), both with identical ids; decode -9.0% |
+| 6 | Gemma4-E2B | **593.85 ms** (593.85/594.36/593.79; was 625.06) | 10.585 tok/s | 479.08 ms | 11.37 tok/s | prefill -24.0% after the two-pointer swiglu removed the gate/up cat (E_128_6144_4, 31.39 ms); decode -6.9% |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
@@ -16,7 +16,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **351.57 / 351.89 ms** (was 376.80) | **17.597 / 17.614 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +1.2%, decode +1.1% |
+| 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
 | 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
@@ -752,6 +752,27 @@ Two findings:
   **625.06 ms** (624.70 / 625.06 / 626.63) against 650.42, with `generated_ids` identical.
 
 Gemma4's row is therefore **659.99 -> 625.06 ms** across the two splits (-5.3%), decode 10.313 -> 10.347.
+
+### The two-pointer swiglu: the gate/up cat was removable after all
+
+`E_128_6144_4` (31.39 ms) was not elementwise work: it was the **cat of Gemma4's three gate/up column
+tiles** (12288 + 12096 + 192 = 24576), needed only because the native swiglu wanted one contiguous
+`(..., 2*half)` buffer. Two changes remove it:
+
+1. the fused gate/up is now tiled at the **gate width** whenever that is at most one base tile (Gemma4
+   12288, Qwen2.5 8960), so the two halves ARE the two tiles;
+2. `swiglu_native.gated2(gate, up)` takes the halves as separate pointers -- bitwise against `gated` at
+   128x12288, 128x8960 and 128x5632 (0.000e+00 difference) -- and `NPULinear.__call__(x, split_at=w)`
+   hands them over when `w` falls on a tile boundary, returning `None` (and a normal call) otherwise.
+
+| model | before | after | reference |
+| --- | --: | --: | --: |
+| Qwen2.5-1.5B | 352.01 | **333.13** (332.58/333.36/333.13) | 355.97 -> **+6.4% ahead** |
+| Gemma4-E2B | 625.06 | **593.85** (593.85/594.36/593.79) | 479.08 -> -24.0% |
+
+`generated_ids` identical to the pre-run on both. Packing both grids for a linear wider than one base
+tile doubles its footprint past the NPU's IOVA space (that EFAULT again), so wide linears keep the aligned
+grid alone.
 - **Aligning its gate/up is worse, not better**: with the aligned 16384-wide grid the wall is **740.1 ms**
   (gate/up tile 1 181.78 over 55 calls, attention 125.48), so the base grid stays. The Qwen2.5 result
   does not generalise to a gate/up wider than one base tile.

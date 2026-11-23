@@ -65,6 +65,31 @@ def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
   return supported is not None and supported(gateup, half)
 
 
+def _swiglu2_module():
+  try:
+    from extra.rockchip.swiglu_native import gated2, supported2
+  except ImportError:
+    try:
+      from swiglu_native import gated2, supported2
+    except ImportError:
+      return None, None
+  return gated2, supported2
+
+
+def _swiglu2_ok(gate:Tensor, up:Tensor, config:TransformerConfig) -> bool:
+  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
+          and config.swiglu_up_bias == 0.0 and config.situ is None):
+    return False
+  gated2, supported2 = _swiglu2_module()
+  return supported2 is not None and supported2(gate, up)
+
+
+def _swiglu2_gated(gate:Tensor, up:Tensor) -> Tensor:
+  gated2, _ = _swiglu2_module()
+  if gated2 is None: raise RuntimeError("native swiglu2 module disappeared between the check and the call")
+  return gated2(gate, up)
+
+
 def _swiglu_gated(gateup:Tensor, half:int) -> Tensor:
   gated, _ = _swiglu_native_module()
   if gated is None: raise RuntimeError("native swiglu module disappeared between the check and the call")
@@ -490,6 +515,16 @@ class FFNBlock:
         if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
         out = out + shexp
       return out
+    if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False):
+      # The fused gate/up is tiled at the gate width, so its two halves are already separate pieces:
+      # take them directly instead of cat'ing a 2*half-wide buffer and slicing it back (Gemma4's cat is
+      # E_128_6144_4, 31.39 ms of a 625 ms prefill; Qwen2.5's is E_128_8960_2, 21.95 ms of 352).
+      split = self.ffn_gateup(x, split_at=self._gateup_width)
+      if split is not None:
+        g, u = split
+        if SWIGLU_NATIVE and _swiglu2_ok(g, u, self.config):
+          return self.ffn_down(_swiglu2_gated(g, u))
+        return self.ffn_down(gated_activation(g, u, self.config))
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
       # m==1, one NPU submit instead of two. Exact: weight scales are per output row.

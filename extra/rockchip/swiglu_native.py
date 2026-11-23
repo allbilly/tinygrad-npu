@@ -62,6 +62,17 @@ static inline F4 sw_exp2(F4 x) {
   y = x < -150 ? (F4)0 : y;
   return nan ? (F4)__builtin_nanf("") : y;
 }
+/* One row, float4 indices [j0, j1): the same expression `sw_row` runs over all of them. */
+static inline void sw_row_range(int row, int half, float *out, const float *in, int j0, int j1) {
+  const F4 *gate = (const F4 *)(in + (long)row * 2 * half);
+  const F4 *up = (const F4 *)(in + (long)row * 2 * half + half);
+  F4 *dst = (F4 *)(out + (long)row * half);
+  for (int j = j0; j < j1; j++) {
+    F4 g = gate[j];
+    F4 d = (F4)1.0f + sw_exp2(g * (F4)-1.4426950216293335f);
+    dst[j] = (g / d) * up[j];
+  }
+}
 /* One row: gate and up are halves of one contiguous row of 2*half floats. */
 static inline void sw_row(int row, int half, float *out, const float *in) {
   const F4 *gate = (const F4 *)(in + (long)row * 2 * half);
@@ -92,14 +103,22 @@ void {name}(void *args) {{
   for (int row = 0; row < {rows}; row++) sw_row(row, {half}, out, in);
 }}"""
     else:
+        # A single row cannot be split by row (all four helpers would run the same full loop and
+        # three would idle), and the measured cost of that is 26 us per decode call against the
+        # prefill kernel's 1.2 ns/element. Split the float4 lane loop instead: each helper owns a
+        # disjoint slice of `half/4` and every element's arithmetic is untouched, so it is bitwise.
+        nvec = max(1, half // 4)
+        loop = (f"  for (int j = {nvec} * group / {THREADS}; j < {nvec} * (group + 1) / {THREADS}; j++)\n"
+                f"    sw_row_range(0, {half}, out, in, j * 4, (j + 1) * 4);"
+                if rows < THREADS else
+                f"  for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)\n"
+                f"    sw_row(row, {half}, out, in);")
         body = _MATH + _POOL + f"""
 static void {name}_part(void **ctx, int unused, int group) {{
   (void)unused;
   float *out = (float *)ctx[0];
   const float *in = (const float *)ctx[1];
-  for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)
-    sw_row(row, {half}, out, in);
-}}
+{loop}}}
 void {name}(void *args) {{
   void *ctx[2];
   ctx[0] = *(void **)args;
@@ -164,6 +183,114 @@ def supported(x: Tensor, half: int) -> bool:
     return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
             and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
             and r is not None and 1 <= r <= 512 and (r >= THREADS or single_ok))
+
+
+_MATH2 = r"""
+typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));
+typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));
+/* the same exp2 `_MATH` uses, and the same `(g / d) * up` per lane */
+static inline F4 sw2_exp2(F4 x) {
+  I4 nan = x != x;
+  F4 safe = ((x == (F4)__builtin_inff()) | (x == (F4)-__builtin_inff()) | nan) ? (F4)0 : x;
+  I4 q = __builtin_convertvector(safe + (safe < 0 ? (F4)-.5f : (F4).5f), I4), q1 = q >> 1;
+  F4 s = safe - __builtin_convertvector(q, F4);
+  F4 y = ((((((((((((0.00015359208919107914f*s)+0.0013392627006396651f)*s)+0.009618384763598442f)*s)
+      +0.055503472685813904f)*s)+0.24022644758224487f)*s)+0.6931471824645996f)*s)+1.0f)
+      * __builtin_bit_cast(F4, (q1+127)<<23) * __builtin_bit_cast(F4, (q-q1+127)<<23);
+  y = x >= 128 ? (F4)__builtin_inff() : y;
+  y = x < -150 ? (F4)0 : y;
+  return nan ? (F4)__builtin_nanf("") : y;
+}
+static void sw2_row(int row, int half, float *out, const float *gate, const float *up) {
+  const F4 *g4 = (const F4 *)(gate + (long)row * half);
+  const F4 *u4 = (const F4 *)(up + (long)row * half);
+  F4 *dst = (F4 *)(out + (long)row * half);
+  for (int j = 0; j < half / 4; j++) {
+    F4 g = g4[j];
+    F4 d = (F4)1.0f + sw2_exp2(g * (F4)-1.4426950216293335f);
+    dst[j] = (g / d) * u4[j];
+  }
+}
+"""
+
+_POOL2 = """
+typedef void sw2_fn(void **, int, int);
+typedef int sw2_dispatch(sw2_fn *, void **, int);
+"""
+
+
+def _build2(rows: int, half: int) -> UOp:
+  """gate and up in their own buffers, so the caller never has to cat them into one."""
+  name = f"rockchip_swiglu2_{rows}_{half}"
+  addr = _pool_addr() if rows >= THREADS else None
+  if addr is None:
+    body = _MATH2 + f"""
+void {name}(void *args) {{
+  float *out = *(float **)args;
+  const float *gate = *((const float **)args + 1);
+  const float *up = *((const float **)args + 2);
+  for (int row = 0; row < {rows}; row++) sw2_row(row, {half}, out, gate, up);
+}}"""
+  else:
+    body = _MATH2 + _POOL2 + f"""
+static void {name}_part(void **ctx, int unused, int group) {{
+  (void)unused;
+  float *out = (float *)ctx[0];
+  const float *gate = (const float *)ctx[1];
+  const float *up = (const float *)ctx[2];
+  for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)
+    sw2_row(row, {half}, out, gate, up);
+}}
+void {name}(void *args) {{
+  void *ctx[3];
+  ctx[0] = *(void **)args;
+  ctx[1] = *((void **)args + 1);
+  ctx[2] = *((void **)args + 2);
+  volatile unsigned long t[2];
+  t[0] = {addr}ULL >> 32; t[1] = {addr}ULL & 0xFFFFFFFFULL;
+  sw2_dispatch *fp = (sw2_dispatch *)((t[0] << 32) | t[1]);
+  if (fp({name}_part, ctx, {THREADS}) != 0)
+    for (int g = 0; g < {THREADS}; g++) {name}_part(ctx, 0, g);
+}}"""
+  renderer = _renderer()
+  out = UOp.placeholder((rows * half,), dtypes.float, 0)
+  ga = UOp.placeholder((rows * half,), dtypes.float, 1)
+  up = UOp.placeholder((rows * half,), dtypes.float, 2)
+  sink = UOp.sink(out, ga, up, arg=KernelInfo(name))
+  info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2))
+  return UOp(Ops.PROGRAM, arg=info,
+             src=(sink, UOp(Ops.LINEAR, src=(out, ga, up)),
+                  UOp(Ops.SOURCE, arg=body),
+                  UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(body))))
+
+
+_PROGRAMS2: dict[tuple[int, int], UOp] = {}
+
+
+def _program2(rows: int, half: int) -> UOp:
+  key = (rows, half)
+  if (prog := _PROGRAMS2.get(key)) is None:
+    _PROGRAMS2[key] = prog = _build2(rows, half)
+  return prog
+
+
+def supported2(gate: Tensor, up: Tensor) -> bool:
+  if gate.shape != up.shape or gate.dtype is not dtypes.float or gate.device != "CPU": return False
+  half = gate.shape[-1]
+  if not isinstance(half, int) or half <= 0 or half % 4: return False
+  rows = _rows(gate, half)
+  return rows is not None and 1 <= rows <= 512 and rows >= THREADS
+
+
+def gated2(gate: Tensor, up: Tensor) -> Tensor:
+  """silu(gate) * up with the two halves in their own buffers -- bitwise with `gated`."""
+  if not supported2(gate, up):
+    raise ValueError(f"native swiglu2 needs two contiguous fp32 CPU tensors, got {gate.shape} {up.shape}")
+  half, lead, rows = gate.shape[-1], gate.shape[:-1], _rows(gate, gate.shape[-1])
+  out = Tensor.empty(rows * half, device="CPU", dtype=dtypes.float).custom_kernel(
+      gate.contiguous().reshape(rows * half), up.contiguous().reshape(rows * half),
+      fxn=lambda o, g, u: _program2(rows, half))[0]
+  return out.reshape(*lead, half)
 
 
 def gated(gateup: Tensor, half: int) -> Tensor:

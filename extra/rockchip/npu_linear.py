@@ -1369,6 +1369,8 @@ def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor
 class NPULinear:
     #: `__call__` takes an optional residual and adds it inside the dequantise (model.py's `project`).
     accepts_residual = True
+    #: `__call__(x, split_at=w)` returns the two halves when `w` falls on a column-tile boundary.
+    accepts_split = True
     """Drop-in nn.Linear replacement; weights packed once, rows, columns and K tiled."""
 
     def __init__(self, linear: nn.Linear):
@@ -1380,6 +1382,7 @@ class NPULinear:
         # cat'ed and then sliced across that boundary, which tinygrad lowers into a select that reads
         # BOTH pieces for every element (Qwen2.5's E_128_4480_4: 21.83 ms, 611 MB at 28 GB/s).
         self.tile = getattr(linear, "tile_width", TILE)
+        self.grids = [self.tile]
         # (grid, c0, k0, codes, scales): an aligned tile packs BOTH the aligned grid (prefill) and
         # the TILE grid (decode, which was measured 1.5% faster), so the lookup must know which.
         self.packed: list[tuple[int, int, int, Tensor, Tensor]] = []
@@ -1393,7 +1396,12 @@ class NPULinear:
         # Reserve what a k=4096 split would allocate, unconditionally: enabling the split must not
         # move the device allocator (M150).
         _build_reserve(_device(self.device))
-        grids = sorted({self.tile, TILE}) if (self.tile != TILE and not SPLIT_PROBE) else [self.tile]
+        # Both grids only when the linear fits ONE base tile: then the decode grid is a second, small
+        # entry. A wider linear (Gemma4's 24576-wide gate/up) keeps the aligned grid alone -- packing
+        # both doubled its footprint past the NPU's IOVA space (DRM_IOCTL_RKNPU_MEM_CREATE, EFAULT).
+        grids = (sorted({self.tile, TILE}) if (self.tile != TILE and not SPLIT_PROBE and self.columns <= TILE)
+                 else [self.tile])
+        self.grids = grids
         for grid in grids:
          for c0 in range(0, self.columns, grid):
             n = min(grid, self.columns - c0)
@@ -1506,7 +1514,7 @@ class NPULinear:
         return idx if dbg is None else (idx, logits, best, gidx)
 
 
-    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None, split_at: int | None = None) -> Tensor:
         shape = x.shape
         # One contiguous (rows, depth) view for the whole call: the fused INT8 path bakes the
         # row and K offsets into the kernel instead of materialising a strided tile.
@@ -1516,7 +1524,7 @@ class NPULinear:
         # (17.593 against 17.321 tok/s on Qwen2.5). Both grids are packed.
         # The grid is the packed-entry key, so it must be one of the two the packer used -- not a
         # width clamped to the columns.
-        tile = self.tile if rows > 1 else TILE
+        tile = self.tile if rows > 1 else (TILE if TILE in self.grids else self.tile)
         # `residual` is the block's stream, fused into the dequantise of the plan that produces the
         # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
         # graph adds the dequantised partials and folding the residual into the last one changes the
@@ -1682,6 +1690,20 @@ class NPULinear:
             # splits the capture into its own segment (5931 calls/step, 83.7 ms of python between
             # segments) and adds ten E_8128_3 copies. The N-way select is the cheaper shape.
             out_rows.append(Tensor.cat(*pieces, dim=1) if len(pieces) > 1 else pieces[0])
+        if split_at is not None:
+            # A fused gate/up is consumed as two halves; when the tile boundary IS that split, hand the
+            # halves over directly so the cat (and its 24576-wide pass) never exists. Otherwise `None`,
+            # and the caller makes a normal call.
+            acc, cut = 0, None
+            if len(out_rows) == 1 and len(pieces) > 1:
+                for i, pc in enumerate(pieces):
+                    acc += pc.shape[1]
+                    if acc == split_at: cut = i + 1; break
+            if cut is None: return None
+            left = Tensor.cat(*pieces[:cut], dim=1) if cut > 1 else pieces[0]
+            right = Tensor.cat(*pieces[cut:], dim=1) if len(pieces) - cut > 1 else pieces[cut]
+            lead = shape[:-1]
+            return (left.reshape(*lead, split_at), right.reshape(*lead, self.columns - split_at))
         out = Tensor.cat(*out_rows, dim=0) if len(out_rows) > 1 else out_rows[0]
         out = out.reshape(*shape[:-1], self.columns)
         if self.bias is not None: out = out + self.bias
@@ -1841,7 +1863,8 @@ def fuse_linears(model) -> int:
             # ... and only when the fused width already exceeds one 12288-wide piece, which is where
             # the uneven cut (Qwen2.5: 12288 + 5632) costs: a gate/up that fits in one piece
             # (Qwen2-0.5B: 9728) is faster as one call, measured 141.62 -> 153.13 when split.
-            if (parts[0].weight.shape[1] <= 2048 and 12288 < node.ffn_gateup.weight.shape[0] <= TILE):
+            if (parts[0].weight.shape[1] <= 2048 and node.ffn_gateup.weight.shape[0] > 12288
+                    and node._gateup_width <= TILE):
                 node.ffn_gateup.tile_width = node._gateup_width
             for name in ("ffn_gate", "ffn_up"):
                 delattr(node, name)
