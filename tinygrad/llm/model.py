@@ -460,10 +460,17 @@ class FFNBlock:
             ar.reshape(1, 1, ne).cast(route_scores.dtype).expand(route_scores.shape))
         perm_f = perm_buf.reshape(-1).float()
         xf = x.reshape(-1).float()   # the plan's placeholder is fp32
-        g = g_plan.call_graph(xf, perm_f)
-        u = u_plan.call_graph(xf, perm_f)
-        act = gated_activation(g.reshape(1, 1, -1, g.shape[-1]), u.reshape(1, 1, -1, u.shape[-1]), self.config)
-        x_down = d_plan.call_graph(act.reshape(-1), perm_f)
+        # All three projections on the NPU. A bisection with only the gate on the NPU still degraded the
+        # text ("by hand, one at a time, one at a time ... the the histo"), so the culprit is the index
+        # path, not up or down.
+        NPU_PARTS = "gud"
+        g = g_plan.call_graph(xf, perm_f) if "g" in NPU_PARTS else self.ffn_gate_exps(sel, h)
+        u = u_plan.call_graph(xf, perm_f) if "u" in NPU_PARTS else self.ffn_up_exps(sel, h)
+        # the plan returns (6*hidden,) flat and the CPU path (1,1,6,hidden); normalise both by the
+        # known width so a mixed bisection run is shape-consistent
+        w_ff = self.config.hidden_dim
+        act = gated_activation(g.reshape(1, 1, -1, w_ff), u.reshape(1, 1, -1, w_ff), self.config)
+        x_down = d_plan.call_graph(act.reshape(-1), perm_f) if "d" in NPU_PARTS else self.ffn_down_exps(sel, act)
         out = (x_down.reshape(1, 1, -1, self.config.dim) * probs.unsqueeze(-1)).sum(axis=-2)
         if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
         if hasattr(self, 'ffn_gate_shexp'):
