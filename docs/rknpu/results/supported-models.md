@@ -7,14 +7,14 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
-| 2 | Qwen3.5-4B | 1333.24 ms (trials 2173 / 1272 / 1333; warm probe **1267.6**) | **6.570 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +0.4% warm / +5.6% official median |
+| 2 | Qwen3.5-4B | **1250.72 ms** (trials 1553 / 1245 / 1251, 5 warm-ups) | **6.703 tok/s** | 1263.09 ms | 6.48 tok/s | **both ahead** |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead; decode -1.1% against a *published, different-runner* number |
-| 7 | DeepSeekOCR-3B | 64576 ms | 1.906 tok/s | 617.63 ms | 37.24 tok/s | **unlocked**, runs correctly but **27x off**: MoE expert path is serial |
+| 7 | DeepSeekOCR-3B | 64576 ms | 1.906 tok/s | 617.63 ms | 37.24 tok/s | **unlocked**; 27x gap localised to a 1036-line 6-expert accumulation |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
-| 10 | Phi3-3.8B | **827.35 ms** | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | **unlocked**, decode parity, prefill +10% |
+| 10 | Phi3-3.8B | 824.91 ms (trials 824.1 / 826.5 / 824.9, stable) | **7.690 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +10% is structural (`m=64` at k>2048) |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
 Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
@@ -47,9 +47,11 @@ r_320_6_4_28_32    224.654 ms   11 calls   20,423 us/call
 all GEMM rows       16.8   ms               the actual work
 ```
 
-i.e. the serial 64-expert gather. Fusing or batching that gather is a project of its own (it is the
-same class as `rockchip_int8_swiglu_pack`: a hand-written kernel replacing generated reductions), and
-it is the single largest measured gap among the runnable models.
+i.e. the serial 64-expert accumulation. `r_896_6_40_32` is **1036 lines of inlined scalar code**: for
+each of 896 FF outputs it sums 6 experts, each a 40x32 block of int8 weights dequantised through
+`(float)((__fp16)(scale * (float)(signed char)))`, with no vectorisation and a fixed addition order.
+12.9 ms per call for 6.9M MACs. Replacing it means reproducing that expression bitwise in a
+hand-written kernel - the same class of work as `rockchip_int8_swiglu_pack`, and its own project.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 
@@ -119,6 +121,15 @@ not a kernel question.
    faster at half=6144, so the gate is per width).
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
 5. **CBUF banks**: shipped rule for m=1,k=4096; neutral at k=2048/1024/3584, so do not chase it.
+
+## The one remaining one-phase gap: Phi3 prefill
+
+Phi3 is at decode parity (7.690 against 7.68) and 10% behind on prefill, and unlike the 4B this is not
+a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The ledger shows why - the
+128-token pass runs `m=64` GEMMs (148.85 + 128.32 + 113.16 ms over the three shapes) because this
+recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
+another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
+order - a device-recipe change, not a transform.
 
 ## Blocked on the user: four checkpoints are not on this machine
 
