@@ -710,6 +710,26 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### Board state: the blocked DSOCR submits leaked NPU IOVA
+
+The three blocked submits left the rknpu driver unable to map large buffers. Evidence, in order:
+
+```
+RKNPU: soft reset, num: 6
+RKNPU: failed to allocate IOVA: -12
+RKNPU fdab0000.npu: RKNPU: rknpu_gem_get_pages: dma map 37453824 fail
+```
+
+`prepare_linears` for Gemma4-E2B now dies with `OSError: [Errno 14] Bad address` inside
+`codes.realize()` -- i.e. while writing packed weights to the device -- twice in a row, with 12 GB of host
+RAM free, so it is not host memory. Small models still map and run (Qwen2-0.5B packs and completes a
+1-trial run), and `smoke_matmul.py` still prints `max_abs_err=0.0000`, which is why this is easy to
+misread as a model-specific regression: **it is the largest model that no longer fits the leaked IOVA**.
+
+Consequence: Gemma4 cannot be measured again until the driver's IOVA is reclaimed, which needs a reboot
+(or an rknpu module reload) -- a user action. Every row in the table was measured before this leak, so the
+numbers stand; but any re-run of Gemma4, DeepSeekOCR, or the 2B/4B models should follow a reboot.
+
 ### The prefill program, attempt 3: the patch was not the cause either
 
 The two earlier attempts patched with a contiguous 32-bit formula. `moe_npu` uses the **split** form, and
