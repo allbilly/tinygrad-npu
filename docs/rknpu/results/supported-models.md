@@ -269,6 +269,24 @@ decode   unchanged at 10.321 - the fused path is kept for prefill only, where it
 `attn.c` already bounds its loop at `pos+i`, so no end-bounded variant was needed; what was needed was
 a correct import and a protocol that is not a single warm-up.
 
+The ledger after the fused attention (713.1 ms wall) is NPU work, not CPU reductions:
+
+```
+rockchip_linear_128_12288_1536    120.72  35    gate/up tile 1
+rockchip_linear_64_1536_4096      101.31  82    down projections
+rockchip_attn_128_512              99.64  35    the fused kernel (was 445 ms of reductions)
+rockchip_linear_128_12096_1536     59.87  20    gate/up tile 2
+rockchip_swiglu_128_12288          37.30  20
+E_32_512_3_4                       35.92 175
+device submit                     265.0        driver-reported NPU-busy 262.7
+```
+
+Two more options were measured and closed on this evidence: the gate/up's two column tiles can be
+merged into one submit here too (the path is gated to the row-merge geometry), but allowing the
+`regions=1` case measured **710.16 ms against 709.37** - neutral, so the gate stays; and the fused
+attention is kept prefill-only because decode was neutral before the decode reductions were split and
+those splits now run 4-way.
+
 ```
 prefill  2387.59 (nothing split) -> 1109.78 (four reductions) -> 1093.12 (+ E_32_512_3_4)
 decode    8.878 -> 10.319 -> 10.347 (three reductions split; the colliding one content-gated)
