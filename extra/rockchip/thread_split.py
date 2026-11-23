@@ -129,6 +129,10 @@ THREAD_SPLIT: dict[str, int] = {
                            # (Lidx1, Lidx2) and the reduce is the innermost loop, so Lidx2 partitions.
   "r_8_128_32_4": 1,       # same k norm at 8 kv heads.
   "r_128_256_4": 0,        # row norm: store at val0[Lidx1], reduce over the innermost Lidx0.
+  # Gemma4's embedding gather: a select over 16 vocab chunks (16 range tests per element), 33.78 ms in
+  # ONE call. Store base = (Lidx18<<5) + alu319 + (Lidx17<<8) + (Lidx16*35840), so each outer iteration
+  # owns a disjoint 35840-element block and the split is exact.
+  "E_32_35_8_8_4_4": 0,
   # Qwen2.5-1.5B (hidden 1536, 12 heads, 2 kv heads): 56.5 ms of serial elementwise kernels on a
   # 404 ms prefill. Store rules read off its dumped sources.
   "E_128_4480_4": 0,       # qkv select/concat: store at Lidx0*17920 + Lidx1*4, so a token owns its row.

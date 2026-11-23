@@ -736,7 +736,13 @@ First Gemma4-E2B prefill ledger (128 tokens):
 Two findings:
 
 - **~110 ms is elementwise kernels**, one of them a *single* 33.78 ms call (`E_32_35_8_8_4_4`) -- the
-  largest single kernel on the board outside a GEMM or the attention.
+  largest single kernel on the board outside a GEMM or the attention. That one is the **embedding
+  gather**: a select over the 16 vocab chunks with ~16 range tests per element, emitted because the GGUF
+  loader hands the table over in chunks. Its store base is
+  `(Lidx18<<5) + alu319 + (Lidx17<<8) + (Lidx16*35840)`, so the outer loop owns disjoint
+  35840-element blocks and a four-way split is exact: **33.78 -> 8.31 ms**, wall **680.7 -> 660.3 ms**
+  in the ledger and **650.42 ms** in the 3+3 (648.56 / 678.27 / 650.42) with `generated_ids` identical
+  to the pre-split run.
 - **Aligning its gate/up is worse, not better**: with the aligned 16384-wide grid the wall is **740.1 ms**
   (gate/up tile 1 181.78 over 55 calls, attention 125.48), so the base grid stays. The Qwen2.5 result
   does not generalise to a gate/up wider than one base tile.
