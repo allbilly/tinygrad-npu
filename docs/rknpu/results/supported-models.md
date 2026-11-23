@@ -177,6 +177,18 @@ the config fields it needs were added (`embedding_scale`, `final_logit_softcappi
 module is written against a newer `TransformerBlock` than this tree has. The port is reverted; the
 inert config fields and rope `factors` support are kept, with the finding in the dispatch comment.
 
+The exact shape of the remaining work, read from both trees: the reference keeps Gemma4 in that
+separate module and dispatches to it *before* constructing the generic `Transformer`
+(`model.py:836-838`), so the module subclasses `TransformerBlock` and overrides `_attend`,
+`forward_with_inputs` and a `run(self, ...)` wrapper, plus `Gemma4Transformer` overrides
+`_side_inputs`, `_decode`, `logits`, `logits_from_embeddings` and `from_gguf`. Three of those hooks
+(`_attend` taking a `shared` tensor, `forward_with_inputs` with a `side` input, and the per-layer
+`hiddens`/`sliding` tuples) do not exist in this tree's block, which is why the K/V tensors the
+shared layers expect are absent. Two routes, both bounded: add the shared-K/V and side-input hooks to
+`TransformerBlock` (core change, touches every model, needs a full-model regression), or make
+`gemma4.py` self-contained by implementing its block's attention locally (no core change, more code).
+Neither is a config-field problem, and the previous attempt failed on exactly this.
+
 **Qwen3-VL's 1.1% was the window, and it is now measured against its own tree.** The archive's runner
 (`~/r2-lfm-20261116/candidate_timing_child.py`) no longer exists on this machine, but the tree it ran
 does (`~/tg-commit`, `1b2a5db33`, clean) and so does the documented argv, so the entry point it called
