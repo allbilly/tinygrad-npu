@@ -1518,7 +1518,10 @@ class NPULinear:
             _task_m = 64 if (part.shape[0] > 64 and self.depth > 2048) else part.shape[0]
             _ok_parts = all(len(_matmul_parts(_task_m, w, min(self.depth, K_TILE), 3, True)) == 3
                             for _c, w in _cols)
-            if (FUSED_CALL and part.shape[0] > 1 and len(_cols) > 1 and self.columns <= TILE
+            # Only where it was measured to win: the row-halves merge (`merge`) is the geometry that
+            # gained 25 ms on Phi3 and held the 4B. At k<=2048 no row merge applies and the 2B read
+            # 472.1 against 467.6 on the old path, so those keep two calls.
+            if (FUSED_CALL and merge and part.shape[0] > 1 and len(_cols) > 1 and self.columns <= TILE
                     and self.depth <= K_TILE and len(_one_k) == 1 and _ok_parts
                     and not SPLIT_PROBE and not ALL_LAYER_DUMP):
                 _pc, _pk, _pw, _ps = _one_k[0]

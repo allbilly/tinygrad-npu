@@ -14,7 +14,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
-| 10 | Phi3-3.8B | **736.34 ms** (736.1/736.3/736.7; second run 744.17) | **7.691 tok/s** (6 trials, 7.641-7.708) | 748.45 ms | 7.68 tok/s | **prefill ahead by 1.1-1.6%**, decode at parity |
+| 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
 Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
@@ -299,15 +299,24 @@ shapes: ref (128, 16384) merged (128, 16384)
 ```
 
 ```
-Phi3-3.8B   TTFT 761.79 -> 736.34 ms (736.1/736.3/736.7), second run 744.17, ids identical
-            reference 748.45 ms -> prefill ahead by 1.1-1.6%
-            decode 7.649 / 7.707 across the two runs (median of six trials 7.691 vs 7.68): parity
+Phi3-3.8B   TTFT 761.79 -> 735.84 ms (735.8/733.8/735.9; runs 736.34, 744.17, 735.84), ids identical
+            reference 748.45 -> prefill ahead by 1.7% at a 78.5 C start
+            decode 7.692 (7.711/7.690/7.692); pooled nine trials median 7.691 vs 7.68: +0.14%
 Qwen3.5-4B  TTFT 1250.72 -> 1249.0, decode 6.703 -> 6.728, ids identical (regression gate)
+Qwen3.5-2B  sees the gate, not the merge: with it enabled the 2B read 472.08, with the merge
+            restricted to the row-merge geometry it reads 467.81 (467.8/467.5/468.1) against 467.6
+            recorded - so the +0.96% was the merge, not temperature, and the 2B keeps its old path
 ```
 
-The 4B also caught the guard this needs: its fused qkv+gate is 12352 = 12288 + 64, and a 64-wide tile
-is a single part, which the 3-core chain reads as a missing core. Every tile must split 3 ways or the
-call keeps the two-call path - and a 64-wide tile's copy is 32 KB, not 8 MB.
+Two guards came out of the gates rather than the design:
+
+* **every tile must split 3 ways.** The 4B's fused qkv+gate is 12352 = 12288 + 64, and a 64-wide tile
+  is a single part, which the 3-core chain reads as a missing core (`IndexError`). Those keep the
+  two-call path, where the copy is 32 KB rather than 8 MB.
+* **only the row-merge geometry is merged.** At k<=2048 no row merge applies and the 2B measured
+  472.08 against 467.6 on the old path; restricting the merge to `merge != 0` put it back to 467.81
+  with the same trials. So the 2B and Qwen3-VL (k=2048) keep two calls, and only Phi3 (k=3072),
+  the 4B (k=2560) and Gemma2 (k=2304) take the merged chain.
 
 ### The K-split, kept as the rejected alternative
 
