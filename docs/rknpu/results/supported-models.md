@@ -303,6 +303,7 @@ Phi3-3.8B   TTFT 761.79 -> 735.84 ms (735.8/733.8/735.9; runs 736.34, 744.17, 73
             reference 748.45 -> prefill ahead by 1.7% at a 78.5 C start
             decode 7.692 (7.711/7.690/7.692); pooled nine trials median 7.691 vs 7.68: +0.14%
 Qwen3.5-4B  TTFT 1250.72 -> 1249.0, decode 6.703 -> 6.728, ids identical (regression gate)
+Gemma2-2B   TTFT 505.49 -> 482.77 ms (483.8/481.8/482.8), decode 11.077 -> 11.074: -22.7 ms
 Qwen3.5-2B  sees the gate, not the merge: with it enabled the 2B read 472.08, with the merge
             restricted to the row-merge geometry it reads 467.81 (467.8/467.5/468.1) against 467.6
             recorded - so the +0.96% was the merge, not temperature, and the 2B keeps its old path
