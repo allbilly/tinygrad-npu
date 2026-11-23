@@ -123,7 +123,23 @@ def main() -> int:
   for _ in range(10):
     t0 = time.perf_counter(); submit(); ts.append((time.perf_counter() - t0) * 1e3)
   print(f"one 64-expert submit: median {np.median(ts):.3f} ms  spread {min(ts):.3f}-{max(ts):.3f}")
-  ok = worst < 5e-3
+  # --- the mixture: gather -> submit -> scatter with the router's probs, against the dense reference
+  probs = rng.random((TOK, PER)).astype(np.float32)
+  probs /= probs.sum(axis=1, keepdims=True)
+  ref_mix = np.zeros((TOK, N), dtype=np.float64)
+  for t in range(TOK):
+    for j in range(PER):
+      ref_mix[t] += probs[t, j] * (tokens[t].astype(np.float64) @ w64[int(sel[t, j])].astype(np.float64).T)
+  # scatter: expert e's row i is (token, slot) pair number i, in the order the router produced them
+  mix = np.zeros((TOK, N), dtype=np.float64)
+  for e in range(64):
+    pairs = [(t, j) for t in range(TOK) for j in range(PER) if sel[t, j] == e]
+    for i, (t, j) in enumerate(pairs):
+      mix[t] += probs[t, j] * got[e][i].astype(np.float64)
+  mix_err = float(np.abs(mix - ref_mix).max() / max(np.abs(ref_mix).max(), 1e-9))
+  print(f"mixture (gather + scatter with probs) relative error: {mix_err:.3e}")
+
+  ok = worst < 5e-3 and mix_err < 5e-3
   print("PASS" if ok else "FAIL")
   return 0 if ok else 1
 
