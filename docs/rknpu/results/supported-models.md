@@ -153,7 +153,7 @@ through their outer loop variable:
 | --- | --: | --: | --- |
 | `E_32_1024_4_3` | 37.35 | **11.84** | `Lidx0*12288 + Lidx1*3` |
 | `E_32_128_48_2_2` | 32.22 | **17.49** | `... + (Lidx1<<9) + ...` |
-| `E_128_4096_4` | 23.38 | 23.36 | `Lidx0<<14` (transform fires, row does not move: 8 MB written at 0.35 GB/s) |
+| `E_128_4096_4` | 23.38 | 23.36 | `Lidx0<<14`; **memory-bound** (see below), no loop split can move it |
 | `r_128_768_4` | 22.73 | **6.95** | owns `val0[Lidx1]`, `buf0` hoisted |
 | `E_32_128_48_2` | 19.71 | **8.40** | `... + Lidx0*12288` |
 
@@ -164,12 +164,25 @@ decode          7.691 tok/s (reference 7.68)
 ids             identical to the pre-change build
 ```
 
-Phi3 is now +2.4% on prefill (was +10%) and at parity on decode. The residual is dominated by
-`E_128_4096_4`: a two-source concat whose loads are scalarised by a per-lane conditional. Its row reads
-23.36 ms whichever loop is split (0 or 1) and 23.4 ms serial, so parallelising cannot reach it - it needs
-a hand-written copy kernel, the same class as the head's select-cat. A re-run of the whole model read
-775.7 / 779.2 / 764.0, i.e. the difference between the entry being present or absent is inside the
-spread.
+Phi3 is now +2.4% on prefill (was +10%) and at parity on decode. The residual is one row,
+`E_128_4096_4`, and it is **memory-bound, not scalarised**: it is the fused gate/up GEMM's column-tile
+assembly (16384 columns = a 12288 tile + a 4096 tile), and each of its 32 calls (one per layer)
+copies 8 MB of output plus 8 MB of input, i.e. 537 MB per prefill. At 23.4 ms that is **23 GB/s, 68%
+of the DDR peak** - the same traffic a hand-written `float4` copy moves, which is why a bitwise-equal
+hand-written body measured 23.07 ms against the generated 23.36.
+
+The one structural alternative is to *not* fuse gate/up, so each 8192-wide GEMM is a single tile and
+there is nothing to concatenate. Measured, not assumed:
+
+```
+FUSE_GATE_UP = False   TTFT 1071.88 ms (1071.1 / 1071.9 / 1080.0)   decode 7.645 (was 7.690)
+                       ids identical to the fused build
+```
+
+It loses 306 ms, because the fused 16384 splits into a 12288 tile - exactly `cores x 4096`, the width
+the NPU wants - while two 8192-wide calls split 3 ways into a ragged 2731 per core. **The 23 ms cat is
+the price of an efficient tile width.** Removing it without that cost requires both tiles to write
+into one output buffer (a device-level change to the captured program), not a graph or kernel edit.
 
 ### The K-split, kept as the rejected alternative
 
