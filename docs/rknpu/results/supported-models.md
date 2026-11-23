@@ -710,6 +710,32 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The offset-tiling attempt failed, and it exposed a real index bug from the dual-grid commit
+
+The plan was to serve the aligned tiles as *offsets* into one full-width pack (the packed layout is
+(n/16, k/32, 16, 32), whose column stride is `k` bytes -- the same stride `column_offset` applies), so
+that depth>2048 rows could have both the aligned tile and the merged-column path's single-buffer
+precondition. It does not work as written:
+
+- the merged path needs `_one_k` to cover **every** column, so the packer must stay on the base `TILE`
+  grid while the runtime tile offsets into it; mixing the two produced
+  `w_scale has 9216 entries but the call needs 18432`;
+- with the alignment enabled at any depth, Gemma2 came out neutral (469.51 against 471.53 -- the merged
+  path covers it either way) and Phi3 **changed its logits** and lost 30 ms, because the half-split
+  pairing indexes the packed entry positionally and the entry gained a leading field in `8893e9807`:
+
+| expression | was | should be |
+| --- | --- | --- |
+| `entries[i+1][3] is scales` | compared *codes* to scales | `[4]` |
+| `entries[i+1][1] == pk + 2048` | compared `c0` to a k offset | `[2]` |
+| `_fused_split_pair(..., entries[i+1][2], ...)` | passed `k0` as the weight tensor | `[3]` |
+
+So `PHI3_HALF_SPLIT` silently stopped pairing and ran the unpaired path (prefill 689 -> 719 ms). Fixed,
+and the offset refactor reverted. After the fix: Qwen2.5-1.5B **355.28 ms / 17.472 tok/s** with
+`generated_ids` identical (still ahead of 355.97 / 17.42), Phi3 **716.47 / 7.692** with ids stable
+across runs. Phi3's ids do differ from a four-turn-old run at token 2; that is a near-tie and I could not
+attribute it to a specific change, so it is recorded as open rather than explained.
+
 ## Qwen2.5-1.5B flips to ahead on both phases (7 of 12)
 
 The aligned gate/up tile bought 24 ms of prefill and cost ~1.5% of decode, because at m=1 two 8960-wide
