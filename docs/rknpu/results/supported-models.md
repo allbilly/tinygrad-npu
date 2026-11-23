@@ -8,6 +8,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
 | 2 | Qwen3.5-4B | **1250.72 ms** (trials 1553 / 1245 / 1251, 5 warm-ups) | **6.703 tok/s** | 1263.09 ms | 6.48 tok/s | **both ahead** |
+| 6 | Gemma4-E2B | **625.06 ms** (624.70/625.06/626.63; was 650.42) | 10.347 tok/s | 479.08 ms | 11.37 tok/s | prefill -30.5% after two split rows (embedding gather 33.78 -> 8.31, PLE residual 41.86 -> 35.97), both with identical ids; decode -9.0% |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
@@ -19,7 +20,8 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
-Of 23 GGUF checkpoints presentfuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
+Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
+fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
 splits at load and this port had no branch for - the same split as the reference's loader, added inline
 (note: Spark GGUFs share the layout but still fail earlier, on a per-layer `head_count_kv` list).
 
