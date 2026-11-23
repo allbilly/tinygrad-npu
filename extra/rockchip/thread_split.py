@@ -98,6 +98,8 @@ THREAD_SPLIT: dict[str, int] = {
   "E_16_32_128_4": 1,      # store at val0 + (Lidx0<<14) + (Lidx1<<9) + Lidx2 + ...
   "E_32_512_4_4": 0,       # 32 x 512, store at val0 + alu(Lidx0)
   "E_65536_4": 0,          # single 65536 loop, four-way-add store at val0 + Lidx0*4
+  "E_28672_4": 0,          # same four-way add at Qwen2-0.5B's (128,896) extent: store at
+                           # val0 + Lidx0*4. 2.32 ms serial, 1.7 ms of it is DRAM traffic.
   "E_32_128_32_2": 1,      # RoPE: loops Lidx0(32 heads), Lidx1(128 tokens), Lidx2(32); store at
                            # val0 + (Lidx1<<6) + Lidx2 + (Lidx0<<13), so the token loop owns both
                            # stores (+32 and +0) and the partition is disjoint. 5.81 ms serial
