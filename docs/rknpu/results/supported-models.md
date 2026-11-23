@@ -121,12 +121,25 @@ tasks and a 67 us submit.
 So the route is worth building, and its cost model is: 33 calls/token (22 gate/up + 11 down) if each
 call covers one expert, or 33 *submits* if the six selected experts ride one `int8_task_plan_multi`
 chain. The second is the design, because 6 separate submits would add ~5x67 us per call
-(3 x 11 x 6 = 198 ioctls/token, ~13 ms). What remains to build:
+(3 x 11 x 6 = 198 ioctls/token, ~13 ms).
 
-1. a Q8_0 -> int8-tile packer for all 64 experts at load (per-row scales, the NPU's `w_scale` form);
-2. a submit whose task body's weight word is patched from the runtime expert index (the C program
-   already reads those indices for the CPU kernel, so the selection stays on the device);
-3. wiring `ExpertWeights.__call__` to it for this model, gated on the CPU kernel's arithmetic.
+Two of its three prerequisites are now built and verified:
+
+* **The packer works on real checkpoint data.** `blk.1.ffn_gate_exps.weight` expert 7, 896x1280 Q8_0 ->
+  float32 rows (block scales) -> `pack_weight_int8` with the recipe's padding (1280 -> 1536) -> tile
+  `(28, 48, 32, 32)` plus 896 row scales. The NPU GEMM of a real activation against that tile matches
+  `x @ W.T` in float64 to **1.16e-2** relative error (the row-scale requantisation; the CPU int8 body
+  is 9.0e-3 with block scales), and the captured call is **0.211 ms**
+  (`docs/rknpu/results/dsocr-npu/pack_expert_check.py`).
+* **The weight word is patchable.** `_int8_matmul_body` emits 108 words per task; the weight address is
+  word **34** and the activation word 25, and moving the weight by `k` changes exactly word 34 (verified
+  by diffing two bodies). So a per-expert patch is one 64-bit store per task: `task[34] = base +
+  idx*k`.
+
+What remains is the third step and it is C generation: a program that reads the six indices from the
+permutation (the same prologue the CPU kernel already uses), quantises the activation, patches word 34
+of the 6x3 task bodies, issues one submit, and dequantises the six planes. The wiring point is
+`ExpertWeights.__call__`, gated on the CPU kernel's arithmetic and then on ids.
 
 ### The CPU bound, and why the reference cannot be matched there
 
