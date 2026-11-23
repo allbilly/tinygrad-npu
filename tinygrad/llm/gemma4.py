@@ -106,7 +106,7 @@ class Gemma4Block(TransformerBlock):
                                             device=x.device,factors=self.config.rope_factors)
     if not self.shared and not hasattr(self,'cache_kv'):
       self.cache_kv = Tensor.zeros(2,x.shape[0],self.config.n_kv_heads,self.config.max_context,self.config.head_dim,
-                                   device=x.device,dtype=dtypes.half).realize()
+                                   device=x.device,dtype=dtypes.float).realize()
 
   def _attend(self, x:Tensor, start_pos:int|UOp, shared:Tensor|None) -> Tensor:
     batch,length,_ = x.shape
@@ -131,7 +131,7 @@ class Gemma4Block(TransformerBlock):
       v = v_projection.reshape(batch,length,kv_heads,head).transpose(1,2)
       k = apply_rope(self.attn_k_norm(k),self.freqs_cis[start_pos:start_pos+length])
       v = self.v_norm(v)
-      store = self.cache_kv[:,:,:,start_pos:start_pos+length,:].uop.store(Tensor.stack(k,v).cast(dtypes.half).uop)
+      store = self.cache_kv[:,:,:,start_pos:start_pos+length,:].uop.store(Tensor.stack(k,v).cast(self.cache_kv.dtype).uop)
       assigned = Tensor(self.cache_kv.uop.after(store))
     end = start_pos+length
     if batch==1 and (attention:=(self.decode_attention if resolve(length==1) else self.prefill_attention)) is not None:

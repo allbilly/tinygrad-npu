@@ -52,7 +52,7 @@ static inline float exp2_scalar(float x) {
 #define KVH_ 4
 #define D_ 256
 
-static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+static void attn_row(float *out, const float *q, const float *k, const float *v,
                      int i, int pos, int bh_q, int bh_kv);
 /* Four-way split over heads through librkpool. Heads are independent: each writes its own
  * (bh_q, i, :) output rows and reads only the cache, so the partition is exact.
@@ -76,17 +76,17 @@ static void rockchip_attn_group(void **ctx, int unused, int group) {
   rockchip_attn_part(ctx[0], group);
 }
 
-static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+static void attn_row(float *out, const float *q, const float *k, const float *v,
                      int i, int pos, int bh_q, int bh_kv) {
   float scores[CAP];
   const int last = pos + i;                     /* absolute index of the last visible key */
   const float inv = 1.0f / 16.0f;               /* 1/sqrt(256) */
   const float *qi = q + ((size_t)bh_q * TOK + i) * D_;
   for (int j = 0; j <= last; j++) {
-    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    const float *kj = k + ((size_t)bh_kv * CAP + j) * D_;
     F4 acc = (F4){0, 0, 0, 0};
     for (int d = 0; d < D_; d += 4)
-      acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+      acc = acc + *(const F4 *)(qi + d) * *(const F4 *)(kj + d);
     scores[j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
   }
   float mx = scores[0];
@@ -114,12 +114,12 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
     F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
     for (int j = 0; j <= last; j++) {
       const float p = scores[j];
-      const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+      const float *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
       const F4 pv = (F4){p, p, p, p};
-      a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
-      a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
-      a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
-      a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+      a0 = a0 + pv * *(const F4 *)(vj);
+      a1 = a1 + pv * *(const F4 *)(vj + 4);
+      a2 = a2 + pv * *(const F4 *)(vj + 8);
+      a3 = a3 + pv * *(const F4 *)(vj + 12);
     }
     *(F4 *)(oi + d0)      = a0;
     *(F4 *)(oi + d0 + 4)  = a1;
@@ -131,10 +131,10 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
 static void rockchip_attn_part(void *args, int group) {
   float *out = *(float **)args;
   const float *q = *((const float **)args + 1);
-  const __fp16 *kv = *((const __fp16 **)args + 2);
+  const float *kv = *((const float **)args + 2);
   const int pos = (int)(*(*((const float **)args + 3)));
-  const __fp16 *k = kv;
-  const __fp16 *v = kv + (size_t)KVH_ * CAP * D_;
+  const float *k = kv;
+  const float *v = kv + (size_t)KVH_ * CAP * D_;
   const int first = H_ * group / 4, last = H_ * (group + 1) / 4;
   for (int h = first; h < last; h++) {
     const int bh_q = h, bh_kv = h / (H_ / KVH_);
