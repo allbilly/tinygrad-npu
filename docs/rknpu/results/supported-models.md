@@ -16,9 +16,9 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **388.73 ms** this run (recorded 384.55) | **17.58 tok/s** (was 16.97) | 355.97 ms | 17.42 tok/s | **decode +0.9% (ahead)**; prefill -9.2%, the only phase behind |
-| 11 | Qwen2-0.5B | **146.26 ms** this run (recorded 143.41) | **42.81 tok/s** (was 41.40) | 141.62 ms | 48.78 tok/s | prefill -3.3%, decode -12.2% (from -15.7%); decode is the 896->1024 padding plus the 24.5 MB/token expert-free weight stream |
-| 9 | TinyLlama-1.1B | **235.67 ms** (recorded 236.64) | **26.08 tok/s** (was 25.50) | 235.18 ms | 27.04 tok/s | prefill -0.2%, decode -3.5%; decode closed from -5.7% with the native swiglu, ids identical |
+| 3 | Qwen2.5-1.5B | **378.32 ms** (was 388.73) | 17.489 tok/s | 355.97 ms | 17.42 tok/s | **decode ahead**; prefill -6.3% (was -9.2%) |
+| 11 | Qwen2-0.5B | **144.20 ms** (was 146.26) | 42.80 tok/s | 141.62 ms | 48.78 tok/s | prefill -1.8% (was -3.3%); decode -12.3%, the 896->1024 padding |
+| 9 | TinyLlama-1.1B | **233.35 / 234.04 ms** (was 235.67) | 25.97 / 26.10 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead by 0.5-0.8%** after the fused residual; decode -3.5% |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -710,6 +710,45 @@ a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The 
 recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
+
+## The attention residual is fused into the dequantise (bitwise): TinyLlama prefill ahead
+
+The block's residual stream is a separate pass -- `E_65536_4` sums four buffers, 4.83 ms of TinyLlama's
+235 ms prefill (23 calls, 5 MB each at 23.5 GB/s against a 33.8 GB/s bound). The attention branch's
+producer is a single-K-tile INT8 Linear, so its dequantise can add the residual itself, deleting one
+input stream from that pass.
+
+What it took, and the three things that made it safe:
+
+- the residual rides as a **4th program input**, not a `params` slot: the params block is written once
+  per plan while the residual buffer changes between layers;
+- `+ r[(long)row*n + col + j]` is emitted in all three dequantise paths, and the pooled path carries the
+  pointer in `ctx[4]` -- otherwise enabling the feature would have disabled pooling and cost more than
+  it saved;
+- it fuses only when the output is one K tile, one column tile and no bias; anything else adds as
+  before. With two K tiles the graph adds the dequantised partials, and folding the residual into the
+  last one reorders the fp32 sum.
+
+Gate: `check_logits.py fuse|nofuse` (the second forces the graph add) is bitwise
+`e4a3e892a5cdfedd` on TinyLlama's full 32000-wide logits row, with the kernel set shrinking from 9 to 7
+rewrites; `generated_ids` are identical to the pre-change runs on Qwen3-0.6B, Qwen2-0.5B,
+Qwen2.5-1.5B and Gemma2-2B.
+
+| model | before | after (3+3) | reference |
+| --- | --: | --: | --: |
+| TinyLlama-1.1B | 235.67 | **233.35 / 234.04** | 235.18 (**ahead 0.5-0.8%**) |
+| Qwen2.5-1.5B | 388.73 | **378.32** | 355.97 (-6.3%) |
+| Qwen2-0.5B | 146.26 | **144.20** | 141.62 (-1.8%) |
+| Qwen3-0.6B | 194.23 | 195.47 (level) | 184.83 (-5.8%) |
+| Gemma2-2B (ahead) | 489.20 | 489.34 | 543.21 (unchanged) |
+
+`E_65536_4` itself: 4.83 -> 3.35 ms, i.e. one of its four streams is gone.
+
+**The FFN half is deliberately not in.** Passing the residual into `_feed_forward` -- even to fall back
+to a graph add -- lets tinygrad re-associate the K-tile sum with it (`dp1 + (dp2 + xs)` instead of
+`(dp1 + dp2) + xs`), and the logits changed (`beffdd33` against `e4a3e892`) on the fallback path too. So
+the FFN add stays where it was, and the one row that could fuse it (Qwen3-0.6B, whose down is a single
+4096-deep tile) keeps the extra pass.
 
 ## The concrete-offset KV store is a paired loss, and the residual add does not fuse away
 
