@@ -104,6 +104,14 @@ THREAD_SPLIT: dict[str, int] = {
 # compile hook (above) and `ClangRenderer.render`, which is never called for them (measured: 0
 # renders). See results/ref-kernels/FINDINGS.md; do not re-attempt either without a new measurement.
 
+# Kernels whose NAME EMBEDS A CAPTURE-TIME EXTENT (start_pos). For those an exact-name table can
+# never fire: the prefill instance is `E_16_128_64_2`, the decode one `E_16_64_2`, and the next
+# capture would be `E_16_113_64_2` again. That is why a new model starts with these serial - on
+# Qwen3-VL-2B the row measured 27.74 ms of a 384.6 ms prefill at 28 calls. Verified splittable on
+# the dumped source (loop 0 = 16 heads, stores indexed by it) before being listed here.
+THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
+  (re.compile(r"^E_16_\d+_64_2$"), 0),
+]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8
 
@@ -351,6 +359,14 @@ def transform(src: str) -> str:
     if split is not None:
       HITS[name] = HITS.get(name, 0) + 1
       return split
+  entry = _ENTRY.search(out)
+  if entry is not None and THREAD_SPLIT_PATTERNS:
+    for pattern, occurrence in THREAD_SPLIT_PATTERNS:
+      if pattern.match(entry.group("name")):
+        split = split_source(out, entry.group("name"), occurrence, THREAD_SPLIT_THREADS)
+        if split is not None:
+          HITS[entry.group("name")] = HITS.get(entry.group("name"), 0) + 1
+          return split
   return out
 
 

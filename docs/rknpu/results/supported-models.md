@@ -11,7 +11,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
-| 8 | Qwen3-VL-2B | 379.19 ms | 16.054 tok/s | 361.86 ms | 16.08 tok/s | decode parity, prefill +5% |
+| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead, decode -1.1% |
 | 7 | DeepSeekOCR-3B | crash | crash | 617.63 ms | 37.24 tok/s | **not runnable**: `UOp verification failed on Ops.EXPAND` |
 | 6 | Gemma4-E2B | loader reject | — | 479.08 ms | 11.37 tok/s | `KeyError: gemma4.ple.layers` |
 | 10 | Phi3-3.8B | loader reject | — | 748.45 ms | 7.68 tok/s | `KeyError: blk.0.ffn_gate.weight` |
@@ -55,6 +55,13 @@ Gemma2, and the fused head argmax applies to every model with a tiled output.
    starts with its prefill elementwise kernels serial: 2B 913.5 -> 509.3 ms, 0.8B the same shape of
    win. `dump_sources.py` dumps a model's sources (it must set `CACHELEVEL=0`, or the disk cache means
    nothing compiles and the dump is empty).
+
+   **Names that embed a capture-time extent need patterns, not names.** On Qwen3-VL the prefill
+   instance is `E_16_128_64_2`, the decode one `E_16_64_2` and the next capture `E_16_113_64_2`, so
+   an exact-name table could never fire and the row stayed serial forever at 27.74 ms of a 384.6 ms
+   prefill. `THREAD_SPLIT_PATTERNS` now matches `^E_16_\d+_64_2$`: the row went 27.74 -> 5.31 ms and
+   prefill 384.6 -> 363.3 ms in the ledger, 379.19 -> **355.24 ms** officially (reference 361.86).
+   Qwen3.5-0.8B is unaffected (ids identical, 356.04 / 31.07 tok/s).
 3. **Native float4 swiglu** at widths <= 4096 (0.8B 1.011 -> 0.395 ms/row; the graph's own emission is
    faster at half=6144, so the gate is per width).
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
