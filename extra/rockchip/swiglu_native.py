@@ -153,7 +153,14 @@ def supported(x: Tensor, half: int) -> bool:
     # So the graph's own emission is 3x better per element at 6144 and 2.5x worse at 3584; there is no
     # shape-independent answer, and the threshold sits between the two measured widths. Multi-row
     # (prefill) always wins because the row loop can be shared.
-    single_ok = half <= 4096
+    # Single-row widths where the native kernel beats the graph's own emission, measured in-model from
+    # `probe_decode_sites.py` (graph us/call -> native):
+    #   5632 (TinyLlama)      66 -> ~26   [E_1408_4 1.45 -> swiglu_1_5632 0.57 ms/step; ids unchanged]
+    #   4864 (Qwen2-0.5B)     57         [E_1216_4 1.371 ms/step]
+    #   8960 (Qwen2.5-1.5B)  105         [E_2240_4 2.935 ms/step]
+    # The 6144 measurement below is a different width whose graph emission is 3x better per element, so
+    # a single threshold cannot express this: names are added as they are measured.
+    single_ok = half <= 4096 or half in (4864, 5632, 8960)
     return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
             and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
             and r is not None and 1 <= r <= 512 and (r >= THREADS or single_ok))
