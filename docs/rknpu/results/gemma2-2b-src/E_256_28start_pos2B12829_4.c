@@ -1,0 +1,75 @@
+typedef float float4 __attribute__((aligned(4),ext_vector_type(4)));
+void E_256_28start_pos2B12829_4(unsigned char* restrict args_40) {
+  int val0 = (*(((int*)(args_40))+8));
+  unsigned long val1 = (*(((unsigned long*)(args_40))+0));
+  unsigned long val2 = (*(((unsigned long*)(args_40))+1));
+  unsigned long val3 = (*(((unsigned long*)(args_40))+2));
+  unsigned long val4 = (*(((unsigned long*)(args_40))+3));
+  for (int Lidx0 = 0; Lidx0 < 256; Lidx0++) {
+    int alu0 = (Lidx0<<2);
+    float4 val5 = (*((float4*)((((float*)(val3))+alu0))));
+    float4 val6 = (*((float4*)((((float*)(val4))+alu0))));
+    for (int Lidx2 = 0; Lidx2 < (val0+128); Lidx2++) {
+      int alu1 = ((Lidx0*2556)+Lidx2);
+      int alu2 = (alu1+1278);
+      float val7 = (*(((float*)(val2))+alu2));
+      int alu3 = (alu1+1917);
+      float val8 = (*(((float*)(val2))+alu3));
+      int alu4 = (alu1+639);
+      float val9 = (*(((float*)(val2))+alu4));
+      float val10 = (*(((float*)(val2))+alu1));
+      float alu5 = ((val7-val5[2])*1.4426950216293335f);
+      _Bool alu6 = (alu5!=alu5);
+      float alu7 = ((alu5!=((float)(-__builtin_inff())))?alu5:0.0f);
+      float alu8 = (alu6?0.0f:alu7);
+      float alu9 = ((alu5!=((float)(__builtin_inff())))?alu8:0.0f);
+      float alu10 = ((alu9<0.0f)?-0.5f:0.5f);
+      int cast0 = ((int)((alu9+alu10)));
+      float alu11 = ((val8-val5[3])*1.4426950216293335f);
+      _Bool alu12 = (alu11!=alu11);
+      float alu13 = ((alu11!=((float)(-__builtin_inff())))?alu11:0.0f);
+      float alu14 = (alu12?0.0f:alu13);
+      float alu15 = ((alu11!=((float)(__builtin_inff())))?alu14:0.0f);
+      float alu16 = ((alu15<0.0f)?-0.5f:0.5f);
+      int cast1 = ((int)((alu15+alu16)));
+      float alu17 = ((val9-val5[1])*1.4426950216293335f);
+      _Bool alu18 = (alu17!=alu17);
+      float alu19 = ((alu17!=((float)(-__builtin_inff())))?alu17:0.0f);
+      float alu20 = (alu18?0.0f:alu19);
+      float alu21 = ((alu17!=((float)(__builtin_inff())))?alu20:0.0f);
+      float alu22 = ((alu21<0.0f)?-0.5f:0.5f);
+      int cast2 = ((int)((alu21+alu22)));
+      float alu23 = ((val10-val5[0])*1.4426950216293335f);
+      _Bool alu24 = (alu23!=alu23);
+      float alu25 = ((alu23!=((float)(-__builtin_inff())))?alu23:0.0f);
+      float alu26 = (alu24?0.0f:alu25);
+      float alu27 = ((alu23!=((float)(__builtin_inff())))?alu26:0.0f);
+      float alu28 = ((alu27<0.0f)?-0.5f:0.5f);
+      int cast3 = ((int)((alu27+alu28)));
+      int alu29 = (cast0>>1);
+      int alu30 = (cast1>>1);
+      int alu31 = (cast2>>1);
+      int alu32 = (cast3>>1);
+      float alu33 = (alu9-((float)(cast0)));
+      float alu34 = (alu15-((float)(cast1)));
+      float alu35 = (alu21-((float)(cast2)));
+      float alu36 = (alu27-((float)(cast3)));
+      float alu37 = (((alu5<128.0f)==0)?((float)(__builtin_inff())):(((((((((((((0.00015359208919107914f*alu33)+0.0013392627006396651f)*alu33)+0.009618384763598442f)*alu33)+0.055503472685813904f)*alu33)+0.24022644758224487f)*alu33)+0.6931471824645996f)*alu33)+1.0f)*__builtin_bit_cast(float, (int)(((alu29+127)<<23)))*__builtin_bit_cast(float, (int)((((cast0-alu29)+127)<<23)))));
+      float alu38 = ((alu5<-150.0f)?0.0f:alu37);
+      float alu39 = (alu6?((float)(__builtin_nanf(""))):alu38);
+      float alu40 = (((alu11<128.0f)==0)?((float)(__builtin_inff())):(((((((((((((0.00015359208919107914f*alu34)+0.0013392627006396651f)*alu34)+0.009618384763598442f)*alu34)+0.055503472685813904f)*alu34)+0.24022644758224487f)*alu34)+0.6931471824645996f)*alu34)+1.0f)*__builtin_bit_cast(float, (int)(((alu30+127)<<23)))*__builtin_bit_cast(float, (int)((((cast1-alu30)+127)<<23)))));
+      float alu41 = ((alu11<-150.0f)?0.0f:alu40);
+      float alu42 = (alu12?((float)(__builtin_nanf(""))):alu41);
+      float alu43 = (((alu17<128.0f)==0)?((float)(__builtin_inff())):(((((((((((((0.00015359208919107914f*alu35)+0.0013392627006396651f)*alu35)+0.009618384763598442f)*alu35)+0.055503472685813904f)*alu35)+0.24022644758224487f)*alu35)+0.6931471824645996f)*alu35)+1.0f)*__builtin_bit_cast(float, (int)(((alu31+127)<<23)))*__builtin_bit_cast(float, (int)((((cast2-alu31)+127)<<23)))));
+      float alu44 = ((alu17<-150.0f)?0.0f:alu43);
+      float alu45 = (alu18?((float)(__builtin_nanf(""))):alu44);
+      float alu46 = (((alu23<128.0f)==0)?((float)(__builtin_inff())):(((((((((((((0.00015359208919107914f*alu36)+0.0013392627006396651f)*alu36)+0.009618384763598442f)*alu36)+0.055503472685813904f)*alu36)+0.24022644758224487f)*alu36)+0.6931471824645996f)*alu36)+1.0f)*__builtin_bit_cast(float, (int)(((alu32+127)<<23)))*__builtin_bit_cast(float, (int)((((cast3-alu32)+127)<<23)))));
+      float alu47 = ((alu23<-150.0f)?0.0f:alu46);
+      float alu48 = (alu24?((float)(__builtin_nanf(""))):alu47);
+      *(((float*)(val1))+alu2) = (alu39/val6[2]);
+      *(((float*)(val1))+alu3) = (alu42/val6[3]);
+      *(((float*)(val1))+alu4) = (alu45/val6[1]);
+      *(((float*)(val1))+alu1) = (alu48/val6[0]);
+    }
+  }
+}

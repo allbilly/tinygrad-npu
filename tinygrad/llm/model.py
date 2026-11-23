@@ -521,8 +521,12 @@ class TransformerBlock(FFNBlock):
     # generated kernel's throughput. It takes the *whole concrete cache buffer* plus start_pos as a
     # float scalar, because a symbolic extent cannot be a kernel placeholder. Guarded to exactly the
     # geometry it was verified at; everything else falls through to the generic path below.
+    # A sliding window at least as wide as the cache never masks anything, so the fused causal
+    # kernel is exact for it too. Gemma2 sets 4096, which with a 512 context means every position
+    # stays visible -- without this it fell back to the decomposed path and measured 1.93 s of a
+    # 2.63 s prefill in one reduction (r_2_128_(start_pos+128)_4_2_32_4).
     if (ATTN_KERNEL and idx_mask is None and not hasattr(self, 'attn_sinks') and len(start_pos) == 1
-        and self.config.sliding_window == 0):
+        and (self.config.sliding_window == 0 or self.config.sliding_window >= assigned_kv.shape[3])):
       try:
         from extra.rockchip.attn_native import attention as _attn_kernel, supported as _attn_ok
       except ImportError:

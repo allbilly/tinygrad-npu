@@ -37,7 +37,11 @@ TEXT = ("The history of the printing press begins with movable type in East Asia
 def main() -> int:
     ckpt = sys.argv[1]
     kv, _ = gguf_parse(ckpt)
-    ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:128]
+    try:
+        ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:128]
+    except Exception:   # e.g. gemma2's tokenizer preset is not supported; timing does not need text
+        vocab = len(kv["tokenizer.ggml.tokens"]) if "tokenizer.ggml.tokens" in kv else kv[f"{kv['general.architecture']}.vocab_size"]
+        ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(127)]
     model, _ = Transformer.from_gguf(ckpt, max_context=512)
     NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
     tp, var = Tensor([0.0]), UOp.variable("start_pos", 0, 511)
