@@ -455,10 +455,10 @@ class FFNBlock:
         cmp_ = (route_scores.unsqueeze(-1) > route_scores.unsqueeze(-2)) | (
                (route_scores.unsqueeze(-1) == route_scores.unsqueeze(-2))
                & (ar.reshape(1, 1, ne, 1) < ar.reshape(1, 1, 1, ne)))
-        perm_buf = route_scores.const_like(0).scatter(
-            -1, cmp_.sum(axis=-1).cast("int32"),
-            ar.reshape(1, 1, ne).cast(route_scores.dtype).expand(route_scores.shape))
-        perm_f = perm_buf.reshape(-1).float()
+        # The buffer the kernel reads is pairwise_topk's RANK array (rank[j] = how many entries beat j),
+        # not its scatter of ids: with the top-6 at ranks 58..63, positions-of-58..63 are those experts.
+        # Host check (check_router_host.py): rank[0,14,50,35,19,23] = 63,62,61,60,59,58.
+        perm_f = cmp_.sum(axis=-1).cast("int32").reshape(-1).float()
         xf = x.reshape(-1).float()   # the plan's placeholder is fp32
         # All three projections on the NPU. A bisection with only the gate on the NPU still degraded the
         # text ("by hand, one at a time, one at a time ... the the histo"), so the culprit is the index
