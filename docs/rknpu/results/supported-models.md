@@ -7,7 +7,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
-| 2 | Qwen3.5-4B | **1333.24 ms** | **6.570 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +5.6% |
+| 2 | Qwen3.5-4B | 1333.24 ms (trials 2173 / 1272 / 1333; warm probe **1267.6**) | **6.570 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +0.4% warm / +5.6% official median |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
@@ -38,9 +38,18 @@ DeepSeekOCR-3B, 128 prompt / ctx 512:  TTFT 64576 ms   decode 1.906 tok/s
 reference:                             617.63 ms       37.24 tok/s
 ```
 
-That is not a tuning gap: it is a 3B MoE with 64 experts, 6 active, and our tree runs that path
-serially. Its 27x decode and 100x prefill are the expert dispatch, which is a separate project from the
-levers in this document.
+That is not a tuning gap, and the ledger says exactly where it is: **96% of the 529 ms step is two
+generated reduction kernels**,
+
+```
+r_896_6_40_32      284.017 ms   22 calls   12,910 us/call
+r_320_6_4_28_32    224.654 ms   11 calls   20,423 us/call
+all GEMM rows       16.8   ms               the actual work
+```
+
+i.e. the serial 64-expert gather. Fusing or batching that gather is a project of its own (it is the
+same class as `rockchip_int8_swiglu_pack`: a hand-written kernel replacing generated reductions), and
+it is the single largest measured gap among the runnable models.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 
@@ -110,6 +119,13 @@ not a kernel question.
    faster at half=6144, so the gate is per width).
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
 5. **CBUF banks**: shipped rule for m=1,k=4096; neutral at k=2048/1024/3584, so do not chase it.
+
+## Blocked on the user: four checkpoints are not on this machine
+
+Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B and Qwen2-0.5B are four of the twelve and have no file here
+(`ls checkpoints | grep -iE "tinyllama|qwen3-0.6|qwen2.5-1.5"` is empty). They need to be fetched
+before those rows can be measured; nothing in this tree blocks them (the archs are llama/qwen2
+relatives that the generic loader handles).
 
 ## Next
 
