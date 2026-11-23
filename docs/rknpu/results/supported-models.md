@@ -11,7 +11,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
-| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead; decode -1.1% against a *published, different-runner* number |
+| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | 43363.6 ms | **6.829 tok/s** | 617.63 ms | 37.24 tok/s | **3.6x faster** than before, still 5.5x off (per-expert scalar FF) |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | 824.91 ms (trials 824.1 / 826.5 / 824.9, stable) | **7.690 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +10% is structural (`m=64` at k>2048) |
@@ -100,12 +100,21 @@ the config fields it needs were added (`embedding_scale`, `final_logit_softcappi
 module is written against a newer `TransformerBlock` than this tree has. The port is reverted; the
 inert config fields and rope `factors` support are kept, with the finding in the dispatch comment.
 
-**Qwen3-VL's 1.1% is a protocol artefact, not a row.** Its decode ledger is 93% GEMM rows at the same
-per-call times as the Qwen3.5-2B for identical shapes (821.7 vs 824.9 us on 12288x2048), and its probe
-wall is 61.93 ms against the reference's published 62.19. That published number comes from a different
-tree and runner (`repro-paths-a.md` §4: `~/tg-commit`, `run_candidate_qwen3vl_timing.py`, 1 warm-up +
-3 trials), so a fair comparison needs that runner - which is available but is a separate harness job,
-not a kernel question.
+**Qwen3-VL's 1.1% was the window, and it is now measured against its own tree.** The archive's runner
+(`~/r2-lfm-20261116/candidate_timing_child.py`) no longer exists on this machine, but the tree it ran
+does (`~/tg-commit`, `1b2a5db33`, clean) and so does the documented argv, so the entry point it called
+was run directly with that argv and only `--tokens 63` changed (fixture sha256 verified
+`ea0368b5a22fb71b`):
+
+```
+reference, own tree/harness, 63 tokens:  median decode 15.949 tok/s (62.70 ms/token), warmed TTFT 356.25 ms
+ours:                                    15.899 tok/s (62.90 ms), TTFT 355.24 ms
+```
+
+So decode is **-0.3%**, not -1.1%: the published 16.08 came from a 7-interval window in a runner that
+is gone. The ledger also shows why there is no row to win: 93% of the step is GEMM at the same per-call
+times as the 2B for identical shapes, and the reference ran with adaptive clocks (its `clocks_after`
+read NPU 300 MHz, CPU 2208000) against our pinned ones.
 
 ## Standing levers, in the order they paid
 
@@ -133,6 +142,16 @@ not a kernel question.
    faster at half=6144, so the gate is per width).
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
 5. **CBUF banks**: shipped rule for m=1,k=4096; neutral at k=2048/1024/3584, so do not chase it.
+
+## Phi3 prefill: why the instructed K-split is a prepare-path change
+
+The plan was m=128 over two accumulated K tiles (2048+1024) instead of two m=64 passes. The obstacle is
+upstream of the loop that would change: the weights are packed into 4096-deep K tiles at **prepare**
+time (`pack_weight_int8_ktiles(..., ktile=K_TILE)`), and `row_tile` is derived from `self.depth`, not
+from the packed tile (`k_max = round_up(min(K_TILE, self.depth), 32)`). So m=128 needs both the packing
+depth and `k_max` changed, and the two partials are then summed **after** dequantisation (`acc + piece`),
+which reorders the float accumulation - a numerics decision that affects every model sharing that path
+(the 4B's k=2560 rows would also become two tiles). That is why I did not land it as a one-line change.
 
 ## The one remaining one-phase gap: Phi3 prefill
 
