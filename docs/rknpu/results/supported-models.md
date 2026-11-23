@@ -270,11 +270,17 @@ CPU text  ' by hand, one letter at a time, and a single mistake could ruin an en
 
 Still not coherent, so still not a valid row. What is ruled out: the per-projection arithmetic (the NPU
 planes match the CPU planes at 3-4e-3 in `check_index_rule.py`) and the coarse index rule (it reproduces
-the CPU planes when fed the kernel's own permutation). What is not yet ruled out: the rebuilt buffer may
-not be byte-identical to the kernel's (the model applies group-top-k masking and a bias before topk, and
-the rebuild mirrors the expression but not the exact tensor), and an accumulation effect across 33
-projections. The next step is to capture the kernel's permutation for one decode call *and* the rebuilt
-buffer for the same call and diff them, rather than continuing to infer from the text.
+the CPU planes when fed the kernel's own permutation). **Bisection: it is the index path, not a projection.** Running with *only the gate* on the NPU (up and
+down on the CPU) still degrades the text - "by hand, one at a time, one at a time, one at a time.The
+history ... the the histo" - so neither the up nor the down plan is the culprit, and a single NPU
+projection is enough to break it, which removes the "33 projections accumulating" hypothesis.
+
+The buffer diff cannot be done in place: reading `route_scores` inside the capture raises "usage of
+device CPU disallowed", so the host has to rebuild it from known inputs - the snapped activation
+(`r_896`'s args[1], 1280 floats), the router weight `blk.ffn_gate_inp.weight`, and the block's gating
+(softmax or sigmoid per `expert_gating_func`, the bias if `exp_probs_b`, the group mask if
+`expert_group_count > 1`) - and compare *that* against the kernel's captured 64-int permutation. That is
+the measurement which settles which experts the model uses.
 
 ### The CPU bound, and why the reference cannot be matched there
 
