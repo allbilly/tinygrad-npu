@@ -17,7 +17,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
 | 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
-| 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
+| 11 | Qwen2-0.5B | **143.41 ms** (143.47/143.41/143.33) | 41.40 tok/s (41.397/41.319/41.225) | 141.62 ms | 48.78 tok/s | prefill -1.3% (was -12.2%) after five split kernels; decode -15.1%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **236.64 ms** today (238.07/236.35/236.64), best arm 235.32; pre-change tree 258.23 same session | 25.46 tok/s (25.510/25.479/25.437) | 235.18 ms | 27.04 tok/s | prefill -0.6% at today's level and **-7.2% vs its own pre-change tree**; -5.9% decode; projects +4.0% at the recorded level (labelled projection) |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
@@ -687,6 +687,23 @@ in the table. On TinyLlama's 128-token prefill that was 29.4 ms of a 258.9 ms wa
 | `E_4_128_32_2_2` (RoPE + KV store, added) | 1.94 | 0.71 | 22 |
 | replay sites | 254.30 | 235.55 | 337 |
 
+Qwen2-0.5B has five kernels of the same structure (hidden 896, 14 heads, 2 kv heads), each checked on
+its dumped source before being added:
+
+| kernel | serial | split | calls |
+| --- | ---: | ---: | ---: |
+| `E_32_224_4_4` (fused q/k/v layout) | 5.91 | 1.49 | 48 |
+| `r_128_224_4` (row norm) | 4.94 | 1.49 | 48 |
+| `E_14_128_32_2` (q RoPE) | 3.60 | 1.66 | 24 |
+| `E_2_128_32_2_2` (RoPE + KV store) | 1.57 | 0.49 | 24 |
+| `E_28672_4` (4-input residual add) | 2.32 | 1.00 | 25 |
+| **its prefill wall** | **160.9** | **148.5** | |
+
+Gate: `check_logits.py on|off <ckpt>` on Qwen2-0.5B's full 151936-wide logits row, bitwise
+`f8e9b9630ee83268` both ways with 8 kernels rewritten. Recorded 3+3: **143.41 ms**
+(143.47/143.41/143.33), 41.40 tok/s. Decode stays -15.1%: 896 is 1.75 of the recipe's 512-deep int8
+groups, so every weight read is 14.3% longer than the data and no kernel change removes that.
+
 The RoPE kernel is memory-bound, so four threads give 1.6x and not 4x; its wall effect (~2 ms) is below
 this session's between-arm spread and is therefore recorded as a row-level result only. Gate: same
 `check_logits.py`, bitwise with 8 kernels rewritten (`E_32_128_32_2` added).
@@ -823,7 +840,7 @@ reference gets its edge by putting QK/PV on the NPU (its own note: NPU 15.85 + C
 | --- | --: | --- | --: | --: | --- |
 | Qwen3-0.6B | 234.9 | attn 72.49, gate/up 38.80, 4096x1024 21.94, down 17.90, E_8_128 13.55, swiglu 13.30, submit 62.1 | 184.83 | -50 | attn is 31% of it; a perfect NPU attention (50.27) gives -22 → 213, still 15% off the *published* cell, and ahead of every arm the reference itself re-measured (247.6-271.6) |
 | Qwen2.5-1.5B | 410.5 | gate/up tile1 91.08, down 69.57, attn 54.01, swiglu 37.00, gate/up tile2 31.27, E_128_4480 23.11, submit 178.3 (43%) | 355.97 | -54.5 | device submit is 43% of the wall; the second gate/up tile is a ragged 5632 (2.9x first tile's time for 2.2x its width). Decode is already at parity: ledger 58.25 ms/step vs the reference's 57.4 |
-| Qwen2-0.5B | 163.5 | gate/up 40.96, attn 35.41, down 20.72, swiglu 17.44, submit 54.1 | 141.62 | -22 | decode is padding-bound (896 → k=1024 tiles); prefill is attention plus a 14% padded weight read |
+| Qwen2-0.5B | 160.9 -> 148.5 | gate/up 40.1, attn 33.8, down 20.7, swiglu 17.4, and 16.0 ms of serial elementwise kernels (now 5.1) | 141.62 | -22 | now -1.3% (recorded 143.41): 10.9 ms of it was unsplit kernels; what remains is attention 33.8 and the 896 -> 1024 padded read |
 | TinyLlama-1.1B | 258.9 -> 237.9 | attn 62.1, gate/up 61.7, down 31.1, swiglu 18.7, submit 97.0, and 21.2 ms of it was unsplit elementwise kernels (now 11.4) | 235.18 | -9 | **23.7 ms of prefill work removed by two bitwise changes** (paired 4/4); projects to ~219.7 at the recorded level, blocked only by the prefill level drift |
 | Gemma4-E2B | 713.1 | gate/up tiles 120.72 + 59.87, down 101.31, attn 99.64, swiglu 37.30, submit 265.0 | 479.08 | -234 | device-bound: submit 265 + the three GEMM classes |
 | DeepSeekOCR-3B | 3973 | expert GEMMs on the CPU | 617.63 | -3355 | NPU expert path is 35.4 tok/s but its int8 tiles break text at 11 layers; needs fp16 experts |
