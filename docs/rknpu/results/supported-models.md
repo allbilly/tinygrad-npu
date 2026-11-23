@@ -297,6 +297,11 @@ GEMM, same dequantise order - only the addresses move):
 3. `_fused_source`'s dequantise loops iterate `cols` and write with `out_stride` as the row stride
    (today they use `key.n`, which is per-tile).
 
+The task geometry is verified with the real shape: four sources (2 row halves x 2 column tiles) at
+m=64, k=3072, n=12288/4096 build a **12-task chain, `tasks % 3 == 0`**, with per-source parts
+`12288 -> (0,4096)(4096,4096)(8192,4096)` and `4096 -> (0,1376)(1376,1376)(2752,1344)`, core mask 7.
+So the enabler accepts exactly this case; what remains is the plan/dequantise indexing above.
+
 Gate before any model run: build both paths on one real activation - two `packed_matmul_int8_fused`
 calls plus `cat` versus the merged call - and require **bitwise equality**. Then ids, then the 3+3.
 Expected: the 23.4 ms copy disappears and one submit per layer is saved (`int8_task_plan_multi`'s
