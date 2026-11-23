@@ -691,6 +691,9 @@ the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-
 
 ## Next
 
+- **TinyLlama-1.1B** is the closest of the fetched four (+3.5% prefill, -6.0% decode) and its prefill
+  ledger has no pathological row: attention 65.15 ms (22 calls), fused gate/up 62.14, down 31.53,
+  swiglu 18.70, device submit 97.3 of a 244.1 ms wall. Nine ms is spread across those, not one fix.
 - **Qwen3-0.6B / Qwen2.5-1.5B / Qwen2-0.5B**: all three share a prefill gap (12-20%) that the larger
   models do not have; their decode gaps are 3-16%. Same lever order as elsewhere: prefill ledger first.
 - **DeepSeekOCR-3B**: the NPU expert path is fast (35.4 tok/s) but its int8 per-row tiles give ~4e-3 per
