@@ -711,6 +711,41 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## TinyLlama's decode bound: every remaining millisecond is at a floor
+
+The decode step is 38.15 ms for 26.21 tok/s and the reference is 36.98, so 1.17 ms is missing. Measured,
+per step, with the element counts the calls actually carry:
+
+| component | measured | per-unit | floor |
+| --- | --: | ---: | --- |
+| quantise | 0.26 ms | **0.66 ns/element** (396288) | ~0.8: `qz_row` must make two passes (max, then codes) |
+| dequantise | 0.33 ms | **0.72 ns/element** (460032) | 0.72, the documented single-core floor |
+| syncs | 0.21 ms | **0.94 us per ioctl** (224) | one `RKNPU_MEM_SYNC_*` ioctl each |
+| attention | 1.23 ms | 56 us/call | 4-way pooled, compute-bound at ~10 GFLOP/s |
+| swiglu | 0.57 ms | 26 us/call | 4.6 ns/element = one thread's rate; the single row cannot be split by row |
+| KV store | 0.19 ms | 63 us/layer over 3 calls | masked whole-cache write at T=1 |
+| rope | 0.09 ms | 2 calls/layer | 512 elements |
+| replay-C call overhead | ~0.8 ms | ~2.4 us x 337 calls | 225 of those calls are tiny elementwise kernels |
+
+So the 1.17 ms is not recoverable from userspace: the three fused-call components are already at
+0.66/0.72 ns per element and 0.94 us per ioctl, the attention and swiglu are at their instruction floors,
+and the rest is 2.4 us of per-call overhead across 337 calls. The device side is 34.4 ms for 1034 MB =
+30.1 GB/s, **91% of the 33.79 GB/s DDR ceiling, and the same 34.4 ms the reference must also spend** --
+its total is only possible with a ~2.6 ms host. Closing TinyLlama's decode therefore needs *fewer
+kernels per token* (fusing rope + KV store + the residual into the attention call would remove ~110 of
+the 225 tiny calls, ~0.3 ms), not a faster one.
+
+**Two more priced and rejected this turn.** `CORES_OVERRIDE[1536] = 1` on Qwen2.5's down projection
+changes nothing (70.25 against 71.13 ms), so its low TOPS is not a core-split artefact. And the
+whole-prefill throughput is the *same* as the reference's: Qwen2.5's gate/up is 135 GFLOP in 121 ms =
+**1.12 TOPS**, and the reference's own 355.97 ms for the model's ~384 GFLOP is **1.08 TOPS**. Both are
+running the same class of NPU recipe at ~19% of the 6 TOPS peak, so the remaining prefill gaps are
+overhead, not GEMM efficiency.
+
+One row is worth its own look: `E_128_4480_4` on Qwen2.5 is 21.83 ms for 28 calls, i.e. 611 MB of
+traffic at 28 GB/s -- it reads **both** sources of a select for every element. Splitting it into two
+contiguous copies would halve that, ~10.9 ms of a 20.8 ms gap.
+
 ## K/V is read once per KV head now (bitwise), and the rows after it
 
 `attn_row` fetched the visible K and V slice once per *query* head; 8 of TinyLlama's 32 query heads share
