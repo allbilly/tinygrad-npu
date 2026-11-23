@@ -710,6 +710,29 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### The prefill program, attempt 3: the patch was not the cause either
+
+The two earlier attempts patched with a contiguous 32-bit formula. `moe_npu` uses the **split** form, and
+for the fp16 body it is exactly right -- a unit test against a body built at the target address matches
+word for word:
+
+```
+A[25]=0x0201100000001070   patch(A[25], 0x23456780)=0x0201234567801070   B[25]=0x0201234567801070  match True
+rhs match True  0x0201300040001110 vs 0x0201300040001110
+```
+
+So the patch formula is retired as an explanation. The correct patch with `iommu_domain_id = dev.domain`
+also blocked (90 s), and the same chain submitted from **Python** with the identical bodies, patches and
+buffers returns 5.306e-04. Three attempts, three blocked submits, three driver traces; the board is
+healthy after each (`max_abs_err=0.0000`, no lock holder).
+
+What is now excluded: the patch encoding, the job flags (5), the request number, the `m` word, the domain,
+the sync placement, the gather and the scatter. What remains is state that `moe_npu.ExpertPlan` carries
+and a standalone driver does not -- its chain comes from `int8_task_plan_multi` and its buffers from
+`_payload_buffer`/`_plane_buffer`, and the submit is emitted inside the same program that `install_npu_experts`
+has already run in-model. A fourth attempt must be an **ExpertPlan subclass**, not a driver: that is the
+only remaining variable, and it is also the form that already works.
+
 ### The prefill program, attempt 2: blocked as well, and this line is now closed
 
 Attempt 2 copied `moe_npu`'s working emission verbatim -- the packed 104-byte `Submit`, `flags 5`, the
