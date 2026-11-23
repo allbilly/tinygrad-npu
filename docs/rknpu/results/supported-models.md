@@ -158,15 +158,29 @@ one 6-expert submit:                    0.308 ms (base 0xfaab0000, top 0xff82000
 So the data path is complete and measured: 33 submits/token (22 gate/up + 11 down) = **10.2 ms of
 device work against the CPU's 21.6**, before the per-call host cost the fused program would add.
 
-What remains is C generation and wiring:
+* **The index rule is gated against the CPU kernel itself.** One real decode call (`r_896_6_40_32`) was
+  snapped - its 64-int permutation, its activation and the six planes it wrote - and the NPU chain was
+  run on those same inputs with the rule's experts:
 
-1. the six indices on the device: the permutation buffer is already an argument of the captured CPU
-   kernel, and the rule "positions in the permutation of the values 58..63" reproduces that kernel's six
-   outputs on the one dumped sample - it should be gated against the CPU kernel's own planes on real
-   calls, not on one sample;
-2. a fused C program that quantises once, rebuilds and patches word 34 of the 18 bodies from those
-   indices, submits once and dequantises six planes with `w_scale[idx*n + j]`;
-3. `ExpertWeights.__call__` wiring, gated on the CPU kernel's arithmetic and then on ids.
+```
+permutation[0:6] = [63, 12, 33, 31, 5, 22]
+rule (positions of 58..63) = [23, 19, 35, 50, 14, 0]
+NPU plane vs the CPU plane it was built for: 3.12e-03, 4.27e-03, 2.71e-03, 3.25e-03, 1.79e-03, 3.21e-03
+control - best-matching expert among all 64 for each CPU plane: 23, 19, 35, 50, 14, 0  (exactly the rule)
+```
+
+The control is the part that makes it a gate: a wrong index would have shown a different best match, not
+merely a larger error. So the rule "positions in the permutation of the values 58..63" is the kernel's
+semantics, reproducible in 8 lines of C:
+
+```c
+for (int k = 0; k < 6; k++) { int pos = 0; for (int i = 0; i < 64; i++) if (perm[i] == 58+k) { pos = i; break; } eidx[k] = pos; }
+```
+
+What remains is C generation and wiring: a fused program that computes those six indices, quantises
+once, rebuilds and patches word 34 of the 18 command-buffer bodies, submits once and dequantises six
+planes with `w_scale[idx*n + j]`; then the `ExpertWeights.__call__` wiring, gated on the CPU kernel's
+arithmetic (3e-3 above) and then ids.
 
 ### The CPU bound, and why the reference cannot be matched there
 
