@@ -285,35 +285,37 @@ device CPU disallowed", so the host has to rebuild it from known inputs - the sn
 `expert_group_count > 1`) - and compare *that* against the kernel's captured 64-int permutation. That is
 the measurement which settles which experts the model uses.
 
-### The index hypothesis is refuted; what is left is slot order
+### Slot order is measured and it is the identity; what is left is precision
 
-The host reconstruction (`check_router_host.py`) answers what the kernel's 64-int buffer is: a **rank
-array** (`rank[j]` = how many entries beat entry j). Its positions of 58..63 are the score top-6, which
-is what the kernel uses:
+`check_index_rule.py` **is** the 6x6 matrix, and it passes. One snapped decode call, the plan run on the
+six rule-ordered experts, every plane compared against every CPU-kernel plane:
 
 ```
-score top-6                    [0, 14, 50, 35, 19, 23]
-rank[0,14,50,35,19,23]         63, 62, 61, 60, 59, 58
-positions of 58..63 captured  [23, 19, 35, 50, 14, 0]   <- the top-6
+6x6 relative-error matrix (row = our rule-ordered slot, col = CPU kernel slot):
+  slot 0: 7.00e-03 1.33e+00 1.34e+00 1.57e+00 8.36e-01 1.29e+00   -> CPU slot 0
+  slot 1: 7.83e-01 1.06e-02 8.97e-01 9.79e-01 5.66e-01 1.07e+00   -> CPU slot 1
+  slot 2: 9.71e-01 1.11e+00 1.10e-02 1.10e+00 9.84e-01 1.09e+00   -> CPU slot 2
+  slot 3: 9.88e-01 1.04e+00 9.65e-01 8.73e-03 1.03e+00 9.50e-01   -> CPU slot 3
+  slot 4: 1.12e+00 1.26e+00 1.80e+00 2.17e+00 5.08e-03 1.21e+00   -> CPU slot 4
+  slot 5: 9.92e-01 1.39e+00 1.17e+00 1.16e+00 6.95e-01 9.82e-03   -> CPU slot 5
+slot mapping (ours -> CPU): [0, 1, 2, 3, 4, 5]   identity: True
 ```
 
-and the model's own `sel` is *not* that: `pairwise_topk` returns `buf[..., n-k:]` on the rank array,
-i.e. the **ranks** of experts 58..63 (`[35,21,47,17,52,29]`), not expert ids. Passing `sel` therefore
-selects ranks-as-ids, which is why the first hook attempt failed.
+The diagonal is 5.1e-03 .. 1.1e-02 and every off-diagonal is 0.5 .. 2.2, so the pairing is unambiguous.
+The control agrees: each CPU plane's best-matching expert among **all 64** is exactly the rule's choice
+(23, 19, 35, 50, 14, 0), and the rule's own order is the CPU kernel's slot order. So no reordering of
+`probs` or of the plan's slots is needed or possible: **the mixture already pairs each expert with the
+right probability**, and the slot-order hypothesis is refuted.
 
-The hook now passes the model's own rank array, so its experts are the kernel's experts. **The text
-still degrades** (35.39 tok/s, `' by hand, one one in the world, one, type. and the.the. vertex, ... the.
-the. the.'`). Since the per-slot arithmetic also matches the CPU at 3-4e-3 on the snapped activation, the
-index hypothesis is refuted as the sole cause. What remains is **slot order**: the CPU path multiplies
-its six expert planes by `probs` taken at `sel` (rank values, not ids) in `sel`'s order, while my six
-planes are ordered by the rule. Unless those two orders coincide, the weighted sum pairs each expert
-with the wrong probability - which corrupts the mixture without corrupting any single projection.
+What remains is the 5-11e-3 per plane itself. The dense linears in every other row here are the
+*original* Q8_0 bytes, so only their activations are quantised; an expert is dequantised to f16 and then
+**re-quantised to one int8 code per row with one row scale**, which is why its error is ~10x the dense
+path's, and 33 of those per token over 11 layers is what breaks the text. The fix is therefore to stop
+re-quantising: fp16 expert weights (the f16 values are exact Q8_0 dequantisations) with fp16
+activations, which costs 2x the 2.86 GB the int8 plans take (5.7 GB against 15 GB of RAM with a 1.9 GB
+model) and needs its own packer plus the same three-plan plumbing.
 
-The next measurement: with one snapped call, run the plan on all six rule-ordered experts and compare each
-of its planes against *each* of the CPU kernel's six planes (a 6x6 match matrix). That reveals the slot
-permutation directly, and the fix is then either reordering `probs` or reordering the plan's slots.
-
-### The CPU bound, and why the reference cannot be matched there
+### The CPU bound, and why the reference cannot be matched there### The CPU bound, and why the reference cannot be matched there
 
 Five routes were measured and ruled out before concluding the experts have to move:
 
