@@ -671,6 +671,28 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## Query blocking the attention: bitwise, and slower (rejected)
+
+The attention is the largest host row on every small model (Qwen3-0.6B 72.49 ms = 31% of prefill,
+TinyLlama 65.15), so the first thing tried was sharing each K/V row read across four queries:
+
+```
+geometry                       bitwise   old      new      ratio
+qwen3-0.6b (16h/8kv/d128)      yes       10.29    11.27    0.91x
+qwen3-0.6b pos=64              yes       20.47    22.40    0.91x
+tinyllama   (32h/4kv/d64)      yes       12.14    11.73    1.03x
+decode      (1 token)          yes        0.17     0.18    0.98x
+```
+
+Bitwise-identical on all four, and **not faster**: the visible K/V slice is ~32 KB per head and already
+cache-resident, so the re-read cost the change was meant to remove was not there, while four score rows
+and four output accumulators cost registers. Reverted (`extra/rockchip/attn.c` restored, gate kept at
+`docs/rknpu/results/attn-port/check_tile.py`).
+
+Two things this establishes: the attention is **compute-bound** (3.3 GFLOP/s serial, ~7 with the pool),
+not memory-bound, so closing it needs fewer instructions per MAC - fp16 arithmetic or the NPU's QK/PV -
+not better locality.
+
 ## The six behind rows: what the ledgers say can close them
 
 Every remaining model now has a measured ledger. The picture is the same shape in four of six: the
