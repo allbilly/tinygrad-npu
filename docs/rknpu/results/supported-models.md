@@ -206,12 +206,22 @@ gate/up (rows=1, shared activation):  worst 1.297e-02, 0.317 ms/call
 down    (rows=6, per-expert rows):    worst 1.258e-02, 0.318 ms/call
 ```
 
-**The one integration fact left**: `ExpertPlan.call` is a Python ctypes call, so inside the model's
-`@function` capture it would run once and freeze - the decode steps would reuse the first token's
-planes. It has to become a **PROGRAM UOp** with the output as a placeholder, exactly as
-`_FusedInt8Plan.__call__` does (`Tensor(UOp.alloc(...))` + `program.call(out, x, params)` +
-`Tensor(out.uop.after(call))`). That is ~20 lines mirroring `_fused_program`, and it is the last
-mechanism before the model hook.
+**The graph wrapper exists but cannot be gated standalone.** `ExpertPlan.call_graph` now builds the call
+as a PROGRAM UOp (placeholders for out/activation/permutation/params, a sink, the source, the compiled
+binary) and returns `Tensor(out.uop.after(call))`, mirroring `_fused_program`. What it cannot do is run
+outside the model: a **known-good** `packed_matmul_int8_fused` plan, wrapped in the same `TinyJit` in the
+same process, fails with the identical `NotImplementedError: need map` from `exec_kernel`. So that error
+is the standalone harness, not the wrapper - direct realize of a fused plan is not supported here, and
+only the model's own capture path exercises it. Two bugs were found and fixed on the way regardless:
+
+* a realized CPU `Tensor` as the params argument gets mapped to the Rockchip device (`need map`); the
+  plans pass `UOp.new_buffer("CPU", ...)` + a `ctypes` memmove instead;
+* building that buffer or compiling the source inside a capture fails with "usage of device CPU
+  disallowed", so both happen at plan-build time under `Context(ALLOW_DEVICE_USAGE=1)`.
+
+The remaining step is therefore the model hook, which is also the only valid gate for the graph path:
+`_feed_forward` for `T == 1` with the pre-packed 64-expert buffers, then ids against the 24.93 tok/s
+build. If the wrapper is wrong, that run says so; the standalone probes cannot.
 
 **What wiring needs, with its costs stated.** The plan needs a pre-packed 64-expert buffer per matrix,
 because packing the six selected experts per call would cost ~20 ms/token.
