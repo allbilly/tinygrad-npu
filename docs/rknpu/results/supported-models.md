@@ -710,6 +710,33 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## Qwen3-0.6B's decode is at its floors too: the gap is per-call, not per-row
+
+Attributed with `probe_decode_sites.py` (28 layers, 119 fused calls/step):
+
+| row | ms/step | per unit |
+| --- | --: | --- |
+| gate/up `1_6144_1024` | 6.333 | 176 MB at **27.8 GB/s** |
+| head `1_24384_1024` + tail | 4.900 + 0.204 | 156 MB at 31.8 GB/s |
+| `1_4096_1024` (up half) | 4.391 | |
+| down `1_1024_3072` | 3.458 | |
+| o `1_1024_2048` | 2.534 | |
+| attention `1_512` | 1.860 | 66 us/call, 4-way pooled |
+| swiglu `1_3072` | 0.408 | 14.6 us/call |
+| `E_256_4` / `E_16_64_2` / `E_8_64_2_2` | 0.260 (86 calls) / 0.217 / 0.135 | qk-norm and rope, 256-1024 elements |
+| fused-call host | 0.69 | quant 0.20 + deq 0.27 + syncs 0.22 |
+
+**21.08 (device) + 0.69 (fused host) + 2.89 (CPU kernels) = 24.66 ms**, against a bench step of 25.9 ms
+and a reference of 24.7. So the itemised work *already equals the reference's whole step*; the ~1.2 ms
+that separates this row is per-call/executor work outside the sites (~300 calls/step at ~4 us), the same
+shape as TinyLlama's 1.1 ms. No row of it is addressable by a kernel or fused-host change.
+
+That makes both remaining small-model decode gaps a **kernel-count** problem, and it makes
+DeepSeekOCR's expert-major prefill batching the only behind row with a step-change available (its fp16 six
+-expert submit is proven at 2.1e-4..7.9e-4 per plane and 0.488 ms/call, but per-token submission costs
+~2.1 s of prefill; one submit per layer over all 64 experts with gathered tokens is the shape that fits
+the reference's 617 ms).
+
 ## The offset-tiling attempt failed, and it exposed a real index bug from the dual-grid commit
 
 The plan was to serve the aligned tiles as *offsets* into one full-width pack (the packed layout is
