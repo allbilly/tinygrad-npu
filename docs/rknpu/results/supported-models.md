@@ -18,7 +18,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
 | 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
 | 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
-| 9 | TinyLlama-1.1B | 243.44 ms (243.4/243.3/243.7) | 25.41 tok/s (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | fetched this session; behind both (-3.5% prefill, -6.0% decode) |
+| 9 | TinyLlama-1.1B | 243.44 ms (243.4/243.3/243.7) | 25.41 tok/s (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | fetched this session; behind both (-3.5% prefill, -6.0% decode); token-major attention is a further **-1.8% prefill paired**, 2/2 pairs (see the drift note) |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -701,6 +701,20 @@ clocks, affinity or the NPU: attributing it needs a dedicated experiment.
 Consequence: TinyLlama's row stays at the recorded 243.44 with this session's paired -1.8% noted, and no
 absolute prefill number on this host should be compared to one taken in a different session until that
 component is found. Paired arms in one session remain valid.
+
+Two clues for that experiment, both measured, neither yet conclusive:
+
+- `thread_split.install()` reports `transforms applied: NONE` for TinyLlama, while the Qwen2.5-1.5B
+  run in the same session reports `{'E_512_4': 1}` and 26 `compile_cached` names (TinyLlama: 16, of
+  which 12 are `qz_row`). TinyLlama's 262144-element elementwise kernels are not reaching the splitter,
+  so if they were split when 243.44 was recorded their cost would differ by 3-4x - the right order for
+  the 18 ms. This is the first thing to test, not the clocks.
+- The difference is prefill-only (decode step 39.20 ms vs 39.17 ms) and the device is not involved
+  (NPU-busy 96.9 vs 96.7 ms of a 262 vs 244 ms wall), so it is host-side work on the 128-token path.
+
+Qwen2.5-1.5B re-checked the same session at 71-73 C: 419.63 ms / 16.425 tok/s (trials 411.13, 428.12,
+419.63) against the recorded 417.44 / 16.83. Prefill agrees within 0.5%; decode is 2.4% lower at the
+hot end of the band, so that row is unchanged and still behind.
 
 ## Query blocking the attention: bitwise, and slower (rejected)
 
