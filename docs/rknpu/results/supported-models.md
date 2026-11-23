@@ -12,7 +12,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
-| 7 | DeepSeekOCR-3B | 43363.6 ms | **6.829 tok/s** | 617.63 ms | 37.24 tok/s | **3.6x faster** than before, still 5.5x off (per-expert scalar FF) |
+| 7 | DeepSeekOCR-3B | 4062.83 ms | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.7x, decode 3.65x faster; decode 1.5x off, prefill 6.6x off |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | **761.79 ms** (762.0/761.8/761.3) | **7.692 tok/s** | 748.45 ms | 7.68 tok/s | decode ahead; prefill +1.8% (the tile-assembly copy; both alternatives measured worse) |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
@@ -61,9 +61,42 @@ decode step        529.10  -> 146.14 ms      (ledger)
 official 3+3       TTFT 64576 -> 43363.6 ms, decode 1.906 -> 6.829 tok/s, ids identical
 ```
 
-Still 5.5x off the reference (37.24 tok/s): what remains is the per-expert scalar FF itself, which the
-reference runs as fused kernels. Vectorising *inside* one output would reorder the float sum and break
-bitwise equality, so that part needs a deliberate numerics decision, not a pattern.
+Still 5.5x off the reference at that point: the per-expert scalar FF itself. The body was then
+replaced, with an explicit numerics decision rather than a reordering:
+
+**The decision.** The emitted body loads each of the 32 codes per block separately and routes every
+product through `(float)(__fp16(scale * code))`. The replacement quantises the activation row to int8
+once per call (one symmetric scale per row) and computes each block's dot as int8 x int8 -> int32,
+dequantised once by the block's fp16 weight scale. That is not a reordering of the same sum: the fp16
+rounding per product is gone and the 32 terms are associated into four 8-lane groups. It is the same
+arithmetic class the model's dense Linears already use on the NPU, and it is checked two ways:
+
+```
+check_body.py   r_896: relative error 8.1e-3 vs generated   8.5x faster serial
+                r_320: relative error 9.3e-3 vs generated   9.3x faster serial
+generated ids   identical to the pre-change run in every configuration below
+output          coherent continuation of the prompt (decoded, not just ids)
+```
+
+```
+decode ledger   step 146.14 -> 39.77 ms      r_896 71.760 -> 15.20, r_320 56.193 -> 6.51
+official 3+3    decode 6.829 -> 24.928 tok/s (trials 24.928 / 24.927 / 24.929), ids identical
+```
+
+The same body then replaced the prefill variants (`r_<tokens>_896_...`, `r_<tokens>_320_...`), whose
+only difference is a token-major loop outside: TTFT **43231.9 -> 8408.7 ms**. Splitting that token
+loop four ways (it is disjoint) took it to **4062.83 ms**, i.e. **10.7x** the 43363.6 baseline, with
+the same ids. Decode reads 20.68 tok/s in that run only because the board was at 84.1 C (75.8 C in the
+24.93 run); the decode kernels are the same four names and the same sources in both runs.
+
+The kernel lives in `extra/rockchip/moe_q8.py`: it keeps the emitted prologue verbatim (that is what
+resolves the six expert indices from the 64-entry routing permutation) and replaces only the output
+loop, with the shape literals as an authorisation check.
+
+Remaining: prefill is 6.6x off (4062.83 vs 617.63) and decode 1.5x off (24.93 vs 37.24). Both now sit
+in the expert GEMM's bandwidth: 227 MB of expert weights per token at 33.79 GB/s is 6.7 ms of the
+26.85 ms reference step, so the gap is no longer scalar code - it is that the reference runs the
+expert GEMM on the NPU while this path runs it on four A76 cores.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 

@@ -137,6 +137,9 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   (re.compile(r"^r_896_6_40_32$"), 0),
   # Decode emits this one without a leading position field, prefill with one - cover both.
   (re.compile(r"^r_(?:\d+_)?320_6_4_\d+_32$"), 0),
+  # The same accumulation in prefill has a token-major loop outside: disjoint iterations,
+  # and the leading field is the captured token count.
+  (re.compile(r"^r_\d+_896_6_40_32$"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8
@@ -342,6 +345,15 @@ def word_loads(src: str) -> str:
 
 NOOP: set[str] = set()
 
+# DeepSeekOCR's two expert GEMV bodies. `moe_q8` replaces the scalar Q8_0 loop with int8 dot
+# products and quantises the activation per row; it is a numerics change (documented there), and it
+# only fires on a source whose shape literals match the body it was written for.
+try:
+  import moe_q8
+except ImportError:   # the transform is still complete without the expert bodies
+  moe_q8 = None
+MOE_HITS: dict[str, int] = {}
+
 def _noop_source(src: str, name: str) -> str | None:
   """Replace a kernel body with a no-op, keeping its exact ABI. ABLATION ONLY.
 
@@ -372,6 +384,11 @@ def transform(src: str) -> str:
   # whole of "transforms applied: NONE" in every capture. Each pass is a rewrite of the same text,
   # so the order is word loads, then the no-op replacement, then the split.
   out = src
+  if moe_q8 is not None:
+    replaced = moe_q8.rewrite(out, key)
+    if replaced is not None:
+      MOE_HITS[key] = MOE_HITS.get(key, 0) + 1
+      out = replaced
   if WORD_LOAD and key in WORD_LOAD_KERNELS:
     out = word_loads(out)
   if key in NOOP:
@@ -438,6 +455,7 @@ def install() -> None:
     top = sorted(CALLS.items(), key=lambda kv: -kv[1])[:12]
     print(f"\n[thread_split] compile_cached calls {sum(CALLS.values())}, names {top}", flush=True)
     print(f"[thread_split] transforms applied: {HITS or 'NONE'}", flush=True)
+    if MOE_HITS: print(f"[thread_split] expert bodies replaced: {MOE_HITS}", flush=True)
   atexit.register(report)
 
 
