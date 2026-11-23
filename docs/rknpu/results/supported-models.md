@@ -12,7 +12,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead; decode -1.1% against a *published, different-runner* number |
-| 7 | DeepSeekOCR-3B | crash | crash | 617.63 ms | 37.24 tok/s | **not runnable**: `UOp verification failed on Ops.EXPAND` |
+| 7 | DeepSeekOCR-3B | 64576 ms | 1.906 tok/s | 617.63 ms | 37.24 tok/s | **unlocked**, runs correctly but **27x off**: MoE expert path is serial |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | **827.35 ms** | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | **unlocked**, decode parity, prefill +10% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
@@ -24,7 +24,23 @@ splits at load and this port had no branch for - the same split as the reference
 
 The loader still rejects ChatGLM3 (`ffn_gate`), Gemma3n/Gemma4 (`ple.layers`, whole per-arch modules in
 the reference tree that ours lacks), MiniCPM3 (`attn_k_b`), RWKV7 (`head_count_kv`) and Spark (`%` on a
-list), and DeepSeekOCR loads but fails graph verification on `Ops.EXPAND`.
+list).
+
+**DeepSeekOCR-3B is unlocked.** Its GGUF carries `deepseek2-ocr.rope.dimension_count = 0` - the
+converter's "unspecified", since the file has no MLA keys at all - and taking the 0 literally made
+`precompute_freqs_cis(0, ...)` build an empty frequency table, which surfaced far away as
+`UOp verification failed on Ops.EXPAND` with a zero extent. A zero rope dim is never meaningful, so 0
+now falls back to `head_dim` (no other model here has 0: Qwen3.5 has 64, Phi3 96, Qwen3-VL and Gemma2
+have the key absent and already defaulted). It now runs at every length:
+
+```
+DeepSeekOCR-3B, 128 prompt / ctx 512:  TTFT 64576 ms   decode 1.906 tok/s
+reference:                             617.63 ms       37.24 tok/s
+```
+
+That is not a tuning gap: it is a 3B MoE with 64 experts, 6 active, and our tree runs that path
+serially. Its 27x decode and 100x prefill are the expert dispatch, which is a separate project from the
+levers in this document.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 

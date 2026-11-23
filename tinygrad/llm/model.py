@@ -1190,7 +1190,11 @@ class Transformer:
             raise ValueError(f'Phi3 fused gate/up has {up.shape[0]} rows, expected {2*hidden}')
           state_dict[lp + 'ffn_gate.weight'], state_dict[lp + 'ffn_up.weight'] = up[:hidden], up[hidden:]
 
-    rope_dim, log_mul = kv.get(f'{arch}.rope.dimension_count', head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
+    # `rope.dimension_count = 0` is what DeepSeek-OCR's GGUF carries for "unspecified": it has no MLA
+    # keys at all, and taking the 0 literally made `precompute_freqs_cis(0, ...)` build an empty
+    # frequency table, which surfaced far away as `UOp verification failed on Ops.EXPAND` with a
+    # zero extent. A zero rope dim is never meaningful, so fall back to the head dimension.
+    rope_dim, log_mul = (kv.get(f'{arch}.rope.dimension_count', head_dim) or head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
     mscale = log_mul * math.log(kv.get(f'{arch}.rope.scaling.factor', 1.0)) + 1.0 if kv_lora_rank or arch.startswith('deepseek') else None
     yarn = YaRNConfig(factor=kv[f'{arch}.rope.scaling.factor'],
                       orig_ctx_len=kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length']),
