@@ -671,6 +671,32 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## What the reference's own notes say about the small models
+
+Re-reading `~/oNPU/benchmark.md` changes what "the target" means for the small rows. Its Qwen3-0.6B
+section (lines 6749-6800) records four unprofiled processes with three warmups and three measured
+requests each - the same protocol as ours - and their numbers are **slower than the published row**:
+
+| arm | TTFT | decode |
+| --- | --: | --: |
+| published oNPU row | **184.83 ms** | **40.48 tok/s** |
+| its control 1 | 261.39 | 37.96 |
+| its candidate 1 | 253.19 | 38.04 |
+| its candidate 2 | 247.64 | 37.68 |
+| its control 2 | 271.64 | 37.92 |
+| **this tree** | **232.32** | **37.92** |
+
+So on Qwen3-0.6B our prefill is faster than **every** arm the reference measured, and our decode equals
+its best candidate; only its published maximum-clock cohort is ahead. The same section also states its
+attn split for 28 layers: NPU QK/PV 15.85 ms, CPU packing/softmax/unpack 30.90, sync 3.65 - i.e. its
+attention is not a fused single pass either.
+
+**Qwen2-0.5B's decode gap is bandwidth, not code.** Its ledger (23.84 ms/step, 396 sites) is 88% fused
+Linears, all DRAM-bound: gateup `1_9728_1024` 8.19 ms, head `1_24384_1024` 4.90, down `1_896_4096` 3.92,
+attention only 0.67. The INT8 recipe pads a 896-deep weight to **k=1024**, so 12.5% of every weight read
+is zeros - which is roughly the 15.5% decode gap on its own. Unlike the other gaps, that one is not
+addressable in the kernel: it is the recipe's K granularity.
+
 ## The four absent checkpoints: fetched, not blocked
 
 All four are on disk and measured, fetched with `hf download`/`wget` against the official Q8_0 repos;
