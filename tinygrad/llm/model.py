@@ -1149,6 +1149,27 @@ class Transformer:
 
     kv_lora_rank = kv.get(f'{arch}.attention.kv_lora_rank', 0)
     head_dim = kv.get(f'{arch}.attention.key_length_mla', kv.get(f'{arch}.attention.key_length', kv[f'{arch}.embedding_length'] // n_heads))
+    # Phi-3 (and the Spark GGUFs that share its layout) store the projections fused: `attn_qkv`
+    # holds q|k|v, and phi3 additionally holds gate|up in `ffn_up`. llama.cpp splits them at load;
+    # this port had no such branch, so the loader died on `blk.0.ffn_gate.weight`, which the file
+    # does not contain. Same split as the reference's loader.
+    if arch in ('phi3', 'spark2_5'):
+      hidden = kv[f'{arch}.feed_forward_length']
+      q_width, kv_width = n_heads * head_dim, n_kv_heads * head_dim
+      for i in range(num_blocks):
+        lp = f'blk.{i}.'
+        for suffix in ('weight', 'bias'):
+          if (key := lp + 'attn_qkv.' + suffix) in state_dict:
+            fused = state_dict.pop(key)
+            state_dict[lp + 'attn_q.' + suffix] = fused[:q_width]
+            state_dict[lp + 'attn_k.' + suffix] = fused[q_width:q_width + kv_width]
+            state_dict[lp + 'attn_v.' + suffix] = fused[q_width + kv_width:q_width + 2 * kv_width]
+        if (arch == 'phi3' and lp + 'ffn_gate.weight' not in state_dict
+            and (up := state_dict.get(lp + 'ffn_up.weight')) is not None):
+          if up.shape[0] != 2 * hidden:
+            raise ValueError(f'Phi3 fused gate/up has {up.shape[0]} rows, expected {2*hidden}')
+          state_dict[lp + 'ffn_gate.weight'], state_dict[lp + 'ffn_up.weight'] = up[:hidden], up[hidden:]
+
     rope_dim, log_mul = kv.get(f'{arch}.rope.dimension_count', head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
     mscale = log_mul * math.log(kv.get(f'{arch}.rope.scaling.factor', 1.0)) + 1.0 if kv_lora_rank or arch.startswith('deepseek') else None
     yarn = YaRNConfig(factor=kv[f'{arch}.rope.scaling.factor'],

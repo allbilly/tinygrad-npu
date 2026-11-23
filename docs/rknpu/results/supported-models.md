@@ -7,19 +7,24 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
-| 2 | Qwen3.5-4B | — (not retimed) | **151.79 ms/tok** (6.59 tok/s) | 1263.09 ms | 6.48 tok/s | decode ahead |
+| 2 | Qwen3.5-4B | 1428.98 ms | **6.679 tok/s** | 1263.09 ms | 6.48 tok/s | decode ahead, prefill +13% |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead, decode -1.1% |
 | 7 | DeepSeekOCR-3B | crash | crash | 617.63 ms | 37.24 tok/s | **not runnable**: `UOp verification failed on Ops.EXPAND` |
-| 6 | Gemma4-E2B | loader reject | — | 479.08 ms | 11.37 tok/s | `KeyError: gemma4.ple.layers` |
-| 10 | Phi3-3.8B | loader reject | — | 748.45 ms | 7.68 tok/s | `KeyError: blk.0.ffn_gate.weight` |
+| 6 | Gemma4-E2B | loader reject | — | 479.08 ms | 11.37 tok/s | needs `tinygrad/llm/gemma4.py` (the reference tree has one; ours does not) |
+| 10 | Phi3-3.8B | **827.35 ms** | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | **unlocked**, decode parity, prefill +10% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
-Of 19 GGUF checkpoints present, 8 load and 6 of those run; the loader rejects ChatGLM3 (ffn_gate),
-Gemma3n/Gemma4 (`ple.layers`), MiniCPM3 (`attn_k_b`), Phi3 (ffn_gate), RWKV7 (`head_count_kv`) and all
-three Spark (`%` on a list), and DeepSeekOCR loads but fails graph verification.
+Of 19 GGUF checkpoints present, 9 load and 7 of those run. Phi3 was unlocked this session: its GGUFs
+fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
+splits at load and this port had no branch for - the same split as the reference's loader, added inline
+(note: Spark GGUFs share the layout but still fail earlier, on a per-layer `head_count_kv` list).
+
+The loader still rejects ChatGLM3 (`ffn_gate`), Gemma3n/Gemma4 (`ple.layers`, whole per-arch modules in
+the reference tree that ours lacks), MiniCPM3 (`attn_k_b`), RWKV7 (`head_count_kv`) and Spark (`%` on a
+list), and DeepSeekOCR loads but fails graph verification on `Ops.EXPAND`.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 
