@@ -671,6 +671,37 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The attention output permute, the PV nest, and a level drift that invalidates absolute rows
+
+Two changes to `extra/rockchip/attn.c` are shipped, both bitwise:
+
+| change | effect | evidence |
+| --- | --- | --- |
+| write the output token-major (`i*H+h`) instead of head-major (`h*TOK+i`) | the graph stops permuting `(1,H,T,D)->(1,T,H*D)` after every layer: `E_128_32_16_4` disappears, 359 -> 337 calls, one per layer | `attn-port/check_tile.py`, six geometries, `max rel err 0.00e+00` |
+| PV tiled into 16-lane register accumulators, key loop inside | output row touched once instead of per key; per lane the ascending-j sum is unchanged, so bit-exact | same gate; kernel 3-5% faster per geometry (10.40 -> 10.10 ms at 16h/d128) |
+
+Paired ABBA on TinyLlama prefill, both arms in the same session, same clocks (NPU 1 GHz, DDR 2112,
+CPU4/6 2256000), affinity `[4,5,6,7]`, 3+3 each:
+
+| arm | ttft (ms), two runs | decode (tok/s) |
+| --- | ---: | ---: |
+| baseline (`HEAD~1` sources) | 262.60, 261.93 | 25.358, 25.391 |
+| token-major + PV tile | 257.53, 257.65 | 25.440, 25.363 |
+
+Both pairs win; **-4.7 ms, -1.8%**. Decode is unchanged (device-bound at TOK=1).
+
+**The level is not comparable across sessions, and this is a validity problem for the whole table.**
+The *same* TinyLlama configuration that recorded **243.44 ms** earlier in this session reads **262.6 ms**
+now, tightly and repeatably in both cases (243.44/243.29/243.65 against 263.58/262.52/262.60), at the
+same clocks, the same `[4,5,6,7]` affinity, the same governors, the same NPU-busy time (96.9 vs 96.7 ms)
+and temperatures within 1 C (67.5 vs 66.5 C start). Decode step time is identical (39.2 ms both). So an
+8% session-level component affects exactly the prefill path and nothing else, and it is not temperature,
+clocks, affinity or the NPU: attributing it needs a dedicated experiment.
+
+Consequence: TinyLlama's row stays at the recorded 243.44 with this session's paired -1.8% noted, and no
+absolute prefill number on this host should be compared to one taken in a different session until that
+component is found. Paired arms in one session remain valid.
+
 ## Query blocking the attention: bitwise, and slower (rejected)
 
 The attention is the largest host row on every small model (Qwen3-0.6B 72.49 ms = 31% of prefill,

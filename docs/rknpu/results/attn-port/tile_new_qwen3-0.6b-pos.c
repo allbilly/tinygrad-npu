@@ -96,66 +96,33 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
   for (int j = 0; j <= last; j++) { scores[j] = exp2_scalar((scores[j] - mx) * log2e); sum += scores[j]; }
   const float inv_sum = 1.0f / sum;
   for (int j = 0; j <= last; j++) scores[j] *= inv_sum;
-  float *oi = out + ((size_t)bh_q * TOK + i) * D_;
-  for (int d = 0; d < D_; d += 4) *(F4 *)(oi + d) = (F4){0, 0, 0, 0};
-  for (int j = 0; j <= last; j++) {
-    const float p = scores[j];
-    const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_;
-    const F4 pv = (F4){p, p, p, p};
-    for (int d = 0; d < D_; d += 4)
-      *(F4 *)(oi + d) = *(F4 *)(oi + d) + pv * __builtin_convertvector(*(const H4 *)(vj + d), F4);
-  }
-}
-
-
-/* Four queries share each K/V row. `attn_row` re-read the visible K and V slice for every query, which
- * is ~16 KB of cache traffic per (head, query) row and measured 2.59 ms/layer on Qwen3-0.6B against a
- * ~1.1 ms memory bound. Each query's own arithmetic is unchanged - the dot runs over the same d order,
- * max/exp/sum ascend over the same j range, and the PV accumulation ascends over j - so the result must
- * be bitwise identical, which docs/rknpu/results/attn-port/check_tile.py verifies on identical buffers. */
-#define QB 4
-static void attn_tile(float *out, const float *q, const __fp16 *k, const __fp16 *v,
-                      int i0, int nq, int pos, int bh_q, int bh_kv) {
-  float sc[QB][CAP];
-  const float inv = 0.088388348f;
-  const float log2e = 1.4426950216293335f;
-  const float *qp[QB];
-  float *op[QB];
-  int lastq[QB], lastmax = -1;
-  for (int t = 0; t < nq; t++) {
-    qp[t] = q + ((size_t)bh_q * TOK + i0 + t) * D_;
-    op[t] = out + ((size_t)bh_q * TOK + i0 + t) * D_;
-    lastq[t] = pos + i0 + t;
-    if (lastq[t] > lastmax) lastmax = lastq[t];
-  }
-  for (int j = 0; j <= lastmax; j++) {
-    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
-    for (int t = 0; t < nq; t++) {
-      if (j > lastq[t]) continue;
-      F4 acc = (F4){0, 0, 0, 0};
-      for (int d = 0; d < D_; d += 4)
-        acc = acc + *(const F4 *)(qp[t] + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
-      sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
-    }
-  }
-  for (int t = 0; t < nq; t++) {
-    float mx = sc[t][0];
-    for (int j = 1; j <= lastq[t]; j++) if (sc[t][j] > mx) mx = sc[t][j];
-    float sum = 0.0f;
-    for (int j = 0; j <= lastq[t]; j++) { sc[t][j] = exp2_scalar((sc[t][j] - mx) * log2e); sum += sc[t][j]; }
-    const float inv_sum = 1.0f / sum;
-    for (int j = 0; j <= lastq[t]; j++) sc[t][j] *= inv_sum;
-    for (int d = 0; d < D_; d += 4) *(F4 *)(op[t] + d) = (F4){0, 0, 0, 0};
-  }
-  for (int j = 0; j <= lastmax; j++) {
-    const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_;
-    for (int t = 0; t < nq; t++) {
-      if (j > lastq[t]) continue;
-      const float p = sc[t][j];
+  /* Output is token-major: token i's whole row is H_*D_ contiguous, so the graph can reshape
+   * (1,TOK,H*D) directly and no transpose kernel is scheduled. Each (head, token) row is still
+   * D_ contiguous, so the PV tiling below is unchanged. The head-major alternative cost one
+   * 262144-element permute per layer (E_32_512_4_4, 0.56 ms/layer on TinyLlama's ledger). */
+  float *oi = out + ((size_t)i * H_ + bh_q) * D_;
+  /* PV: tile the output row into 16-lane groups held in registers, then walk the keys. The old nest
+   * was `for j { for d: out[d] += p[j]*v[j][d] }`, which loads and stores the whole output row on
+   * every key -- 64 keys x D floats of read + the same of write per (head, query), twice the FLOPs
+   * in traffic. Interchanging the loops keeps, for each output lane, exactly the same ascending j
+   * sequence of `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
+   * docs/rknpu/results/attn-port/check_tile.py) while the row is touched once and v is re-read from
+   * L1 per 16-lane group (D/16 passes over 64 rows of 16 B, versus one pass over 64 rows of D). */
+  for (int d0 = 0; d0 < D_; d0 += 16) {
+    F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+    for (int j = 0; j <= last; j++) {
+      const float p = scores[j];
+      const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
       const F4 pv = (F4){p, p, p, p};
-      for (int d = 0; d < D_; d += 4)
-        *(F4 *)(op[t] + d) = *(F4 *)(op[t] + d) + pv * __builtin_convertvector(*(const H4 *)(vj + d), F4);
+      a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+      a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+      a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+      a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
     }
+    *(F4 *)(oi + d0)      = a0;
+    *(F4 *)(oi + d0 + 4)  = a1;
+    *(F4 *)(oi + d0 + 8)  = a2;
+    *(F4 *)(oi + d0 + 12) = a3;
   }
 }
 
@@ -169,8 +136,7 @@ static void rockchip_attn_part(void *args, int group) {
   const int first = H_ * group / 4, last = H_ * (group + 1) / 4;
   for (int h = first; h < last; h++) {
     const int bh_q = h, bh_kv = h / (H_ / KVH_);
-    for (int i0 = 0; i0 < TOK; i0 += QB)
-      attn_tile(out, q, k, v, i0, (TOK - i0 < QB ? TOK - i0 : QB), pos, bh_q, bh_kv);
+    for (int i = 0; i < TOK; i++) attn_row(out, q, k, v, i, pos, bh_q, bh_kv);
   }
 }
 
