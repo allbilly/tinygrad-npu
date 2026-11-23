@@ -128,6 +128,14 @@ pairs and counts from CPU buffers, gathers into the tight `(k/8,m,8)` layout at 
 patches, submits gate/up, runs swiglu, gathers the down input, submits down, and scatters with the
 router's probs -- 33 submits at ~5 ms is ~165 ms of MoE for the whole prefill.
 
+**The int8 body is not interchangeable for this.** It would be the better route -- 7 m-words instead of
+14, `m` legal to 128 at the padded depth, and it reuses the 2.9 GB decode packing instead of adding
+4.8 GB of fp16 experts -- but a body emitted **directly at m=2** (no patching involved) computes row 0
+exactly and row 1 from the wrong address, with the payload written by the Linear's own quantise rule
+(row-major, stride `padded`). So the int8 activation row stride at `m>1` is not `padded`, and the
+pairing has to be re-derived from `int8_task_plan`'s own `k` before it is used. The fp16 route above is
+the proven one; build on it.
+
 ### The NPU expert route is viable: 0.145 ms/call when captured
 
 The CPU bound (below) says no CPU expert body reaches 37.24. The NPU route was measured before being
