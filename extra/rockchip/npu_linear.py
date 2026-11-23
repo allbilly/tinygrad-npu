@@ -47,6 +47,19 @@ HEAD_FUSED_ARGMAX = True
 TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 
+# Phi3-3.8B prefill. Its GEMMs are k=3072, which the recipe refuses at m=128, so a 128-token pass
+# ran as two m=64 passes (measured 148.85 + 128.32 + 113.16 ms of a 824.91 ms prefill against the
+# reference's 748.45). 3072 splits symmetrically into two 1536-deep tiles, and `_fused_split_pair`
+# already sums two int32 planes before one dequantise with a shared per-row scale, which its own
+# docstring proves bit-identical. Both halves are <= 2048, so m=128 becomes legal and the payload
+# stride stays 3072 - no padding, no extra buffer. Gated on depth==3072, which only Phi3 has here
+# (2B 2048/4096, 4B 2560/4096/9216, 0.8B 1024/2048, Qwen3-VL 2048/4096, Gemma2 2304/9216).
+# MEASURED AND REJECTED: prefill 824.9 -> 924.8 ms. The rows became m=128 at k=1536, which runs at
+# 0.37 TOPS (6.45 ms per 2.4 GMAC call) against 0.52 TOPS for the m=64 full-k=3072 call (4.65 ms), and
+# the call count doubles, so the split loses on both counts. The recipe's m<=64 above k=2048 is not
+# the limiter here; k=3072 at m=64 is simply the faster shape.
+PHI3_HALF_SPLIT = False
+
 # Bytes of packed weights per IOMMU domain. The driver gives each domain an
 # aperture of exactly 4 GiB (rknpu_iommu.c: dma_limit = 1ULL << 32), but this
 # budget counts weights only: command buffers, activation buffers and
@@ -1320,6 +1333,14 @@ class NPULinear:
                     for hk0, hcodes, _ in halves:
                         self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
                     continue
+                if PHI3_HALF_SPLIT and self.depth == 3072 and k == 3072:
+                    # Two 1536-deep halves sharing one per-row scale (the scale is taken over the
+                    # whole row before slicing, so the codes are the ones a single tile would have).
+                    halves = pack_weight_int8_ktiles(tile, self.device, 1536)
+                    shared = halves[0][2].realize()
+                    for hk0, hcodes, _ in halves:
+                        self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
+                    continue
                 codes, scales = pack_weight_int8(tile.pad(((0, 0), (0, padded - k))), self.device)
                 self.packed.append((c0, k0, codes.realize(), scales.realize()))
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
@@ -1396,6 +1417,8 @@ class NPULinear:
         # m<=64 above that, exact at (64, 2560, 4096) in smoke_int8.py. Applying the
         # FP16 bound to INT8 made a 128-token prefill take 8 weight passes instead
         # of 2, which is why our prefill NPU time exceeds the reference's whole run.
+        if PHI3_HALF_SPLIT and self.depth == 3072:
+            k_max = 1536   # the tile depth, not the Linear's: halves are 1536 deep
         row_tile = 128 if k_max <= 2048 else 64
         out_rows = []
         # Only merge when the tile splits 3 ways: narrow n (e.g. ssm_beta, n=32) yields a single
@@ -1426,9 +1449,13 @@ class NPULinear:
                         pc, pk, weight, scales = entries[i]
                         # A shared-scale pair: same `scales` object, second k offset +2048.
                         # Decode only -- at m>1 the 4096-deep submit is the prefill shape.
-                        paired = (K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
-                                  and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS)
-                                  and entries[i + 1][3] is scales and entries[i + 1][1] == pk + 2048)
+                        paired = ((K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
+                                   and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS)
+                                   and entries[i + 1][3] is scales and entries[i + 1][1] == pk + 2048)
+                                  # Phi3 prefill: the 1536+1536 pair at m=128 (see PHI3_HALF_SPLIT).
+                                  or (PHI3_HALF_SPLIT and self.depth == 3072 and part.shape[0] == 128
+                                      and i + 1 < len(entries) and entries[i + 1][3] is scales
+                                      and entries[i + 1][1] == pk + 1536))
                         # One C call: quantize + direct ioctl + dequantize. Measured
                         # 1.45-1.60 -> 0.150-0.208 ms of lazy construction per call (8.3-9.7x)
                         # and Qwen2 0.5B paired decode 3.64 -> 7.95 tok/s. Bit-exact at every

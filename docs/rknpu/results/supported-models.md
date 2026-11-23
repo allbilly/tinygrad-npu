@@ -143,15 +143,24 @@ read NPU 300 MHz, CPU 2208000) against our pinned ones.
 4. **Fused head argmax** (0.8B 32.60 -> 32.10 ms; also lifts the 2B to 14.65 tok/s).
 5. **CBUF banks**: shipped rule for m=1,k=4096; neutral at k=2048/1024/3584, so do not chase it.
 
-## Phi3 prefill: why the instructed K-split is a prepare-path change
+## Phi3 prefill: the K-split was built, measured and rejected
 
-The plan was m=128 over two accumulated K tiles (2048+1024) instead of two m=64 passes. The obstacle is
-upstream of the loop that would change: the weights are packed into 4096-deep K tiles at **prepare**
-time (`pack_weight_int8_ktiles(..., ktile=K_TILE)`), and `row_tile` is derived from `self.depth`, not
-from the packed tile (`k_max = round_up(min(K_TILE, self.depth), 32)`). So m=128 needs both the packing
-depth and `k_max` changed, and the two partials are then summed **after** dequantisation (`acc + piece`),
-which reorders the float accumulation - a numerics decision that affects every model sharing that path
-(the 4B's k=2560 rows would also become two tiles). That is why I did not land it as a one-line change.
+The instructed change (m=128 over two accumulated K tiles instead of two m=64 passes) was implemented
+narrowly: 3072 splits **symmetrically** into two 1536-deep tiles sharing one per-row scale, both halves
+are <=2048 so m=128 is legal, and the payload stride stays 3072 - no padding, no extra buffer, and the
+existing `_fused_split_pair` (two int32 planes summed before one dequantise, bit-identical by its own
+proof) does the accumulation. Gated on `depth == 3072`, which only Phi3 has here.
+
+```
+before:  64,12288,3072  148.85 ms (32 calls)   4.65 ms/call   0.52 TOPS   prefill 822-825 ms
+after:  128,12288,1536  206.41 ms (32 calls)   6.45 ms/call   0.37 TOPS   prefill 924.8 ms
+```
+
+**It loses.** k=1536 at m=128 runs at 0.37 TOPS against 0.52 for k=3072 at m=64, and the call count
+doubles, so the split is worse on both counts. The recipe's `m<=64` above k=2048 is not what limits
+Phi3 - k=3072 at m=64 is simply the faster shape. Reverted (`PHI3_HALF_SPLIT = False`, the code and the
+measurement kept beside the constant), and the model is back to **826.87 ms (826.9 / 826.1 / 827.5)
+with ids identical** to the pre-change build.
 
 ## The one remaining one-phase gap: Phi3 prefill
 
