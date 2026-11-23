@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **1587.68 ms** (2070.2/1587.0/1587.7) | **10.330 tok/s** (10.238/10.332/10.330) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 3.31x off, after removing two splits that were not bitwise |
+| 6 | Gemma4-E2B | **1109.78 ms** (1109.8/1122.6/1109.5) | **10.319 tok/s** (10.236/10.326/10.319) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 2.32x off (was 5.0x) with all four reductions split |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -235,17 +235,25 @@ r_8_28start_pos2B129_2_64_4        yes          3.83 -> ~1       (decode)
 r_8_64_4_28start_pos2B129          yes          5.84 ->  1.68    (3.5x, decode)
 ```
 
-Two kernels that looked like the same family are **not** splittable and are deliberately absent:
-`r_8_32_28start_pos2B<N>29_4_2_{32,64}_4` report differences at every literal-bound loop, because their
-`buf0` is zeroed *inside* the key loop (state carried across iterations). They had been added on the
-query-major-store argument alone and the first, id-gated run read 1123.29 ms; the bitwise harness then
-showed both were wrong, and removing them puts prefill at **1584.44 ms** and decode at **10.347 tok/s**
-(step 96.8 ms). So the honest history is: 2387.59 (nothing split) -> 1123.29 (four split, two wrong)
--> 1584.44 (two split, all bitwise) on prefill, and 8.878 -> 10.347 on decode.
+The two 4-queries-per-iteration variants (`r_8_32_28start_pos2B<N>29_4_2_{32,64}_4`) split at **both**
+the head loop and the q-group loop; `buf0` is zeroed per (head, q-group, key) iteration and every store
+is a distinct address, so there is no state across iterations. They are in the table and measure
+444.43 -> 125.09 ms and 221.79 -> 62.08 ms.
 
-Gemma4 is now **1.10x off on decode** (was 1.28x) and **3.31x off on prefill** (was 5.0x). Two runs of the
-final configuration read 1584.44 and 1587.68 ms prefill and 10.347 / 10.330 tok/s decode; both had one
-anomalous first-or-middle trial (2883.0 and 2070.2), so quote the median and its trials.
+**A correction worth recording, because the gate itself lied once.** These two were briefly removed
+after the harness reported 13k-46k differing bytes. That was an artifact of the *harness*: at a 2 MB
+buffer their stores (~2.6 MB per buffer at `start_pos=63`) ran into the neighbouring allocation, and
+each run corrupted a different one. With buffers sized from the kernel's footprint (16 MB) all nine
+candidates are bitwise. The lesson is about the fixture, not the kernels: a bitwise checker must size
+its buffers from the kernel's actual store extent, or it reports a false failure that is indistinguishable
+from a real one.
+
+Gemma4 is now **1.10x off on decode** (was 1.28x) and **2.32x off on prefill** (was 5.0x):
+
+```
+prefill  2387.59 (nothing split) -> 1109.78 (four reductions split, all bitwise)
+decode    8.878 -> 10.319 (three reductions split; the colliding one content-gated)
+```
 
 Names are not unique across models, which the last of these splits exposed: `r_8_64_4_28start_pos2B129`
 is a plain accumulation in Gemma4 and a **sigmoid** in Qwen3.5-2B, with a different arg layout and

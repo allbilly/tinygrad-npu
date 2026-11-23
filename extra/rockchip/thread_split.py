@@ -153,11 +153,13 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   # 7.71, 5.84 and 3.83 ms per step before the split.
   (re.compile(r"^r_8_28start_pos2B\d+29_2_32_4$"), 0),
   (re.compile(r"^r_8_28start_pos2B\d+29_2_64_4$"), 0),
+  # The two 4-query-per-iteration variants: outer loop = head (8) or q-group (32), both disjoint with
+  # `buf0` zeroed per (head, q-group, key) iteration. Both loops are bitwise in check_split.py, and
+  # 444.43 -> 125.09 ms / 221.79 -> 62.08 ms in the prefill ledger.
+  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_32_4$"), 0),
+  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_64_4$"), 0),
   # NOT LISTED (content-gated in GUARDED_SPLITS instead): r_8_64_4_28start_pos2B<N>29, whose name is
   # also emitted by Qwen3.5-2B for a *different* kernel (a sigmoid, not a plain accumulation).
-  # NOT LISTED: r_8_32_28start_pos2B<N>29_4_2_{32,64}_4. They are the same family by name but the
-  # harness reports differences at every literal-bound loop, so they carry state across iterations
-  # (their `buf0` is zeroed inside the key loop, not outside it) and stay unsplit.
 ]
 # Splits proved bitwise on one captured source, keyed by name *and* required source literals.
 # Kernel names are not unique across models: `r_8_64_4_28start_pos2B129` is a plain accumulation in

@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "extra/rockchip"))
 import thread_split as TS  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
-BUFSZ = 1 << 21
+BUFSZ = 1 << 24   # 16 MB: these kernels write up to ~2.6 MB per buffer at start_pos 63
 CC = ["clang", "-O2", "-fPIC", "-shared", "-Werror=incompatible-pointer-types",
       "-Wno-unused-function", "-Wno-unused-variable"]
 
@@ -30,8 +30,10 @@ KERNELS = [
   # (file stem, entry name, occurrence) - occurrence 0 is the head/query loop in all seven
   ("r_128_2_64_4_4_28start_pos2B12829", "r_128_2_64_4_4_28start_pos2B12829", 0),
   ("r_128_2_128_4_4_28start_pos2B12829", "r_128_2_128_4_4_28start_pos2B12829", 0),
-  # r_8_32_28start_pos2B<N>29_4_2_{32,64}_4 are deliberately absent: they are NOT bitwise under any
-  # literal-bound split (state carried across iterations), so they are not in the table either.
+  ("r_8_32_28start_pos2B12829_4_2_32_4", "r_8_32_28start_pos2B12829_4_2_32_4", 0),
+  ("r_8_32_28start_pos2B12829_4_2_32_4", "r_8_32_28start_pos2B12829_4_2_32_4", 1),
+  ("r_8_32_28start_pos2B12829_4_2_64_4", "r_8_32_28start_pos2B12829_4_2_64_4", 0),
+  ("r_8_32_28start_pos2B12829_4_2_64_4", "r_8_32_28start_pos2B12829_4_2_64_4", 1),
   ("r_8_28start_pos2B129_2_32_4", "r_8_28start_pos2B129_2_32_4", 0),
   ("r_8_28start_pos2B129_2_64_4", "r_8_28start_pos2B129_2_64_4", 0),
   ("r_8_64_4_28start_pos2B129", "r_8_64_4_28start_pos2B129", 0),
