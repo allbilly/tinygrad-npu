@@ -1580,7 +1580,7 @@ class NPULinear:
             if (FUSED_CALL and merge and part.shape[0] > 1 and len(_cols) > 1 and self.columns <= TILE
                     and self.depth <= K_TILE and len(_one_k) == 1 and _ok_parts
                     and not SPLIT_PROBE and not ALL_LAYER_DUMP):
-                _pc, _pk, _pw, _ps = _one_k[0]
+                _, _, _pk, _pw, _ps = _one_k[0]
                 out_rows.append(packed_matmul_int8_fused_cols(
                     dense, _pw, _ps, tuple((col, col, w2) for col, w2 in _cols), self.device,
                     part.shape[0], row_offset=r0, k_offset=_pk,
@@ -1600,11 +1600,11 @@ class NPULinear:
                         # Decode only -- at m>1 the 4096-deep submit is the prefill shape.
                         paired = ((K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
                                    and (K_SPLIT_LAYERS is None or self.layer_index in K_SPLIT_LAYERS)
-                                   and entries[i + 1][3] is scales and entries[i + 1][1] == pk + 2048)
+                                   and entries[i + 1][4] is scales and entries[i + 1][2] == pk + 2048)
                                   # Phi3 prefill: the 1536+1536 pair at m=128 (see PHI3_HALF_SPLIT).
                                   or (PHI3_HALF_SPLIT and self.depth == 3072 and part.shape[0] == 128
-                                      and i + 1 < len(entries) and entries[i + 1][3] is scales
-                                      and entries[i + 1][1] == pk + 1536))
+                                      and i + 1 < len(entries) and entries[i + 1][4] is scales
+                                      and entries[i + 1][2] == pk + 1536))
                         # One C call: quantize + direct ioctl + dequantize. Measured
                         # 1.45-1.60 -> 0.150-0.208 ms of lazy construction per call (8.3-9.7x)
                         # and Qwen2 0.5B paired decode 3.64 -> 7.95 tok/s. Bit-exact at every
@@ -1616,7 +1616,7 @@ class NPULinear:
                             # Build the split plan (buffers, second task array) and discard its lazy
                             # result, then execute the unsplit kernel. Isolates allocation/schedule
                             # from split execution.
-                            _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
+                            _fused_split_pair(dense, weight, entries[i + 1][3], scales, w2,
                                               self.device, part.shape[0], row_offset=r0,
                                               k_offset=pk, column_offset=col,
                                               cores=CORES_OVERRIDE.get(w2, 3),
@@ -1630,7 +1630,7 @@ class NPULinear:
                                                              k_offset=pk, column_offset=col,
                                                              cores=CORES_OVERRIDE.get(w2, 3))
                           else:
-                            piece = _fused_split_pair(dense, weight, entries[i + 1][2], scales, w2,
+                            piece = _fused_split_pair(dense, weight, entries[i + 1][3], scales, w2,
                                                       self.device, part.shape[0], row_offset=r0,
                                                       k_offset=pk, column_offset=col,
                                                       cores=CORES_OVERRIDE.get(w2, 3),
