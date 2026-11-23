@@ -374,6 +374,8 @@ class GatedResidual(HyperConnection):
     return xs + out.unsqueeze(2) * (self.inject(xn) / self.count).sigmoid().unsqueeze(-1) * 2, aux
 
 class FFNBlock:
+  # Set by blocks whose `_attention` can hand its residual to `attn_output` (see `__call__`).
+  fused_residual_attn = False
   def __init__(self, config:TransformerConfig):
     self.config = config
 
@@ -515,11 +517,18 @@ class FFNBlock:
     @function(precompile=True, allow_implicit=True)
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
-      def attend(h:Tensor) -> tuple[Tensor, Tensor|None]:
+      def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
         h = self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
-        return self._attention(h, start_pos, mask), mask
-      res_attn = res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+        return self._attention(h, start_pos, mask, residual), mask
+      if self.fused_residual_attn:
+        # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
+        # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
+        # prefill). Same two fp32 operations in the same order, so it is bitwise.
+        res_attn = lambda xs, sublayer: sublayer(xs, xs)
+      else:
+        res_attn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+      res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
@@ -529,6 +538,7 @@ class FFNBlock:
     return out if isinstance(out, tuple) else (out, None)
 
 class TransformerBlock(FFNBlock):
+  fused_residual_attn = True
   def __init__(self, config:TransformerConfig):
     super().__init__(config)
     assert config.v_head_dim == config.head_dim, "TransformerBlock requires v_head_dim == head_dim"
@@ -544,7 +554,14 @@ class TransformerBlock(FFNBlock):
     if config.attn_sinks: self.attn_sinks = {"weight": Tensor.zeros(config.n_heads)}
     self.indexer = Indexer(config) if config.indexer else None
 
-  def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None) -> Tensor:
+  def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None,
+                 residual:Tensor|None=None) -> Tensor:
+    def project(t:Tensor) -> Tensor:
+      # `attn_output` is an NPULinear when the fused offload is installed; it accepts a residual and
+      # adds it inside its dequantise. Any other Linear (or a declined plan) adds it here instead.
+      if residual is None: return self.attn_output(t)
+      if getattr(self.attn_output, "accepts_residual", False): return self.attn_output(t, residual=residual)
+      return self.attn_output(t) + residual
     if hasattr(self, 'attn_qkv'):
       # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
       # and one activation quantisation instead of three. Exact: the weight scales are per output
@@ -575,7 +592,7 @@ class TransformerBlock(FFNBlock):
     if  idx_mask is None and amd_custom_kernels_supported(x.device) and self.config.ssm is not None and len(start_pos) == 1:
       attn = flash_attention(q, assigned_kv.transpose(0, 1), start_pos[0]+T)
       attn = attn.transpose(1, 2).reshape(B, T, -1)                                    # back to (B,T,D)
-      return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+      return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     # fp32 CPU attention kernel (extra/rockchip/attn_native.py): 17.55 ms per block at 14.6x the
     # generated kernel's throughput. It takes the *whole concrete cache buffer* plus start_pos as a
     # float scalar, because a symbolic extent cannot be a kernel placeholder. Guarded to exactly the
@@ -599,7 +616,7 @@ class TransformerBlock(FFNBlock):
         # the same memory in the same order, but the flat binding of the transposed view costs an
         # fp16 copy of the whole cache (E_262144_4, 8 per token); transposing back makes it a view.
         attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0])   # (B,T,H*D), token-major
-        return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+        return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     assigned_kv = _cache_prefix(assigned_kv, start_pos, T, 3).transpose(0, 1)
     k, v = assigned_kv[0], assigned_kv[1]
     mask = (idx_mask.repeat_interleave(self.config.n_heads // int(idx_mask.shape[1]), dim=1) if idx_mask is not None else
@@ -612,7 +629,7 @@ class TransformerBlock(FFNBlock):
       mask = mask.expand(B, self.config.n_heads, T, S).cat(sink_col.expand(B, -1, -1, -1), dim=-1)
     attn = q.scaled_dot_product_attention(k, v, attn_mask=mask, enable_gqa=True)     # (B,H,T,Hd)
     attn = attn.transpose(1, 2).reshape(B, T, -1)                                    # back to (B,T,D)
-    return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+    return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
 
   def _indexer_mask(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None) -> Tensor|None:
     if self.indexer is None or self.config.max_context <= self.indexer.idx.top_k: return idx_mask

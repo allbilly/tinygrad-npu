@@ -460,6 +460,10 @@ class _FusedKey:
     # merged width, so every dequantise loop's row stride is already right; the per-tile parts are the
     # ones `int8_task_plan_multi` actually emitted, so the dequantise cannot disagree with the submits.
     cols: tuple = ()
+    # Fuse `out + residual` into the dequantise (a 4th program input). The residual is the block's
+    # stream; adding it here deletes a separate 5-stream pass (`E_65536_4` is 4.9 ms of TinyLlama's
+    # prefill). Same two fp32 operations in the same order, so it is bitwise.
+    residual: bool = False
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -648,6 +652,9 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
 }}"""
     regions = 2 if key.m_rows else 1
     _tiles = key.cols or ((0, key.column_offset, key.parts),)
+    res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
+    # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
+    dctx4 = "(void *)r" if key.residual else "0"
     if key.split_k:
       # Two int32 planes summed before the single dequantise. Adding dequantised fp32 partials
       # instead differs in 51.65% of elements; the int32 sum is bit-identical to one 2*k submit.
@@ -657,7 +664,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     const int *src2 = src + {key.m * key.n};
     float *dst = out + (long)row*{key.n} + {offset};
     float a = scales[row];
-    for (int j = 0; j < {width}; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[{key.column_offset + offset} + j];
+    for (int j = 0; j < {width}; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[{key.column_offset + offset} + j]{(f" + r[(long)(row)*{key.n} + {offset} + j]" if key.residual else "")};
   }}""" for offset, width in key.parts)
     else:
       # One tile means `((0, column_offset, parts),)`, i.e. the original formula exactly. With
@@ -669,7 +676,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
     float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset};
     float a = scales[g*{key.m}+row];
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{wcol + offset} + j];
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{wcol + offset} + j]{(f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
   }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
     dpool = _pool_addr() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
@@ -681,7 +688,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     {{{{
     const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
     float *dst = dout + (long)t*{key.n} + {dst_col + offset};
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{wcol + offset} + j];
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{wcol + offset} + j]{(f" + rs[(long)(t)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
     }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
       # Work split: `total = regions*m` rows, one helper each. A column split for decode (where
       # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
@@ -702,13 +709,15 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
   float *dout = (float *)ctx[1];
   const float *dscales = (const float *)ctx[2];
   const float *dw = (const float *)ctx[3];
+  const float *rs = (const float *)ctx[4];
 {dq_loop}
 }}"""
       planes = f"""
   {{
-    void *dctx[4];
+    void *dctx[5];
     dctx[0] = (void *)raw; dctx[1] = (void *)out;
     dctx[2] = (void *)scales; dctx[3] = (void *)w_scale;
+    dctx[4] = {dctx4};
     volatile unsigned long dt[2];
     dt[0] = {dpool}ULL >> 32; dt[1] = {dpool}ULL & 0xFFFFFFFFUL;
     unsigned long daddr = (dt[0] << 32) | dt[1];
@@ -781,6 +790,7 @@ void rockchip_linear(void *args) {{
   U64 *stats = (U64*)params[8];
   unsigned char *payload = (unsigned char*)params[0];
   const int *raw = (const int*)params[1];
+  {res_decl}
   const float *w_scale = (const float*)params[2];
   volatile int *status = (volatile int*)params[3];
   float *scales = (float*)payload;
@@ -816,6 +826,15 @@ def _fused_program(key: _FusedKey) -> UOp:
         inp = UOp.placeholder((key.row_stride * (key.row_offset + key.m),),
                               dtypes.half if key.in_half else dtypes.float, 1)
         params = UOp.placeholder((_PARAMS,), dtypes.uint64, 2)
+        if key.residual:
+            res = UOp.placeholder((key.m * key.n,), dtypes.float, 3)
+            sink = UOp.sink(out, inp, params, res, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
+            renderer = _cpu_renderer()
+            info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
+            _FUSED_PROGRAMS[key] = prog = UOp(Ops.PROGRAM, arg=info, src=(
+                sink, UOp(Ops.LINEAR, src=(out, inp, params, res)),
+                UOp(Ops.SOURCE, arg=source), UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(source))))
+            return prog
         sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
         renderer = _cpu_renderer()
         info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2))
@@ -841,7 +860,7 @@ class _FusedInt8Plan:
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
-                 col_tiles: tuple = ()):
+                 col_tiles: tuple = (), residual: bool = False):
         self.status = ctypes.c_int(0)
         self._raw_tensor = None
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
@@ -918,7 +937,7 @@ class _FusedInt8Plan:
             in_dump=in_dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
-            m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts)
+            m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -958,7 +977,7 @@ class _FusedInt8Plan:
       except Exception:
         return None
 
-    def __call__(self, x: Tensor) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
         # The ioctl runs at realize time, so a failure is only visible here, on the next call.
         # Failing loud on the next Linear is better than silently returning zeroes.
         if (err := self.status.value) != 0:
@@ -977,7 +996,11 @@ class _FusedInt8Plan:
         # custom_kernel would rebuild the placeholders (0.16 ms for two buffers) and throw them
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
-        call = self.program.call(out.uop, x.uop, self.params)
+        if self.key.residual:
+            if residual is None: raise ValueError("this plan fuses a residual but none was given")
+            call = self.program.call(out.uop, x.uop, self.params, residual.uop)
+        else:
+            call = self.program.call(out.uop, x.uop, self.params)
         if self.key.raw_out:
             # `raw_out` skips the dequantise, so nothing writes `out`'s fresh allocation -- the NPU's
             # int32 planes stay in the plan's own buffer. Return a view of that buffer (the caller is
@@ -1143,7 +1166,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
-                buffer_slot: int = 0, col_tiles: tuple = ()) -> _FusedInt8Plan:
+                buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1158,7 +1181,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out, buffer_slot, col_tiles)
+           raw_out, buffer_slot, col_tiles, residual)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -1173,7 +1196,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       split_k=split_k,
                                                       weight_b_dma=weight_b_dma,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
-                                                      in_dump_buf=in_dump_buf, col_tiles=col_tiles)
+                                                      in_dump_buf=in_dump_buf, col_tiles=col_tiles,
+                                                      residual=residual)
     return plan
 
 
@@ -1280,7 +1304,7 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
                              m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
                              cores: int = 3, dump_buf=None, raw_out: bool = False,
                              plan_out: list | None = None, private: bool = False,
-                             buffer_slot: int = 0) -> Tensor:
+                             buffer_slot: int = 0, residual: Tensor | None = None) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
@@ -1304,10 +1328,11 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
                        row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
-                       private=private, buffer_slot=buffer_slot)
+                       private=private, buffer_slot=buffer_slot,
+                       residual=residual is not None and not raw_out)
     if plan_out is not None:
         plan_out.append(plan)
-    return plan(dense)
+    return plan(dense, residual)
 
 
 def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor,
@@ -1342,6 +1367,8 @@ def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor
 
 
 class NPULinear:
+    #: `__call__` takes an optional residual and adds it inside the dequantise (model.py's `project`).
+    accepts_residual = True
     """Drop-in nn.Linear replacement; weights packed once, rows, columns and K tiled."""
 
     def __init__(self, linear: nn.Linear):
@@ -1470,12 +1497,21 @@ class NPULinear:
         return idx if dbg is None else (idx, logits, best, gidx)
 
 
-    def __call__(self, x: Tensor) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
         shape = x.shape
         # One contiguous (rows, depth) view for the whole call: the fused INT8 path bakes the
         # row and K offsets into the kernel instead of materialising a strided tile.
         dense = x.reshape(-1, shape[-1]).contiguous()
         rows = dense.shape[0]
+        # `residual` is the block's stream, fused into the dequantise of the plan that produces the
+        # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
+        # graph adds the dequantised partials and folding the residual into the last one changes the
+        # fp32 summation order (not bitwise). Anything else falls back to `out + residual`.
+        res_dense = None
+        _res_used = False
+        if residual is not None and self.bias is None and self.columns <= TILE:
+            res_dense = residual.reshape(-1, self.columns).contiguous()
+            if res_dense.shape[0] != rows: res_dense = None
         k_max = round_up(min(K_TILE, self.depth), 32)
         # 65536 is the FP16 CBUF bound (banks = ceil(m*k*2/32768) <= 4). The INT8
         # recipe has no such limit: _int8_matmul_body accepts m<=128 at k<=2048 and
@@ -1604,11 +1640,16 @@ class NPULinear:
                         elif FUSED_CALL:
                           _dump = ((ctypes.c_float * (part.shape[0] * w2))()
                                    if (ALL_LAYER_DUMP or (SPLIT_PROBE and self.layer_index == 1)) else None)
+                          # A single K tile is the only case where the residual can ride in the
+                          # dequantise without reordering the fp32 sum.
+                          _res = res_dense if (res_dense is not None and len(entries) == 1
+                                               and r0 == 0 and acc is None and not _res_used) else None
+                          if _res is not None: _res_used = True
                           piece = packed_matmul_int8_fused(dense, weight, scales, w2, self.device,
                                                            part.shape[0], row_offset=r0, k_offset=pk,
                                                            column_offset=col,
                                                            cores=CORES_OVERRIDE.get(w2, 3),
-                                                           dump_buf=_dump)
+                                                           dump_buf=_dump, residual=_res)
                           if _dump is not None:
                             LAYER1_DUMP.append((self.layer_index, part.shape[0], w2, _dump))
                             if ALL_LAYER_DUMP:
@@ -1629,7 +1670,9 @@ class NPULinear:
             out_rows.append(Tensor.cat(*pieces, dim=1) if len(pieces) > 1 else pieces[0])
         out = Tensor.cat(*out_rows, dim=0) if len(out_rows) > 1 else out_rows[0]
         out = out.reshape(*shape[:-1], self.columns)
-        return out if self.bias is None else out + self.bias
+        if self.bias is not None: out = out + self.bias
+        if residual is not None and not _res_used: out = out + residual
+        return out
 
 
 def _walk(obj, visit) -> int:

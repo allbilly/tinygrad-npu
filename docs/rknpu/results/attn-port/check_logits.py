@@ -27,6 +27,11 @@ from tinygrad.llm.kernels import replay_c as RC  # noqa: E402
 RC.REPLAY_SOURCE_OUT = None
 mode = sys.argv[1] if len(sys.argv) > 1 else "on"
 RC.SPLIT_IN_REPLAY = (mode == "on")
+FUSE = sys.argv[3] if len(sys.argv) > 3 else "fuse"
+if FUSE == "nofuse":
+  # force the graph residual add, so the two runs differ only in whether attn_output fuses it
+  import npu_linear
+  npu_linear.NPULinear.accepts_residual = False
 RC.install()
 
 import tinygrad.llm.model as _M  # noqa: E402
@@ -57,7 +62,7 @@ def main() -> int:
     model(prompt, (var.bind(0),), tp).realize()
   out = model(prompt, (var.bind(0),), tp).realize().numpy()   # (1,72,32000) with LOGITS_OUT
   h = hashlib.sha256(out.tobytes()).hexdigest()[:16]
-  print(f"mode={mode} split_in_replay={RC.SPLIT_IN_REPLAY} shape={out.shape} logits_sha256_16={h} "
+  print(f"mode={mode} fuse={FUSE} split_in_replay={RC.SPLIT_IN_REPLAY} shape={out.shape} logits_sha256_16={h} "
         f"sum={out.astype('float64').sum():.6f} rewrites={RC.split_stats['rewritten']} "
         f"by_name={RC.split_stats['by_name']}")
   return 0
