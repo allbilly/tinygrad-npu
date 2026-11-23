@@ -710,6 +710,30 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+### The prefill program, attempt 2: blocked as well, and this line is now closed
+
+Attempt 2 copied `moe_npu`'s working emission verbatim -- the packed 104-byte `Submit`, `flags 5`, the
+32-byte packed `Sync`, `sync_mem(fd,1,...)` on the lhs **and the command buffer** before the ioctl and
+`sync_mem(fd,2,...)` on the planes after -- and still blocked for the full timeout, twice, each leaving a
+driver trace. The board survived both times (`smoke_matmul.py` still prints `max_abs_err=0.0000`, nothing
+holds the NPU lock), but the difference from the *working* Python arm of the same geometry is now known to
+be inside the C submission path, not the geometry or the arithmetic.
+
+What the two attempts establish, and what a third needs:
+
+| known | evidence |
+| --- | --- |
+| the 192-task chain and its patching are correct | the Python arm produces 5.306e-04 / 3.840e-04 on the same bodies, patches and buffers |
+| `flags 5`, request `0xc0686441`, the 104-byte struct, `iommu_domain_id = dev.domain` | found by measurement in attempt 1; the planes only appeared once the domain was set |
+| a CPU-submitted chain of this size blocks from C | two 300-600 s hangs, driver trace each time |
+
+The remaining difference is the *state the plan objects carry*: `moe_npu`'s chain is built by
+`int8_task_plan_multi` and its buffers come from the device's own pools (`_payload_buffer`,
+`_plane_buffer`), while these came from `_encode_task_chain` plus the generic allocator. A third attempt
+should therefore not be a standalone driver at all: it should extend `moe_npu.ExpertPlan` itself (which is
+proven in-model at decode) with a 64-expert batch mode, so every allocation, sync and submit is the one
+that already works.
+
 ### The prefill program, attempt 1: five interface details found, the submit still hangs
 
 Writing the C form directly (bypassing `npu_linear`'s generated program) required finding five things by
