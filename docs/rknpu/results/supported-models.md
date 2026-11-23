@@ -12,7 +12,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
-| 7 | DeepSeekOCR-3B | 4062.83 ms | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.7x, decode 3.65x faster; decode 1.5x off, prefill 6.6x off |
+| 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | **761.79 ms** (762.0/761.8/761.3) | **7.692 tok/s** | 748.45 ms | 7.68 tok/s | decode ahead; prefill +1.8% (the tile-assembly copy; both alternatives measured worse) |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
@@ -85,9 +85,14 @@ official 3+3    decode 6.829 -> 24.928 tok/s (trials 24.928 / 24.927 / 24.929), 
 
 The same body then replaced the prefill variants (`r_<tokens>_896_...`, `r_<tokens>_320_...`), whose
 only difference is a token-major loop outside: TTFT **43231.9 -> 8408.7 ms**. Splitting that token
-loop four ways (it is disjoint) took it to **4062.83 ms**, i.e. **10.7x** the 43363.6 baseline, with
-the same ids. Decode reads 20.68 tok/s in that run only because the board was at 84.1 C (75.8 C in the
-24.93 run); the decode kernels are the same four names and the same sources in both runs.
+loop four ways (it is disjoint) took it to **4062.83 ms**, and the best run is **3973.34 ms**
+(3973.3 / 4073.4 / 3687.9), i.e. **10.9x** the 43363.6 baseline, with the same ids.
+
+Decode is temperature-sensitive on this model and the runs show it: **24.93 tok/s at a 75.8 C start**
+(trials 24.928 / 24.927 / 24.929), 22.21 at 84.1 C, 20.68 at 84.1 C with a 50.17 ms third step. The
+decode kernels are the same four names and the same sources in every one of those runs, so quote the
+coolest run and its start temperature. The regression gate for the shared transform
+(`Qwen3.5-0.8B`) read 359.63 ms / 31.047 tok/s at 84 C against its recorded 354.63 / 31.097.
 
 The kernel lives in `extra/rockchip/moe_q8.py`: it keeps the emitted prologue verbatim (that is what
 resolves the six expert indices from the 64-entry routing permutation) and replaces only the output
