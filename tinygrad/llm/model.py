@@ -621,12 +621,8 @@ class TransformerBlock(FFNBlock):
   def _init_state(self, x:Tensor):
     if not hasattr(self, "cache_kv"):
       # zeroed so the flash kernels can safely read whole tiles past the valid region (masked lanes multiply by 0)
-      # fp32, not fp16: the attention kernel is instruction-bound at ~1 instruction per MAC
-      # (attn-port/check_tile.py), and an fp16 cache adds a convert per 4-lane group to both the QK
-      # dot and the PV accumulation. The cache is 1-4 MB, so doubling it to remove that convert from
-      # the inner loop is the cheapest instruction the kernel has left.
       self.cache_kv = Tensor.zeros(2, x.shape[0], self.config.n_kv_heads, self.config.max_context, self.config.head_dim,
-                                   dtype=dtypes.float, device=x.device if isinstance(x.device, str) else None)
+                                   dtype=dtypes.half, device=x.device if isinstance(x.device, str) else None)
       if isinstance(x.device, tuple): self.cache_kv = self.cache_kv.shard(x.device, 2).realize()
       # start_pos and T have independent symbolic bounds, the slice can overrun the context by all but one of T
       self.freqs_cis = precompute_freqs_cis(self.config.rope_dim, self.config.max_context + x.max_shape[1]-1, self.config.rope_theta,

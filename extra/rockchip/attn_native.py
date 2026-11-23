@@ -81,7 +81,7 @@ def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, di
   body = _source(tokens, capacity, heads, kv_heads, dim)
   out = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 0)
   q = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 1)
-  kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.float, 2)
+  kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.half, 2)
   pos = UOp.placeholder((1,), dtypes.float, 3)
   renderer = _renderer()
   sink = UOp.sink(out, q, kv, pos, arg=KernelInfo(f"rockchip_attn_{tokens}_{capacity}"))
@@ -100,7 +100,7 @@ def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, 
 
 
 def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
-  """q (1,H,T,D); kv (1,2,KVH,capacity,D) the full fp32 cache buffer; pos the absolute position of q[...,0,:].
+  """q (1,H,T,D); kv (1,2,KVH,capacity,D) the full cache buffer; pos the absolute position of q[...,0,:].
 
   Returns (1,T,H*D) token-major: the kernel writes each token's heads contiguously, so the caller's
   `attn_output` can consume the buffer directly instead of paying a (1,H,T,D)->(1,T,H*D) permute
