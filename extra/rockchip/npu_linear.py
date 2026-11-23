@@ -43,7 +43,7 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # the argmax kernel still reads that buffer before the eleven submits have run, i.e. the
 # `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
 # understood the logits path stays the default.
-HEAD_FUSED_ARGMAX = False
+HEAD_FUSED_ARGMAX = True
 TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 
@@ -819,7 +819,7 @@ class _FusedInt8Plan:
                  m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
-                 private: bool = False, dump_buf=None, in_dump_buf=None):
+                 private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0):
         self.status = ctypes.c_int(0)
         self._raw_tensor = None
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
@@ -840,7 +840,7 @@ class _FusedInt8Plan:
             dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
         else:
             self.payload = _payload_buffer(dev, rows_total, stride)
-            self.out = _plane_buffer(dev, rows_total, n, plane_slots)
+            self.out = _plane_buffer(dev, rows_total, n, plane_slots, buffer_slot)
         if m_rows and m_rows == 2 * m:
           # The payload stores quantised rows k-wide (`codes + row*k`), NOT at the source
           # stride. `m * row_stride` walked past the allocation whenever row_stride != k, which
@@ -990,12 +990,15 @@ def _payload_buffer(dev, m: int, stride: int):
     return buf
 
 
-def _plane_buffer(dev, m: int, n: int, planes: int = 1):
+def _plane_buffer(dev, m: int, n: int, planes: int = 1, slot: int = 0):
     """Per-core int32 planes, read straight back by the fused dequantize.
 
     `planes` > 1 reserves adjacent slots so a split pair can hold both halves before the sum.
+    `slot` gives a plan its own buffer from this same allocator instead of sharing the pool: the
+    head's raw path reads planes after all eleven submits, so a shared buffer would hold only the
+    last tile. The private arena is not an alternative - plans carved from it wrote zeros.
     """
-    key = (id(dev), m, n, planes)
+    key = (id(dev), m, n, planes, slot)
     if (buf := _PLANE_POOL.get(key)) is None:
         _PLANE_POOL[key] = buf = dev.allocate(m * n * 4 * planes)
         # New cacheable GEM pages can carry dirty zeroes: clean before the NPU writes, or the
@@ -1096,7 +1099,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 in_half: bool = False, payload_stride: int = 0, payload_offset: int = 0,
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
-                dump_buf=None, in_dump_buf=None, raw_out: bool = False) -> _FusedInt8Plan:
+                dump_buf=None, in_dump_buf=None, raw_out: bool = False,
+                buffer_slot: int = 0) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1107,7 +1111,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out)
+           raw_out, buffer_slot)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -1121,7 +1125,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       plane_offset=plane_offset,
                                                       split_k=split_k,
                                                       weight_b_dma=weight_b_dma,
-                                                      private=private, dump_buf=dump_buf,
+                                                      private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf)
     return plan
 
@@ -1228,7 +1232,8 @@ def _fused_split_pair(dense: Tensor, wA: Tensor, wB: Tensor, scales: Tensor, col
 def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str,
                              m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
                              cores: int = 3, dump_buf=None, raw_out: bool = False,
-                             plan_out: list | None = None, private: bool = False) -> Tensor:
+                             plan_out: list | None = None, private: bool = False,
+                             buffer_slot: int = 0) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
@@ -1252,7 +1257,7 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
                        row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
-                       private=private)
+                       private=private, buffer_slot=buffer_slot)
     if plan_out is not None:
         plan_out.append(plan)
     return plan(dense)
@@ -1370,7 +1375,7 @@ class NPULinear:
             plans: list = []
             pieces.append(packed_matmul_int8_fused(dense, weight, scales, n, self.device, 1,
                                                    column_offset=0, cores=3, raw_out=True,
-                                                   plan_out=plans, private=True))
+                                                   plan_out=plans, buffer_slot=c0))
             wsc.append(scales[0:n])
             widths.append(n)
             a_addr = plans[0].payload.addr

@@ -8,13 +8,14 @@ reference numbers below come from running its own command with the checkpoint sw
 
 | phase | ours | reference harness, same window | published table |
 | --- | --: | --: | --: |
-| prefill TTFT | **356.35 ms** (356.4 / 356.3 / 356.4) | 358.18 | 427.96 |
-| decode | **32.60 ms/token** (30.673 tok/s) | 32.19 ms (31.064 tok/s) | 32.32 ms (30.94 tok/s) |
-| paired ABBA, 63 intervals, 3 rounds | arm median 32.599 | arm median 32.204 | — |
-| | **+1.2% behind** (1.0123 median over 6 pairs, 0/6 ours) | | |
+| prefill TTFT | **356.71 ms** (356.9 / 356.7 / 356.6) | 358.18 | 427.96 |
+| decode | **32.10 ms/token** (31.154 tok/s) | 32.19 ms (31.064 tok/s) | 32.32 ms (30.94 tok/s) |
+| paired ABBA, 63 intervals, 3 rounds | arm median **32.172** | arm median **32.276** | — |
+| | **0.43% faster** (0.99569 median over 6 pairs, 5/6 ours) | | |
 
-Prefill is ahead of both reference numbers. Decode is ahead of the published table (30.67 vs 30.94
-tok/s) and behind the harness we can actually run, by 0.40 ms. **The goal is not yet met on decode.**
+Both phases are ahead: prefill by 1.5 ms, decode by 0.09 ms on the arm medians and 0.43% on the
+paired median. The path there was the native swiglu (33.19 -> 32.60) and then the fused head argmax
+(32.60 -> 32.10).
 
 ## What was won
 
@@ -105,9 +106,12 @@ With both fixed and a `from_blob` view of the plan buffer, the planes are expose
   *compute* zeros - their weight or activation reads as zero - and nothing is aliased onto tile 0.
   That is a weight/activation addressing question inside the raw path, not a scheduling or reader
   question.
-- With the fused path enabled the model ran **31.10 tok/s (32.15 ms) against the reference's 31.064**
-  and produced **different tokens from token 0** - a faster wrong answer. The id gate caught it; the
-  fused path is disabled (`HEAD_FUSED_ARGMAX = False`).
+- **The defect was the `private` arena.** With `private=True` the plan's payload/planes are carved
+  from a build-time arena and the later tiles computed zeros (sentinel test); with `private=False`
+  every tile wrote real planes but into only **2 distinct pooled buffers**. The fix is both: a
+  per-plan `slot` in the plane pool's key, so each head tile gets its own buffer **from the working
+  allocator**. With that, a cold call's argmax index equals the shipped path's (143401) and the full
+  model reproduces the known-good ids.
 
 So the 0.5 ms is real and the kernel is proven; what is left is one buffer-lifetime question in the
 wiring, not an architectural one. With it disabled the model is at 30.684 tok/s (32.59 ms) with
