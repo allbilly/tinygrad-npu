@@ -683,7 +683,12 @@ in the table. On TinyLlama's 128-token prefill that was 29.4 ms of a 258.9 ms wa
 | `E_32_512_4_4` | 12.83 | 3.56 | 44 |
 | `r_128_512_4` | 10.34 | 3.01 | 44 |
 | `E_65536_4` | 6.20 | 4.80 | 23 |
-| replay sites | 254.30 | 233.14 | 337 |
+| `E_32_128_32_2` (RoPE, added to the table) | 5.81 | 3.66 | 22 |
+| replay sites | 254.30 | 235.55 | 337 |
+
+The RoPE kernel is memory-bound, so four threads give 1.6x and not 4x; its wall effect (~2 ms) is below
+this session's between-arm spread and is therefore recorded as a row-level result only. Gate: same
+`check_logits.py`, bitwise with 8 kernels rewritten (`E_32_128_32_2` added).
 
 `SPLIT_IN_REPLAY` rewrites such a source with the split only (the word-load pass stays off), compiles it
 and hands the call site the new address. Gate, `attn-port/check_logits.py`: the full 32000-wide logits

@@ -98,6 +98,10 @@ THREAD_SPLIT: dict[str, int] = {
   "E_16_32_128_4": 1,      # store at val0 + (Lidx0<<14) + (Lidx1<<9) + Lidx2 + ...
   "E_32_512_4_4": 0,       # 32 x 512, store at val0 + alu(Lidx0)
   "E_65536_4": 0,          # single 65536 loop, four-way-add store at val0 + Lidx0*4
+  "E_32_128_32_2": 1,      # RoPE: loops Lidx0(32 heads), Lidx1(128 tokens), Lidx2(32); store at
+                           # val0 + (Lidx1<<6) + Lidx2 + (Lidx0<<13), so the token loop owns both
+                           # stores (+32 and +0) and the partition is disjoint. 5.81 ms serial
+                           # on TinyLlama's prefill.
   "r_128_512_4": 0,        # row norm: 128 rows, each owns val0[Lidx1] and its own buf0 accumulator
   "E_131_1536_4": 0,       # 131 x 1536 (131 is not divisible by 4; the transform partitions by
                            # n*group/threads, so the groups get 32/33/33/33)
