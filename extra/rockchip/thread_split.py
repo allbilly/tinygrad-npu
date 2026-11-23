@@ -153,10 +153,20 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   # 7.71, 5.84 and 3.83 ms per step before the split.
   (re.compile(r"^r_8_28start_pos2B\d+29_2_32_4$"), 0),
   (re.compile(r"^r_8_28start_pos2B\d+29_2_64_4$"), 0),
-  (re.compile(r"^r_8_64_4_28start_pos2B\d+29$"), 0),
+  # NOT LISTED (content-gated in GUARDED_SPLITS instead): r_8_64_4_28start_pos2B<N>29, whose name is
+  # also emitted by Qwen3.5-2B for a *different* kernel (a sigmoid, not a plain accumulation).
   # NOT LISTED: r_8_32_28start_pos2B<N>29_4_2_{32,64}_4. They are the same family by name but the
   # harness reports differences at every literal-bound loop, so they carry state across iterations
   # (their `buf0` is zeroed inside the key loop, not outside it) and stay unsplit.
+]
+# Splits proved bitwise on one captured source, keyed by name *and* required source literals.
+# Kernel names are not unique across models: `r_8_64_4_28start_pos2B129` is a plain accumulation in
+# Gemma4 and a sigmoid in Qwen3.5-2B, so a name-only entry would rewrite code it was never checked
+# against. `docs/rknpu/results/gemma4-src/check_split.py` is the gate for these.
+GUARDED_SPLITS: list[tuple[re.Pattern, tuple[str, ...], int]] = [
+  # Gemma4 decode: head loop (8) with the store indexed by `head<<8`, plain float4 accumulation.
+  (re.compile(r"^r_8_64_4_28start_pos2B\d+29$"),
+   ("(float4){(*(buf0+0))", "(float*)(val2))+((Lidx1_0<<9)+Lidx0)"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8
@@ -413,6 +423,12 @@ def transform(src: str) -> str:
     if replaced is not None:
       NOOP_HITS[key] = NOOP_HITS.get(key, 0) + 1
       out = replaced
+  for pattern, required, occurrence in GUARDED_SPLITS:
+    if pattern.match(key) and all(lit in out for lit in required):
+      split = split_source(out, key, occurrence, THREAD_SPLIT_THREADS)
+      if split is not None:
+        HITS[key] = HITS.get(key, 0) + 1
+        return split
   for name, occurrence in THREAD_SPLIT.items():
     if name not in out: continue
     split = split_source(out, name, occurrence, THREAD_SPLIT_THREADS)

@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **1584.44 ms** (1582.6/2883.0/1584.4) | **10.347 tok/s** (10.352/10.345/10.347) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 3.31x off, after removing two splits that were not bitwise |
+| 6 | Gemma4-E2B | **1587.68 ms** (2070.2/1587.0/1587.7) | **10.330 tok/s** (10.238/10.332/10.330) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 3.31x off, after removing two splits that were not bitwise |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -243,8 +243,15 @@ showed both were wrong, and removing them puts prefill at **1584.44 ms** and dec
 (step 96.8 ms). So the honest history is: 2387.59 (nothing split) -> 1123.29 (four split, two wrong)
 -> 1584.44 (two split, all bitwise) on prefill, and 8.878 -> 10.347 on decode.
 
-Gemma4 is now **1.10x off on decode** (was 1.28x) and **3.31x off on prefill** (was 5.0x). The prefill
-trial spread is worth noting: 1582.6 / 2883.0 / 1584.4, with the middle trial anomalous.
+Gemma4 is now **1.10x off on decode** (was 1.28x) and **3.31x off on prefill** (was 5.0x). Two runs of the
+final configuration read 1584.44 and 1587.68 ms prefill and 10.347 / 10.330 tok/s decode; both had one
+anomalous first-or-middle trial (2883.0 and 2070.2), so quote the median and its trials.
+
+Names are not unique across models, which the last of these splits exposed: `r_8_64_4_28start_pos2B129`
+is a plain accumulation in Gemma4 and a **sigmoid** in Qwen3.5-2B, with a different arg layout and
+different index arithmetic. A name-only entry would have rewritten the 2B's kernel with a choice never
+checked against it, so that entry lives in `GUARDED_SPLITS`: a name pattern *plus* required source
+literals. Verified directly - the same-named source splits for Gemma4 and does not for the 2B.
 
 **Known limitation:** `SimpleTokenizer` has no Gemma preset in either tree, so the bench falls back to
 its synthetic 127-token fixture. The timings above are unaffected (same shapes) but the generated text
