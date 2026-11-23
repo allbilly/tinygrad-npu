@@ -16,12 +16,11 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 6 | Gemma4-E2B | **709.37 ms** (708.9/709.9/709.4) | **10.321 tok/s** (10.325/10.321/10.274) | 479.08 ms | 11.37 tok/s | prefill 1.48x off (was 5.0x) with the fused attention at 9.0e-7 parity; decode 1.10x off |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.23 ms** (194.27/194.19/194.23) | 38.54 tok/s | 184.83 ms | 40.48 tok/s | prefill -5.1% (was -20.4%) after six split kernels; decode -4.8%. The published cell is a maximum-clock cohort: the reference's own re-measured arms read 247-271 ms |
-| 3 | Qwen2.5-1.5B | **352.68 ms** (was 376.80) | 17.321 tok/s | 355.97 ms | 17.42 tok/s | **prefill +0.9% ahead**; decode -0.6%, the price of the aligned tile |
+| 3 | Qwen2.5-1.5B | **351.57 / 351.89 ms** (was 376.80) | **17.597 / 17.614 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +1.2%, decode +1.1% |
 | 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
 | 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
-Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
-fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
+Of 23 GGUF checkpoints presentfuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
 splits at load and this port had no branch for - the same split as the reference's loader, added inline
 (note: Spark GGUFs share the layout but still fail earlier, on a per-layer `head_count_kv` list).
 
@@ -710,6 +709,27 @@ a warm-up artefact: three consecutive trials read 824.1 / 826.5 / 824.9 ms. The 
 recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference reaches 748.45 ms
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
+
+## Qwen2.5-1.5B flips to ahead on both phases (7 of 12)
+
+The aligned gate/up tile bought 24 ms of prefill and cost ~1.5% of decode, because at m=1 two 8960-wide
+pieces are slower than the old 12288 + 5632 cut. Both grids are now packed: `prepare` emits the aligned
+grid **and** TILE, the packed-entry key is `(grid, c0, k0, codes, scales)`, and `__call__` picks
+`self.tile` for rows > 1 and `TILE` for decode. One subtlety cost a run: the grid is the *entry key*, so
+it must be one of the two the packer used and not a width clamped to the columns -- clamping made the
+lookup miss and surfaced as `NPULinear.prepare() was not called`.
+
+| run | prefill (ms) | decode (tok/s) |
+| --- | --: | --: |
+| 1 | 351.57 (351.90 / 351.57 / 351.40) | 17.597 |
+| 2 | 351.89 (351.89 / 351.86 / 352.36) | 17.614 |
+| reference | 355.97 | 17.42 |
+| | **+1.2% ahead** | **+1.1% ahead** |
+
+`generated_ids` identical to the previous run. Extra memory is one more copy of the aligned linear's
+weights (Qwen2.5's gate/up, 27.5 MB per layer). Only linears with depth <= 2048 *and* a fused gate/up
+wider than 12288 are touched, which is Qwen2.5's; Gemma2/Phi3 (depth 2304/3072) keep the merged-column
+path untouched.
 
 ## The fused gate/up's column tile now matches its consumer's split (Qwen2.5 prefill -24 ms)
 
