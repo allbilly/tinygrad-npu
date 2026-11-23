@@ -47,7 +47,9 @@ def main() -> int:
   vocab = len(kv["tokenizer.ggml.tokens"])
   ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(127)]
   model, _ = Transformer.from_gguf(str(CKPT), max_context=512)
-  NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
+  NL.fuse_linears(model)
+  NL.replace_linears(model)
+  NL.prepare_linears(model)
   tp, var = Tensor([0.0]), UOp.variable("start_pos", 0, 511)
   prompt = Tensor(ids, dtype="int32").reshape(1, -1)
   for _ in range(3):   # capture, then a warm replay
