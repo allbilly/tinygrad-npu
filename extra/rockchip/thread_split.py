@@ -117,6 +117,18 @@ THREAD_SPLIT: dict[str, int] = {
   "E_14_128_32_2": 1,      # q RoPE: store at (Lidx1<<6) + Lidx2 + (Lidx0<<13), token loop owns it.
   "E_2_128_32_2_2": 1,     # RoPE + KV store: k at (val0<<6)+(Lidx2<<6)+(Lidx1<<15)+Lidx3, v at
                            # (((val0+Lidx2+(Lidx1<<9)+1024)&2047)<<6)+Lidx3; both from Lidx2.
+  # Qwen3-0.6B (hidden 1024, 16 heads, 8 kv heads, d 128): 44.1 ms of serial elementwise kernels on a
+  # 222 ms prefill. Each store rule read off its own dumped source.
+  "E_32_256_4_4": 0,       # fused q/k/v layout: store at (Lidx0<<12) + (Lidx1<<2) (+1024/2048/3072),
+                           # so the Lidx0 loop (32) owns disjoint 4096-float blocks. 7.86 ms serial.
+  "E_8_128_64_2_2": 1,     # RoPE + KV store: k at (val0<<7)+(Lidx2<<7)+(Lidx1<<16)+Lidx3, v at
+                           # (((val0+Lidx2+(Lidx1<<9)+4096)&8191)<<7)+Lidx3; both from Lidx2, and the
+                           # 8191-row ring is injective over a 128-token block. 13.54 ms serial.
+  "E_16_128_64_2": 1,      # q RoPE: store at (Lidx1<<7) + Lidx2 + (Lidx0<<14), token loop owns it.
+  "r_16_128_32_4": 1,      # k norm: alu0 = (Lidx1<<7), store at alu0 + Lidx2, buf0 accumulator is per
+                           # (Lidx1, Lidx2) and the reduce is the innermost loop, so Lidx2 partitions.
+  "r_8_128_32_4": 1,       # same k norm at 8 kv heads.
+  "r_128_256_4": 0,        # row norm: store at val0[Lidx1], reduce over the innermost Lidx0.
   "r_128_512_4": 0,        # row norm: 128 rows, each owns val0[Lidx1] and its own buf0 accumulator
   "E_131_1536_4": 0,       # 131 x 1536 (131 is not divisible by 4; the transform partitions by
                            # n*group/threads, so the groups get 32/33/33/33)
