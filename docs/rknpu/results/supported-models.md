@@ -285,6 +285,44 @@ device CPU disallowed", so the host has to rebuild it from known inputs - the sn
 `expert_group_count > 1`) - and compare *that* against the kernel's captured 64-int permutation. That is
 the measurement which settles which experts the model uses.
 
+### The fp16 expert GEMM works, and what it costs
+
+`check_fp16_experts.py` builds one submit carrying six experts at DeepSeekOCR's gate shape (m=1, n=896,
+k=1280) on the **f16** body (`_matmul_body`, "FP16 streaming with native weights"). Two facts make this
+tractable rather than a new port:
+
+- the f16 command body is patchable exactly like the int8 one: two bodies differing only in the weight
+  address differ in **1 word of 108, at word 34** -- the same word the int8 expert plan already patches;
+- at m=1 both the lhs `(k/8,1,8)` and the output `(n/4,1,4)` layouts are byte-identical to a plain row,
+  so only the *weights* need the `(n/16,k/32,16,32)` permutation (5.7 GB against the int8 plans' 2.86).
+
+Measured, one 18-task chain over 3 cores:
+
+```
+expert 23: 2.896e-04   expert 19: 2.860e-04   expert 35: 7.926e-04
+expert 50: 3.369e-04   expert 14: 3.301e-04   expert  0: 2.076e-04
+worst over six experts: 7.926e-04        one 6-expert f16 submit: 0.488 ms
+```
+
+That is **13x better than the int8 path's 5.1e-3..1.1e-2**, i.e. at or below the CPU path's own error,
+which is the whole point: f16 weights are the exact Q8_0 dequantisation, so there is no second
+quantisation.
+
+**But the cost model says it does not reach the reference either.** 0.488 ms per six-expert call, and
+the plan is m=1, so:
+
+| phase | calls | expert time | total | rate |
+| --- | --: | --: | --: | --: |
+| decode (1 token) | 33 | 16.1 ms | 18.5 + 16.1 = 34.6 ms | ~28.8 tok/s (ref 37.24; int8 measured 35.4; CPU today 24.9) |
+| prefill (128 tokens) | 4224 | 2.06 s | ~2.1 s | still 3.4x the reference's 617 ms |
+
+The int8 plan is faster (0.317 ms/call, 35.4 tok/s) but its 5-11e-3 breaks the text; f16 fixes the
+precision and costs 1.5x per call because it streams twice the bytes. Neither reaches 37.24, and prefill
+stays seconds because the six experts are submitted *per token*. The missing piece is expert-major
+batching at prefill (gather each expert's ~12 tokens, one m~12 GEMM per expert, 192 tasks for all 64
+experts in one submit per layer), which is a separate build on top of this one -- and it is the only
+route to the reference's 617 ms.
+
 ### Slot order is measured and it is the identity; what is left is precision
 
 `check_index_rule.py` **is** the 6x6 matrix, and it passes. One snapped decode call, the plan run on the
