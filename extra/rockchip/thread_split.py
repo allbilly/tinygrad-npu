@@ -117,6 +117,14 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   # as r_16_32_4 does). `\d{3,}` keeps the decode shapes E_8_32_4_4 off these patterns.
   (re.compile(r"^E_\d{3,}_8_32_4_4$"), 0),
   (re.compile(r"^E_\d{3,}_16_64_4$"), 0),
+  # DeepSeekOCR MoE expert accumulation. `r_896_6_40_32` is 1036 lines of inlined scalar code: for
+  # each of 896 outputs it sums 6 experts over 40x32 int8 blocks. The reduction order inside one
+  # output is fixed by the generated expression, but the 896 outputs are independent, so splitting
+  # the outer loop is bitwise-safe - and it is the only lever that does not reorder the sum.
+  # Measured at 284.017 ms (22 calls) and 224.654 (11), 96% of a 529 ms decode step.
+  (re.compile(r"^r_896_6_40_32$"), 0),
+  # Decode emits this one without a leading position field, prefill with one - cover both.
+  (re.compile(r"^r_(?:\d+_)?320_6_4_\d+_32$"), 0),
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8

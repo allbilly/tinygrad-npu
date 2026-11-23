@@ -12,7 +12,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead; decode -1.1% against a *published, different-runner* number |
-| 7 | DeepSeekOCR-3B | 64576 ms | 1.906 tok/s | 617.63 ms | 37.24 tok/s | **unlocked**; 27x gap localised to a 1036-line 6-expert accumulation |
+| 7 | DeepSeekOCR-3B | 43363.6 ms | **6.829 tok/s** | 617.63 ms | 37.24 tok/s | **3.6x faster** than before, still 5.5x off (per-expert scalar FF) |
 | 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | 824.91 ms (trials 824.1 / 826.5 / 824.9, stable) | **7.690 tok/s** | 748.45 ms | 7.68 tok/s | decode parity; prefill +10% is structural (`m=64` at k>2048) |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
@@ -47,11 +47,23 @@ r_320_6_4_28_32    224.654 ms   11 calls   20,423 us/call
 all GEMM rows       16.8   ms               the actual work
 ```
 
-i.e. the serial 64-expert accumulation. `r_896_6_40_32` is **1036 lines of inlined scalar code**: for
-each of 896 FF outputs it sums 6 experts, each a 40x32 block of int8 weights dequantised through
-`(float)((__fp16)(scale * (float)(signed char)))`, with no vectorisation and a fixed addition order.
-12.9 ms per call for 6.9M MACs. Replacing it means reproducing that expression bitwise in a
-hand-written kernel - the same class of work as `rockchip_int8_swiglu_pack`, and its own project.
+i.e. the serial expert accumulation. `r_896_6_40_32` is **1036 lines of inlined scalar code**: for each
+of 896 FF outputs it sums 6 experts, each a 40x32 block of int8 weights dequantised through
+`(float)((__fp16)(scale * (float)(signed char)))`, no vectorisation, fixed addition order.
+
+**What could be taken without reordering the sum:** the 896 outputs are independent, so splitting the
+outer loop is bitwise-safe - and it needed no new kernel, just the pattern table:
+
+```
+r_896_6_40_32      284.017 -> 71.760 ms
+r_320_6_4_28_32    224.654 -> 56.193 ms
+decode step        529.10  -> 146.14 ms      (ledger)
+official 3+3       TTFT 64576 -> 43363.6 ms, decode 1.906 -> 6.829 tok/s, ids identical
+```
+
+Still 5.5x off the reference (37.24 tok/s): what remains is the per-expert scalar FF itself, which the
+reference runs as fused kernels. Vectorising *inside* one output would reorder the float sum and break
+bitwise equality, so that part needs a deliberate numerics decision, not a pattern.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 
