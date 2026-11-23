@@ -46,5 +46,5 @@ if __name__ == "__main__":
     raise SystemExit("bench_replay_c.py requires --npu, or every trial reports 0 submits (M71)")
   print("[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present", flush=True)
   rc = main(replay_installed=True)
-  print(f"[replay_c] {replay_c.stats}", flush=True)
+  print(f"[replay_c] {replay_c.stats} split={replay_c.split_stats}", flush=True)
   raise SystemExit(rc)

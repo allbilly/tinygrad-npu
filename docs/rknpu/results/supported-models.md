@@ -18,7 +18,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
 | 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
 | 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
-| 9 | TinyLlama-1.1B | 243.44 ms (243.4/243.3/243.7) | 25.41 tok/s (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | fetched this session; behind both (-3.5% prefill, -6.0% decode); token-major attention is a further **-1.8% prefill paired**, 2/2 pairs (see the drift note) |
+| 9 | TinyLlama-1.1B | 243.44 ms recorded; **238.7 ms today** (243.4/243.3/243.7) | 25.41 tok/s; **25.51 today** (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | behind on the recorded level; token-major attention (-4.7 paired) and the replay split (-19.0 paired) remove 23.7 ms, projecting ~219.7 -- pending the prefill level drift |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -671,6 +671,42 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The four-way CPU split never ran in the replay path: -19.0 ms paired on TinyLlama
+
+`thread_split` installs itself by patching `ClangCompiler.compile_cached`, but a kernel the replay
+*inlines* into its own C never calls that function -- the call site uses the binary captured in
+`ast.src[3]`. So every kernel in `THREAD_SPLIT` that the replay inlines ran **serially**, in every model
+in the table. On TinyLlama's 128-token prefill that was 29.4 ms of a 258.9 ms wall:
+
+| kernel | serial | split | calls |
+| --- | ---: | ---: | ---: |
+| `E_32_512_4_4` | 12.83 | 3.56 | 44 |
+| `r_128_512_4` | 10.34 | 3.01 | 44 |
+| `E_65536_4` | 6.20 | 4.80 | 23 |
+| replay sites | 254.30 | 233.14 | 337 |
+
+`SPLIT_IN_REPLAY` rewrites such a source with the split only (the word-load pass stays off), compiles it
+and hands the call site the new address. Gate, `attn-port/check_logits.py`: the full 32000-wide logits
+row of the same 128-token prefill, two processes, rewrite off vs on with 7 kernels rewritten
+(`E_65536_4`, `r_128_512_4`, `E_32_512_4_4`, `E_512_4`, prefill and decode variants) --
+`logits_sha256_16 = e4a3e892a5cdfedd` **both ways**, sum identical to 6 decimals.
+
+Paired ABBA, 3+3 each, one session, clocks pinned, affinity `[4,5,6,7]`, start temperatures 72-76 C:
+
+| arm | ttft (ms) | decode (tok/s) |
+| --- | ---: | ---: |
+| A: token-major + PV tile only | 257.32, 258.20 | 25.488, 25.381 |
+| B: A + split in replay | 238.65, 238.87 | 25.509, 25.511 |
+
+Both pairs win: **-18.7 and -19.3 ms, -19.0 mean (-7.4%)**. Decode unchanged.
+
+With the attention change that is **-23.7 ms of measured work removed** from a 243.44 ms row, i.e. more
+than its 8.3 ms gap to 235.18: at the level the row was recorded at it projects to ~219.7 ms. It is not
+claimed as such until the level drift below is explained and the row is re-measured in that state.
+Which kernels are in the table is per model: Qwen2-0.5B reports `split={'seen': 38, 'rewritten': 0}`,
+so it gains nothing (re-measured 157.09 ms / 41.226 tok/s at 73 C, i.e. unchanged), and Gemma2-2B
+re-measured 489.20 / 11.069 at 75-78 C against 482.77 / 11.074 recorded, no regression.
+
 ## The attention output permute, the PV nest, and a level drift that invalidates absolute rows
 
 Two changes to `extra/rockchip/attn.c` are shipped, both bitwise:
@@ -761,7 +797,7 @@ reference gets its edge by putting QK/PV on the NPU (its own note: NPU 15.85 + C
 | Qwen3-0.6B | 234.9 | attn 72.49, gate/up 38.80, 4096x1024 21.94, down 17.90, E_8_128 13.55, swiglu 13.30, submit 62.1 | 184.83 | -50 | attn is 31% of it; a perfect NPU attention (50.27) gives -22 → 213, still 15% off the *published* cell, and ahead of every arm the reference itself re-measured (247.6-271.6) |
 | Qwen2.5-1.5B | 410.5 | gate/up tile1 91.08, down 69.57, attn 54.01, swiglu 37.00, gate/up tile2 31.27, E_128_4480 23.11, submit 178.3 (43%) | 355.97 | -54.5 | device submit is 43% of the wall; the second gate/up tile is a ragged 5632 (2.9x first tile's time for 2.2x its width). Decode is already at parity: ledger 58.25 ms/step vs the reference's 57.4 |
 | Qwen2-0.5B | 163.5 | gate/up 40.96, attn 35.41, down 20.72, swiglu 17.44, submit 54.1 | 141.62 | -22 | decode is padding-bound (896 → k=1024 tiles); prefill is attention plus a 14% padded weight read |
-| TinyLlama-1.1B | 244.1 | attn 65.15, gate/up 62.14, down 31.53, swiglu 18.70, submit 97.3 | 235.18 | -9 | spread: no row holds it |
+| TinyLlama-1.1B | 258.9 -> 237.9 | attn 62.1, gate/up 61.7, down 31.1, swiglu 18.7, submit 97.0, and 21.2 ms of it was unsplit elementwise kernels (now 11.4) | 235.18 | -9 | **23.7 ms of prefill work removed by two bitwise changes** (paired 4/4); projects to ~219.7 at the recorded level, blocked only by the prefill level drift |
 | Gemma4-E2B | 713.1 | gate/up tiles 120.72 + 59.87, down 101.31, attn 99.64, swiglu 37.30, submit 265.0 | 479.08 | -234 | device-bound: submit 265 + the three GEMM classes |
 | DeepSeekOCR-3B | 3973 | expert GEMMs on the CPU | 617.63 | -3355 | NPU expert path is 35.4 tok/s but its int8 tiles break text at 11 layers; needs fp16 experts |
 
