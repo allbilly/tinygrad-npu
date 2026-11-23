@@ -141,14 +141,22 @@ THREAD_SPLIT_PATTERNS: list[tuple[re.Pattern, int]] = [
   # and the leading field is the captured token count.
   (re.compile(r"^r_\d+_896_6_40_32$"), 0),
 
-  # Gemma4 prefill: the explicit masked-softmax reductions, 1.72 s of a 2.38 s prefill (701.40 ms /
-  # 28 calls for the largest). The outer loop is the query position (128), `buf0` is zeroed inside
-  # each (query, kv, head) iteration, and the store is query-major, so partitioning the query loop is
-  # exact. Names are the sanitised form of `(start_pos+N)`: `(`->28, `+`->2B, `)`->29.
+  # Gemma4 attention reductions, verified BITWISE on the captured sources by
+  # docs/rknpu/results/gemma4-src/check_split.py (bare vs split, identical buffers, NaN-free fixture).
+  # Names are the sanitised form of `(start_pos+N)`: `(`->28, `+`->2B, `)`->29.
+  #
+  # Prefill (outer loop = query position, 128; `buf0` zeroed per (query, kv, head) iteration and the
+  # store is query-major): 701.40 -> 171.90 ms and 350.40 -> 85.99 ms.
   (re.compile(r"^r_128_2_64_4_4_28start_pos2B\d+29$"), 0),
   (re.compile(r"^r_128_2_128_4_4_28start_pos2B\d+29$"), 0),
-  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_32_4$"), 0),
-  (re.compile(r"^r_8_32_28start_pos2B\d+29_4_2_64_4$"), 0),
+  # Decode (outer loop = head, 8; store indexed by `head<<N`, so the iterations are disjoint):
+  # 7.71, 5.84 and 3.83 ms per step before the split.
+  (re.compile(r"^r_8_28start_pos2B\d+29_2_32_4$"), 0),
+  (re.compile(r"^r_8_28start_pos2B\d+29_2_64_4$"), 0),
+  (re.compile(r"^r_8_64_4_28start_pos2B\d+29$"), 0),
+  # NOT LISTED: r_8_32_28start_pos2B<N>29_4_2_{32,64}_4. They are the same family by name but the
+  # harness reports differences at every literal-bound loop, so they carry state across iterations
+  # (their `buf0` is zeroed inside the key loop, not outside it) and stay unsplit.
 ]
 THREAD_SPLIT_THREADS = 4
 MIN_ITERS = 8

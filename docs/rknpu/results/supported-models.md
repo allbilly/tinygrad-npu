@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 356.25 ms warmed (its own tree, 63 tokens) | **15.949 tok/s** | prefill ahead; decode -0.3% at a matched window |
 | 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
-| 6 | Gemma4-E2B | **1123.29 ms** (1123.8/1122.2/1123.3) | **8.878 tok/s** (8.874/8.893/8.878) | 479.08 ms | 11.37 tok/s | runs and is measured; prefill 2.13x faster this turn (2387.6 -> 1123.3, ids identical), now 2.34x off prefill / 1.28x off decode |
+| 6 | Gemma4-E2B | **1584.44 ms** (1582.6/2883.0/1584.4) | **10.347 tok/s** (10.352/10.345/10.347) | 479.08 ms | 11.37 tok/s | decode 1.10x off (was 1.28x); prefill 3.31x off, after removing two splits that were not bitwise |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -220,25 +220,31 @@ dim=512), and folding Gemma4's scale-1.0 scores into q (pre-scale by sqrt(D), si
 needs only `end`: a 128-token prompt paid for 512, and prefill measured **6767 ms against 2387** (2.8x
 slower); decode was neutral across a 3+3 (9.019 against 9.012). Both hooks stay None.
 
-**The reduction kernels were split instead.** The block's explicit softmax emits four reductions whose
-outer loop is the query position, with `buf0` zeroed inside each (query, kv, head) iteration and a
-query-major store, so partitioning that loop is exact. Four `THREAD_SPLIT_PATTERNS` entries in their
-sanitised name form (`(start_pos+N)` becomes `28start_pos2B<N>29`):
+**The reduction kernels were split instead - and the split is gated bitwise, not by ids.** The block's
+explicit softmax emits reductions whose outer loop is a disjoint axis (query position in prefill, head
+in decode) with a store indexed by it. Names are the sanitised form of `(start_pos+N)`: `(`->28,
+`+`->2B, `)`->29. `docs/rknpu/results/gemma4-src/check_split.py` compiles each captured source twice
+(bare and through `split_source`) and runs both on identical NaN-free buffers:
 
 ```
-r_128_2_64_4_4_(start_pos+128)    700.86 -> 171.90 ms   (4.08x)
-r_8_32_(start_pos+128)_4_2_32_4   444.43 -> 125.09      (3.55x)
-r_128_2_128_4_4_(start_pos+128)   350.40 ->  85.99      (4.08x)
-r_8_32_(start_pos+128)_4_2_64_4   221.79 ->  62.08      (3.57x)
-prefill wall                     2385.5 -> 1106.7 ms   (ledger)
-official 3+3                     2387.59 -> 1123.29 ms  (1123.8/1122.2/1123.3), ids identical
+                                  bitwise    before -> after (ms)
+r_128_2_64_4_4_(start_pos+128)     yes        700.86 -> 171.90   (4.08x, prefill)
+r_128_2_128_4_4_(start_pos+128)    yes        350.40 ->  85.99   (4.08x, prefill)
+r_8_28start_pos2B129_2_32_4        yes          7.71 -> ~2       (decode)
+r_8_28start_pos2B129_2_64_4        yes          3.83 -> ~1       (decode)
+r_8_64_4_28start_pos2B129          yes          5.84 ->  1.68    (3.5x, decode)
 ```
 
-Gemma4 is now 2.34x off on prefill (1123.29 against 479.08) and 1.28x off on decode, from 5.0x and
-1.26x. Caveat on the gate: with no Gemma preset in `SimpleTokenizer` the prompt is the synthetic
-fixture and its greedy output degenerates to one repeated token, so "ids identical" is weaker evidence
-than usual here; the correctness argument for the split is structural (per-iteration zeroing,
-query-major store) and the speedups are 3.5-4x on each row.
+Two kernels that looked like the same family are **not** splittable and are deliberately absent:
+`r_8_32_28start_pos2B<N>29_4_2_{32,64}_4` report differences at every literal-bound loop, because their
+`buf0` is zeroed *inside* the key loop (state carried across iterations). They had been added on the
+query-major-store argument alone and the first, id-gated run read 1123.29 ms; the bitwise harness then
+showed both were wrong, and removing them puts prefill at **1584.44 ms** and decode at **10.347 tok/s**
+(step 96.8 ms). So the honest history is: 2387.59 (nothing split) -> 1123.29 (four split, two wrong)
+-> 1584.44 (two split, all bitwise) on prefill, and 8.878 -> 10.347 on decode.
+
+Gemma4 is now **1.10x off on decode** (was 1.28x) and **3.31x off on prefill** (was 5.0x). The prefill
+trial spread is worth noting: 1582.6 / 2883.0 / 1584.4, with the middle trial anomalous.
 
 **Known limitation:** `SimpleTokenizer` has no Gemma preset in either tree, so the bench falls back to
 its synthetic 127-token fixture. The timings above are unaffected (same shapes) but the generated text
