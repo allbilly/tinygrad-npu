@@ -1380,7 +1380,9 @@ class NPULinear:
         # cat'ed and then sliced across that boundary, which tinygrad lowers into a select that reads
         # BOTH pieces for every element (Qwen2.5's E_128_4480_4: 21.83 ms, 611 MB at 28 GB/s).
         self.tile = getattr(linear, "tile_width", TILE)
-        self.packed: list[tuple[int, int, Tensor, Tensor]] = []
+        # (grid, c0, k0, codes, scales): an aligned tile packs BOTH the aligned grid (prefill) and
+        # the TILE grid (decode, which was measured 1.5% faster), so the lookup must know which.
+        self.packed: list[tuple[int, int, int, Tensor, Tensor]] = []
         self.device = "ROCKCHIP"
 
     def prepare(self, domains: _Domains) -> None:
@@ -1391,8 +1393,10 @@ class NPULinear:
         # Reserve what a k=4096 split would allocate, unconditionally: enabling the split must not
         # move the device allocator (M150).
         _build_reserve(_device(self.device))
-        for c0 in range(0, self.columns, self.tile):
-            n = min(self.tile, self.columns - c0)
+        grids = sorted({self.tile, TILE}) if (self.tile != TILE and not SPLIT_PROBE) else [self.tile]
+        for grid in grids:
+         for c0 in range(0, self.columns, grid):
+            n = min(grid, self.columns - c0)
             for k0 in range(0, self.depth, K_TILE):
                 k = min(K_TILE, self.depth - k0)
                 tile = self.weight[c0:c0 + n, k0:k0 + k].contiguous()
@@ -1428,7 +1432,7 @@ class NPULinear:
                         _SPLIT_PROBE_TILES[(self.layer_index, c0, k0)] = (
                             full.realize(), full_scales.realize(), a_codes.uop.buffer._buf.dma)
                     for hk0, hcodes, _ in halves:
-                        self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
+                        self.packed.append((grid, c0, k0 + hk0, hcodes.realize(), shared))
                     continue
                 if PHI3_HALF_SPLIT and self.depth == 3072 and k == 3072:
                     # Two 1536-deep halves sharing one per-row scale (the scale is taken over the
@@ -1436,10 +1440,10 @@ class NPULinear:
                     halves = pack_weight_int8_ktiles(tile, self.device, 1536)
                     shared = halves[0][2].realize()
                     for hk0, hcodes, _ in halves:
-                        self.packed.append((c0, k0 + hk0, hcodes.realize(), shared))
+                        self.packed.append((grid, c0, k0 + hk0, hcodes.realize(), shared))
                     continue
                 codes, scales = pack_weight_int8(tile.pad(((0, 0), (0, padded - k))), self.device)
-                self.packed.append((c0, k0, codes.realize(), scales.realize()))
+                self.packed.append((grid, c0, k0, codes.realize(), scales.realize()))
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
 
     def _row_key(self, x: Tensor):
@@ -1487,9 +1491,9 @@ class NPULinear:
         pieces, wsc, widths, a_addr = [], [], [], 0
         for c0 in range(0, self.columns, TILE):
             n = min(TILE, self.columns - c0)
-            entries = [e for e in self.packed if e[0] == c0]
+            entries = [e for e in self.packed if e[0] == TILE and e[1] == c0]
             if len(entries) != 1: return None
-            _, _, weight, scales = entries[0]
+            _, _, _, weight, scales = entries[0]
             plans: list = []
             pieces.append(packed_matmul_int8_fused(dense, weight, scales, n, self.device, 1,
                                                    column_offset=0, cores=3, raw_out=True,
@@ -1508,6 +1512,11 @@ class NPULinear:
         # row and K offsets into the kernel instead of materialising a strided tile.
         dense = x.reshape(-1, shape[-1]).contiguous()
         rows = dense.shape[0]
+        # Prefill uses the consumer-aligned grid; decode keeps the TILE grid, measured 1.5% faster
+        # (17.593 against 17.321 tok/s on Qwen2.5). Both grids are packed.
+        # The grid is the packed-entry key, so it must be one of the two the packer used -- not a
+        # width clamped to the columns.
+        tile = self.tile if rows > 1 else TILE
         # `residual` is the block's stream, fused into the dequantise of the plan that produces the
         # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
         # graph adds the dequantised partials and folding the residual into the last one changes the
@@ -1533,9 +1542,9 @@ class NPULinear:
         # splits tiles into 12288-wide pieces, and a fused tile can end in a narrow tail (12352 ->
         # 12288 + 64) that cannot take a 128-row task. Requiring all pieces keeps the merge only
         # where every call supports it; decode (m=1) never reaches this.
-        _piece_w = [min(12288, min(self.tile, self.columns - c0) - col)
-                    for c0 in range(0, self.columns, self.tile)
-                    for col in range(0, min(self.tile, self.columns - c0), 12288)]
+        _piece_w = [min(12288, min(tile, self.columns - c0) - col)
+                    for c0 in range(0, self.columns, tile)
+                    for col in range(0, min(tile, self.columns - c0), 12288)]
         merge = (2 * row_tile if (rows == 2 * row_tile and _piece_w
                                   and all(len(_matmul_parts(row_tile, w, k_max, 3, True)) == 3
                                           for w in _piece_w)) else 0)
@@ -1548,10 +1557,10 @@ class NPULinear:
             # this was measured on - one packed K tile, one column group, prefill - where the tile's
             # output column equals its weight column. Bitwise against the two-call-plus-cat path
             # (docs/rknpu/results/phi3-cols/check_cols.py).
-            _cols = [(c0 + col, min(width, min(self.tile, self.columns - c0) - col))
-                     for c0 in range(0, self.columns, self.tile)
-                     for col in range(0, min(self.tile, self.columns - c0), width)]
-            _one_k = [e for e in self.packed if e[0] == 0]
+            _cols = [(c0 + col, min(width, min(tile, self.columns - c0) - col))
+                     for c0 in range(0, self.columns, tile)
+                     for col in range(0, min(tile, self.columns - c0), width)]
+            _one_k = [e for e in self.packed if e[0] == tile and e[1] == 0]
             # `int8_task_plan_multi` builds one chain over 3 cores, so EVERY tile must split 3 ways.
             # A narrow tail cannot: the 4B's fused qkv+gate is 12352 = 12288 + 64, and a 64-wide
             # tile is one part, which the chain reads as a missing core (IndexError). Those keep the
@@ -1578,15 +1587,15 @@ class NPULinear:
                     cores=CORES_OVERRIDE.get(max(w for _c, w in _cols), 3)))
                 continue
             pieces = []
-            for c0 in range(0, self.columns, self.tile):
-                n = min(self.tile, self.columns - c0)
+            for c0 in range(0, self.columns, tile):
+                n = min(tile, self.columns - c0)
                 for col in range(0, n, width):
                     w2 = min(width, n - col)
                     acc = None
-                    entries = [e for e in self.packed if e[0] == c0]
+                    entries = [e for e in self.packed if e[0] == tile and e[1] == c0]
                     i = 0
                     while i < len(entries):
-                        pc, pk, weight, scales = entries[i]
+                        _, pc, pk, weight, scales = entries[i]
                         # A shared-scale pair: same `scales` object, second k offset +2048.
                         # Decode only -- at m>1 the 4096-deep submit is the prefill shape.
                         paired = ((K_SPLIT_4096 and part.shape[0] == 1 and i + 1 < len(entries)
@@ -1863,7 +1872,7 @@ def packed_weight_bytes(model) -> int:
     def measure(linear):
         nonlocal total
         if isinstance(linear, NPULinear):
-            total += sum(w.numel() * w.dtype.itemsize for _, _, w, _ in linear.packed)
+            total += sum(w.numel() * w.dtype.itemsize for _, _, _, w, _ in linear.packed)
         return linear
 
     _walk(model, measure)
