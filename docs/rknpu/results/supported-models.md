@@ -98,10 +98,49 @@ The kernel lives in `extra/rockchip/moe_q8.py`: it keeps the emitted prologue ve
 resolves the six expert indices from the 64-entry routing permutation) and replaces only the output
 loop, with the shape literals as an authorisation check.
 
-Remaining: prefill is 6.6x off (4062.83 vs 617.63) and decode 1.5x off (24.93 vs 37.24). Both now sit
+Remaining: prefill is 6.4x off (3973.34 vs 617.63) and decode 1.5x off (24.93 vs 37.24). Both now sit
 in the expert GEMM's bandwidth: 241 MB of expert weights per token (3 x 1218560 B x 6 experts x 11
-layers) at 33.79 GB/s is 7.1 ms of the 26.85 ms reference step, so the gap is no longer scalar code - it is that the reference runs the
-expert GEMM on the NPU while this path runs it on four A76 cores.
+layers) at 33.79 GB/s is 7.1 ms of the 26.85 ms reference step.
+
+### The CPU bound, and why the reference cannot be matched there
+
+Five routes were measured and ruled out before concluding the experts have to move:
+
+| hypothesis | measurement | verdict |
+| --- | --- | --- |
+| CPU cannot stream fast enough | 78 MB read, 4 threads: **25.9 GB/s** (20.4 at 1 thread) | CPU is not the wall |
+| loop order (6 expert streams every 34 B) | (row, block, expert) 0.352 ms; (row, expert, block) 0.344; 4 rows at once 0.348 | no effect |
+| the bench reused a warm expert set | cold set rotated every call, 22 calls: **0.402-0.409 ms** (17.9 GB/s) | not cache reuse |
+| GGUF is file-backed vs the bench's anonymous memory | file-backed 0.445 ms vs 0.410 anonymous | 8%, not 1.7x |
+| the pool's caller is the straggler | worker accounting 1929.2 / 1931.9 / 1927.3 ms, caller 2015.5 | 4%, parts balanced |
+| thermal throttling | the same rows read 0.69 ms at 57 C and at 84 C | not thermal |
+
+What remains is a real 1.7x between the body in-model (0.69 ms/call) and the same source standalone on
+a cold expert set (0.41 ms). The split is not the cause: serial in-model is 2.62 ms/call and split
+0.69, i.e. **3.8x, essentially ideal**.
+
+The bound does not depend on that gap closing. At the kernel's measured cold-set rate (17.9 GB/s) the
+241 MB costs 13.5 ms, so the step is 13.5 + 18.3 (non-expert, measured) = 31.8 ms = **31.4 tok/s**. At
+the CPU's *pure stream* ceiling (25.9 GB/s, which no kernel with six interleaved streams reaches) it is
+9.3 + 18.3 = 27.6 ms = **36.2 tok/s**. Both are below 37.24, so **no CPU expert body can reach the
+reference decode rate**.
+
+The reference's own documentation says why: "All eleven expert blocks execute on the NPU"
+(`~/oNPU/benchmark.md:727`). It also publishes non-NPU variants of this model, and this tree's numbers
+now bracket them:
+
+| variant | TTFT | decode |
+| --- | --: | --: |
+| reference, NPU experts (headline) | 617.63 ms | **37.24 tok/s** |
+| reference, `w8a8 / INT8` variant (`benchmark.md:2906`) | 1345.75 ms | 23.29 tok/s |
+| reference, FP16 expert variant (`benchmark.md:2832`) | 28090.65 ms | 3.94 tok/s |
+| **this tree, int8 expert bodies** | 3973.34 ms | **24.93 tok/s** |
+
+Decode therefore already beats the reference's own INT8 variant; what is left is the NPU expert path.
+In this tree a Linear's weight address is baked into the captured program, so per-expert submits need
+either a pre-packed all-experts buffer whose offset is patched at submit time, or a host-side MoE
+dispatcher (a sync per layer, which the capture architecture does not have). That is a device change,
+not a kernel one, and it is the only route to 37.24.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill
 
