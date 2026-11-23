@@ -447,12 +447,23 @@ class FFNBlock:
       # T == 1 - the plans are m=1, and the CPU path's own kernels are the ones measured at 21.6 ms.
       if (plans := getattr(self, "_npu_experts", None)) is not None and x.shape[0] == 1 and x.shape[1] == 1:
         g_plan, u_plan, d_plan = plans
-        sel_f = sel.reshape(-1).float()
+        # The experts the CPU kernel uses are the positions of the values 58..63 in pairwise_topk's
+        # scatter buffer (`buf[rank] = id`), not `sel` (control-verified against the CPU planes), so
+        # rebuild exactly that buffer and pass it.
+        ne = self.config.num_experts
+        ar = Tensor.arange(ne)
+        cmp_ = (route_scores.unsqueeze(-1) > route_scores.unsqueeze(-2)) | (
+               (route_scores.unsqueeze(-1) == route_scores.unsqueeze(-2))
+               & (ar.reshape(1, 1, ne, 1) < ar.reshape(1, 1, 1, ne)))
+        perm_buf = route_scores.const_like(0).scatter(
+            -1, cmp_.sum(axis=-1).cast("int32"),
+            ar.reshape(1, 1, ne).cast(route_scores.dtype).expand(route_scores.shape))
+        perm_f = perm_buf.reshape(-1).float()
         xf = x.reshape(-1).float()   # the plan's placeholder is fp32
-        g = g_plan.call_graph(xf, sel_f)
-        u = u_plan.call_graph(xf, sel_f)
+        g = g_plan.call_graph(xf, perm_f)
+        u = u_plan.call_graph(xf, perm_f)
         act = gated_activation(g.reshape(1, 1, -1, g.shape[-1]), u.reshape(1, 1, -1, u.shape[-1]), self.config)
-        x_down = d_plan.call_graph(act.reshape(-1), sel_f)
+        x_down = d_plan.call_graph(act.reshape(-1), perm_f)
         out = (x_down.reshape(1, 1, -1, self.config.dim) * probs.unsqueeze(-1)).sum(axis=-2)
         if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
         if hasattr(self, 'ffn_gate_shexp'):

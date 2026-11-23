@@ -258,10 +258,23 @@ passes the model's `sel`, while the captured CPU kernel's experts are the **posi
 not the permutation's leading values). Passing `sel` therefore selects different experts, which is
 exactly the kind of change that degrades text without a crash.
 
-What the next attempt needs: feed the plan the same 64-int buffer the CPU kernel reads (the argsort-like
-permutation computed inside `_feed_forward`) rather than `sel`, i.e. revert the plan's second input to
-that permutation - the emitter already supported it (its first version read it and passed the rule gate
-at 1.297e-2).
+**Second attempt, with the permutation.** The plan reads the 64-int permutation again and the hook
+rebuilds pairwise_topk's scatter buffer (`buf[rank] = id`, the buffer the CPU kernel reads) from
+`route_scores`:
+
+```
+decode 35.47 tok/s (step 28.07 ms), TTFT 3291.6 ms
+NPU text  ' by one each, the in, the.. and, the the one, the, the, the, the, ...'
+CPU text  ' by hand, one letter at a time, and a single mistake could ruin an entire sheet. ...'
+```
+
+Still not coherent, so still not a valid row. What is ruled out: the per-projection arithmetic (the NPU
+planes match the CPU planes at 3-4e-3 in `check_index_rule.py`) and the coarse index rule (it reproduces
+the CPU planes when fed the kernel's own permutation). What is not yet ruled out: the rebuilt buffer may
+not be byte-identical to the kernel's (the model applies group-top-k masking and a bias before topk, and
+the rebuild mirrors the expression but not the exact tensor), and an accumulation effect across 33
+projections. The next step is to capture the kernel's permutation for one decode call *and* the rebuilt
+buffer for the same call and diff them, rather than continuing to infer from the text.
 
 ### The CPU bound, and why the reference cannot be matched there
 

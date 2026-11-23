@@ -81,9 +81,10 @@ static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 o
 void moe_experts(void *args) {{
   float *out = *(float**)args;
   const float *x = *((const float**)args + 1);
-  /* The six expert indices, 0..63 (exact in fp32). Inside the model this is `sel` directly, so the
-     permutation rule is only needed for the captured CPU kernel, not here. */
-  const float *sel = *((const float**)args + 2);
+  /* The 64-int routing permutation the CPU kernel also reads (pairwise_topk's scatter buffer). The
+     experts are the positions of the values 58..63 in it - verified by matching the CPU kernel's own
+     output planes against all 64 experts. */
+  const float *perm = *((const float**)args + 2);
   const U64 *params = *((const U64**)args + 3);
   float *sc = (float*)params[0];
   signed char *codes = (signed char*)(params[0] + {PAD64});
@@ -93,7 +94,11 @@ void moe_experts(void *args) {{
   const U64 fd = params[8];
 
   int eidx[6];
-  for (int t = 0; t < 6; t++) eidx[t] = (int)sel[t];
+  for (int t = 0; t < 6; t++) {{
+    int pos = 0;
+    for (int i = 0; i < 64; i++) if ((int)perm[i] == 58 + t) {{ pos = i; break; }}
+    eidx[t] = pos;
+  }}
 
   /* rows == 1: one activation shared by the six experts (gate/up). rows == 6: six activation rows,
      one per expert (the down projection's input is each expert's own gated activation). */
@@ -202,16 +207,16 @@ class ExpertPlan:
       name = name or f"moe_experts_{self.n}_{self.k}_{self.rows}"
       out = UOp.placeholder((6 * self.n,), dtypes.float, 0)
       inp = UOp.placeholder((self.rows * self.k,), dtypes.float, 1)
-      sel = UOp.placeholder((6,), dtypes.float, 2)
+      perm = UOp.placeholder((64,), dtypes.float, 2)
       params = UOp.placeholder((10,), dtypes.uint64, 3)
-      sink = UOp.sink(out, inp, sel, params, arg=KernelInfo(name))
+      sink = UOp.sink(out, inp, perm, params, arg=KernelInfo(name))
       renderer = NL._cpu_renderer()
       info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
       # compiling allocates, which a capture forbids; same context the fused plan build uses
       with Context(ALLOW_DEVICE_USAGE=1):
         binary = renderer.compiler.compile_cached(src)
       self._program = UOp(Ops.PROGRAM, arg=info, src=(
-        sink, UOp(Ops.LINEAR, src=(out, inp, sel, params)),
+        sink, UOp(Ops.LINEAR, src=(out, inp, perm, params)),
         UOp(Ops.SOURCE, arg=src), UOp(Ops.BINARY, arg=binary)))
       # A real host allocation, not UOp.new_buffer: the latter leaves the buffer with size None and the
       # executor then asks the Rockchip allocator to map it ("need map"). The fused plans get away with
@@ -219,11 +224,11 @@ class ExpertPlan:
       self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
     return self._program
 
-  def call_graph(self, x: Tensor, sel: Tensor) -> Tensor:
+  def call_graph(self, x: Tensor, perm: Tensor) -> Tensor:
     """Run the plan as part of the graph: the result is a Tensor the capture will re-execute."""
     prog = self.program()
     out = Tensor(UOp.alloc((6 * self.n,), dtypes.float, device=x.device, bind_on_realize=True))
-    call = prog.call(out.uop, x.uop, sel.uop, self._params_uop)
+    call = prog.call(out.uop, x.uop, perm.uop, self._params_uop)
     return Tensor(out.uop.after(call))
 
   def compile(self, name: str = "moe_experts"):
