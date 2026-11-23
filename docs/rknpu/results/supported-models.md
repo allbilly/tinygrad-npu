@@ -136,10 +136,37 @@ Two of its three prerequisites are now built and verified:
   by diffing two bodies). So a per-expert patch is one 64-bit store per task: `task[34] = base +
   idx*k`.
 
-What remains is the third step and it is C generation: a program that reads the six indices from the
-permutation (the same prologue the CPU kernel already uses), quantises the activation, patches word 34
-of the 6x3 task bodies, issues one submit, and dequantises the six planes. The wiring point is
-`ExpertWeights.__call__`, gated on the CPU kernel's arithmetic and then on ids.
+* **The runtime patch works, and its encoding was the trap.** All 64 experts of layer 1 packed into
+  one 84 MB buffer (stride 1,376,256 B), six sources built at expert 0, one submit, six planes. Two
+  findings:
+  - the task bodies live in the **command buffer**, not the task array (18 bodies x 108 words in a
+    16384 B cmd buffer), so the patch target is `cmd.addr + off*8 + 34*8` with per-body offsets
+    `round_up(len+4,2)`;
+  - word 34 does **not** hold the address. A register write encodes a 32-bit address in two 16-bit
+    halves: `word = opcode<<48 | ((addr>>16)&0xffff)<<32 | (addr&0xffff)<<16 | reg(0x1110)`, verified on
+    values with low bits set (0x200001, 0x123456, 0xfffff000). A plain `+=` was 65,536x too small and
+    corrupted the low half, which is exactly the ~1.4 relative error first seen.
+
+  With the address rebuilt from its halves, adding `idx * 1,376,256` and writing both halves back:
+
+```
+unpatched (all six sources at expert 0): every plane is expert 0 at 8.131e-03   -> layout proven
+patched with the six real experts:      worst relative error 1.562e-02          -> PASS
+one 6-expert submit:                    0.308 ms (base 0xfaab0000, top 0xff820000 < 4 GiB)
+```
+
+So the data path is complete and measured: 33 submits/token (22 gate/up + 11 down) = **10.2 ms of
+device work against the CPU's 21.6**, before the per-call host cost the fused program would add.
+
+What remains is C generation and wiring:
+
+1. the six indices on the device: the permutation buffer is already an argument of the captured CPU
+   kernel, and the rule "positions in the permutation of the values 58..63" reproduces that kernel's six
+   outputs on the one dumped sample - it should be gated against the CPU kernel's own planes on real
+   calls, not on one sample;
+2. a fused C program that quantises once, rebuilds and patches word 34 of the 18 bodies from those
+   indices, submits once and dequantises six planes with `w_scale[idx*n + j]`;
+3. `ExpertWeights.__call__` wiring, gated on the CPU kernel's arithmetic and then on ids.
 
 ### The CPU bound, and why the reference cannot be matched there
 
