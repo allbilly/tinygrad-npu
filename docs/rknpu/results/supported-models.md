@@ -99,8 +99,8 @@ resolves the six expert indices from the 64-entry routing permutation) and repla
 loop, with the shape literals as an authorisation check.
 
 Remaining: prefill is 6.6x off (4062.83 vs 617.63) and decode 1.5x off (24.93 vs 37.24). Both now sit
-in the expert GEMM's bandwidth: 227 MB of expert weights per token at 33.79 GB/s is 6.7 ms of the
-26.85 ms reference step, so the gap is no longer scalar code - it is that the reference runs the
+in the expert GEMM's bandwidth: 241 MB of expert weights per token (3 x 1218560 B x 6 experts x 11
+layers) at 33.79 GB/s is 7.1 ms of the 26.85 ms reference step, so the gap is no longer scalar code - it is that the reference runs the
 expert GEMM on the NPU while this path runs it on four A76 cores.
 
 ## Gemma2: the sliding-window gate cost 80% of prefill

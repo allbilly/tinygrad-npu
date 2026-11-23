@@ -14,3 +14,8 @@ per-call time.
     .venv/bin/python docs/rknpu/results/moe-gemv/check_body.py
 
 Current: r_896 relative error 8.1e-3, 8.5x faster serial; r_320 9.3e-3, 9.3x faster.
+
+`prologue.c` evaluates the emitted selection prologue on the routing permutation that was dumped from
+a live call. It is how the expert indices were established without guessing: for the 64-int table
+[1,60,30,19,...] the six chains resolve to 7, 56, 1, 20, 34, 59, which are the positions in that table
+of the values 58..63. The generated body computes the same thing; no rewrite needs to know why.
