@@ -18,7 +18,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
 | 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
 | 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
-| 9 | TinyLlama-1.1B | downloading | — | 235.18 ms | 27.04 tok/s | GGUF arriving (wget, resumable) |
+| 9 | TinyLlama-1.1B | 243.44 ms (243.4/243.3/243.7) | 25.41 tok/s (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | fetched this session; behind both (-3.5% prefill, -6.0% decode) |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -673,20 +673,21 @@ order - a device-recipe change, not a transform.
 
 ## The four absent checkpoints: fetched, not blocked
 
-All four are on disk or arriving, fetched with `hf download`/`wget` against the official Q8_0 repos;
-none needs anything from the user:
+All four are on disk and measured, fetched with `hf download`/`wget` against the official Q8_0 repos;
+none needed anything from the user:
 
 | model | repo | file | size | state |
 | --- | --- | --- | --: | --- |
 | Qwen3-0.6B | `Qwen/Qwen3-0.6B-GGUF` | `Qwen3-0.6B-Q8_0.gguf` | 639 MB | measured |
 | Qwen2-0.5B | `Qwen/Qwen2-0.5B-Instruct-GGUF` | `qwen2-0_5b-instruct-q8_0.gguf` | 531 MB | measured |
 | Qwen2.5-1.5B | `Qwen/Qwen2.5-1.5B-Instruct-GGUF` | `qwen2.5-1.5b-instruct-q8_0.gguf` | 1.89 GB | measured |
-| TinyLlama-1.1B | `TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF` | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf` | ~1.1 GB | downloading (wget, resumable) |
+| TinyLlama-1.1B | `TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF` | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf` | 1.17 GB | measured |
 
 Two notes from the fetch, for the next person: `hf download` failed on the two larger files with
 `peer closed connection` after 1-5 retries while the two small ones succeeded, so `wget -c` against
-`/resolve/main/` was used instead; and all three fetched models measure **behind on both phases**
-(prefill 12-20%, decode 3-16%), so they are rows to optimise, not rows that arrive ahead.
+`/resolve/main/` was used instead; and all four fetched models measure **behind on both phases** (prefill 3.5-20%,
+decode 3.4-15.5%), so they are rows to optimise, not rows that arrive ahead. TinyLlama is the closest of
+the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-3.4%).
 
 ## Next
 
