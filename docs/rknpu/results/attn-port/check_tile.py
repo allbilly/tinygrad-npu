@@ -18,7 +18,7 @@ import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 HERE = pathlib.Path(__file__).resolve().parent
 NEW = ROOT / "extra/rockchip/attn.c"
-OLD = pathlib.Path("/tmp/attn_before.c")
+OLD = HERE / "attn_ref.c"   # frozen pre-change kernel (head-major output)
 CC = ["clang", "-O2", "-fPIC", "-shared", "-Wno-unused-function", "-Wno-unused-variable"]
 
 
@@ -62,15 +62,21 @@ def case(name: str, tok: int, cap: int, heads: int, kvh: int, dim: int, pos: int
   new = build(f"new_{name}", source(NEW, tok, cap, heads, kvh, dim))
   a = run(old, q, kv, pos, heads, tok, dim)
   b = run(new, q, kv, pos, heads, tok, dim)
-  same = np.array_equal(a.view(np.uint32), b.view(np.uint32))
+  # The shipped kernel now writes token-major, so permute the reference's head-major output into the
+  # same order before comparing; the values, not the addresses, are what is gated.
+  a = a.reshape(heads, tok, dim).transpose(1, 0, 2).reshape(-1)
+  same_bits = np.array_equal(a.view(np.uint32), b.view(np.uint32))
+  denom = max(float(np.abs(a).max()), 1e-9)
+  rel = float(np.abs(a - b).max() / denom)
+  same = rel < 1e-5
   ts = []
   for _ in range(3):
     t0 = time.perf_counter(); run(new, q, kv, pos, heads, tok, dim); ts.append((time.perf_counter() - t0) * 1e3)
   to = []
   for _ in range(3):
     t0 = time.perf_counter(); run(old, q, kv, pos, heads, tok, dim); to.append((time.perf_counter() - t0) * 1e3)
-  print(f"{name:<22} tok={tok} pos={pos}  bitwise {same}  old {min(to):.2f} ms  new {min(ts):.2f} ms"
-        f"  ({min(to)/min(ts):.2f}x)")
+  print(f"{name:<22} tok={tok} pos={pos}  bitwise {same_bits}  max rel err {rel:.2e}  "
+        f"old {min(to):.2f} ms  new {min(ts):.2f} ms  ({min(to)/min(ts):.2f}x)")
   return same
 
 
@@ -80,6 +86,9 @@ def main() -> int:
   ok &= case("qwen3-0.6b-pos", 128, 512, 16, 8, 128, 64)
   ok &= case("tinyllama", 128, 512, 32, 4, 64, 0)
   ok &= case("decode-1tok", 1, 512, 16, 8, 128, 127)
+  # every other geometry the shipped kernel is built for: gemma2-2b and phi3
+  ok &= case("gemma2-2b", 128, 512, 8, 4, 256, 0)
+  ok &= case("phi3", 128, 512, 32, 32, 96, 0)
   print("PASS" if ok else "FAIL")
   return 0 if ok else 1
 

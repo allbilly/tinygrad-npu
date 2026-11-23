@@ -598,7 +598,7 @@ class TransformerBlock(FFNBlock):
         # `assigned_kv` is transpose(0,1) of the (2,B,KVH,CAP,D) buffer. At B=1 the two layouts are
         # the same memory in the same order, but the flat binding of the transposed view costs an
         # fp16 copy of the whole cache (E_262144_4, 8 per token); transposing back makes it a view.
-        attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0]).transpose(1, 2).reshape(B, T, -1)
+        attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0])   # (B,T,H*D), token-major
         return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     assigned_kv = _cache_prefix(assigned_kv, start_pos, T, 3).transpose(0, 1)
     k, v = assigned_kv[0], assigned_kv[1]

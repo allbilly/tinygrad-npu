@@ -138,7 +138,7 @@ class Gemma4Block(TransformerBlock):
       # A fused kernel may decline this geometry (heads < 4, a symbolic extent, a wider window than
       # the cache); then fall through to the explicit masked path below instead of returning None.
       fused = attention(q.float(),assigned,end)
-      if fused is not None: return self.attn_output(fused.transpose(1,2).reshape(batch,length,-1))
+      if fused is not None: return self.attn_output(fused)   # (batch,length,heads*head), token-major
     k,v = assigned[0,:,:,:end,:],assigned[1,:,:,:end,:]
     if heads!=kv_heads:k,v = k.repeat_interleave(heads//kv_heads,dim=1),v.repeat_interleave(heads//kv_heads,dim=1)
     query = Tensor.arange(x.max_shape[1],dtype=dtypes.int).to(x.device)[:length]+Tensor(start_pos,device=x.device,dtype=dtypes.int)

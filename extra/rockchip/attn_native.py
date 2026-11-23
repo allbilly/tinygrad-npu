@@ -102,7 +102,9 @@ def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, 
 def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
   """q (1,H,T,D); kv (1,2,KVH,capacity,D) the full cache buffer; pos the absolute position of q[...,0,:].
 
-  Returns (1,H,T,D)."""
+  Returns (1,T,H*D) token-major: the kernel writes each token's heads contiguously, so the caller's
+  `attn_output` can consume the buffer directly instead of paying a (1,H,T,D)->(1,T,H*D) permute
+  (one 262144-element kernel per layer, 0.56 ms/layer measured in the TinyLlama prefill ledger)."""
   tokens, capacity = q.shape[2], kv.shape[3]
   heads, kv_heads, dim = q.shape[1], kv.shape[2], q.shape[3]
   # B=1 only, and the cache may arrive as (1,2,KVH,CAP,D) or (2,1,KVH,CAP,D): at B=1 both are the
@@ -125,4 +127,4 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
   # cost a full fp16->fp16 copy of the 1M-element cache, 8 per token (E_262144_4, census.py).
   res = out.custom_kernel(q.contiguous().reshape(-1), kv.reshape(-1), pos_buf,
                           fxn=lambda o, a, b, c: _program(tokens, capacity, heads, kv_heads, dim))[0]
-  return res.reshape(1, heads, tokens, dim)
+  return res.reshape(1, tokens, heads * dim)
