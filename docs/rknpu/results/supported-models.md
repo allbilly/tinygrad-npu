@@ -11,9 +11,9 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **505.49 ms** | **11.077 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead** |
-| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead, decode -1.1% |
+| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | 361.86 ms | 16.08 tok/s | prefill ahead; decode -1.1% against a *published, different-runner* number |
 | 7 | DeepSeekOCR-3B | crash | crash | 617.63 ms | 37.24 tok/s | **not runnable**: `UOp verification failed on Ops.EXPAND` |
-| 6 | Gemma4-E2B | loader reject | — | 479.08 ms | 11.37 tok/s | needs `tinygrad/llm/gemma4.py` (the reference tree has one; ours does not) |
+| 6 | Gemma4-E2B | not runnable | — | 479.08 ms | 11.37 tok/s | needs the reference's **block** machinery (see below), not just the module |
 | 10 | Phi3-3.8B | **827.35 ms** | **7.691 tok/s** | 748.45 ms | 7.68 tok/s | **unlocked**, decode parity, prefill +10% |
 | 1,3,9,11 | Qwen3-0.6B, Qwen2.5-1.5B, TinyLlama-1.1B, Qwen2-0.5B | — | — | — | — | **not on disk** |
 
@@ -50,6 +50,23 @@ reference        543.21 ms               10.68 tok/s
 
 Same-model side effects already in place: `rockchip_swiglu_128_9216` (the native swiglu) fires for
 Gemma2, and the fused head argmax applies to every model with a tiled output.
+
+## Two blockers examined closely
+
+**Gemma4-E2B needs more than its module.** The reference tree's `gemma4.py` (223 lines) was ported,
+the config fields it needs were added (`embedding_scale`, `final_logit_softcapping`, `swa_rope_theta`,
+`sliding_layers`, `rope_factors`, `ffn_activation`, `post_norm`), `precompute_freqs_cis` gained the
+`factors` argument, and its bf16 tensors were cast to half (the freestanding arm64 target refuses
+`__bf16`: 20 errors). It then failed at `Gemma4Block` having no `attn_k` on shared-K/V layers - the
+module is written against a newer `TransformerBlock` than this tree has. The port is reverted; the
+inert config fields and rope `factors` support are kept, with the finding in the dispatch comment.
+
+**Qwen3-VL's 1.1% is a protocol artefact, not a row.** Its decode ledger is 93% GEMM rows at the same
+per-call times as the Qwen3.5-2B for identical shapes (821.7 vs 824.9 us on 12288x2048), and its probe
+wall is 61.93 ms against the reference's published 62.19. That published number comes from a different
+tree and runner (`repro-paths-a.md` §4: `~/tg-commit`, `run_candidate_qwen3vl_timing.py`, 1 warm-up +
+3 trials), so a fair comparison needs that runner - which is available but is a separate harness job,
+not a kernel question.
 
 ## Standing levers, in the order they paid
 

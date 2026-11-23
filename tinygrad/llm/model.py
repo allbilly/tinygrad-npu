@@ -27,8 +27,14 @@ class YaRNConfig:
   mscale: float|None = None
 
 @functools.cache
-def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|tuple[str, ...]|None=None, yarn:YaRNConfig|None=None) -> Tensor:
+def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|tuple[str, ...]|None=None,
+                         yarn:YaRNConfig|None=None, factors:tuple[float,...]|None=None) -> Tensor:
   freqs = 1.0 / (theta ** (Tensor.arange(0, dim, 2) / dim))
+  if factors is not None:
+    # Gemma-family per-frequency rope scaling: the checkpoint ships one factor per frequency pair.
+    if len(factors) != dim//2 or any(not math.isfinite(v) or v <= 0 for v in factors):
+      raise ValueError(f'Invalid RoPE frequency factors (got {len(factors)}, need {dim//2})')
+    freqs = freqs / Tensor(factors)
   concentration = 1.0
   if yarn is not None and yarn.factor > 1.0:
     concentration = 0.1 * math.log(yarn.factor) + 1.0 if yarn.mscale is None else 1.0
@@ -282,6 +288,15 @@ class TransformerConfig:
   swiglu_limit: float|None = None
   swiglu_up_bias: float = 0.0
   sliding_window: int = 0
+  # Gemma-family switches. Inert here: the generic block never reads them; the reference tree's
+  # Gemma4 decoder does, and it is the reason these exist (see the arch dispatch comment).
+  embedding_scale: float = 1.0
+  final_logit_softcap: float = 0.0
+  swa_rope_theta: float = 10000.0
+  sliding_layers: tuple[bool, ...] = ()
+  rope_factors: tuple[float, ...] | None = None
+  ffn_activation: str = "silu"
+  post_norm: bool = False
   sliding_window_pattern: int = 0
   hc: HCConfig|None = None
   indexer: IndexerConfig|None = None
@@ -1073,6 +1088,11 @@ class Transformer:
     # TODO: remove the need for copy to default device
     kv, entries = gguf_parse(gguf.to(None).realize() if isinstance(gguf, Tensor) else gguf)
     arch = kv['general.architecture']
+    # Gemma4 needs its own decoder: per-layer input embeddings and shared K/V layers. The reference
+    # tree's `gemma4.py` was ported and got as far as `Gemma4Block` needing `attn_k` on layers that
+    # share K/V, which is a newer `TransformerBlock` than this tree has - so the port needs that block
+    # machinery too, not just the module. Reverted; the config fields and the rope `factors` support
+    # it needed are kept below, where they are inert for every other model.
     # kimi-k31 is kimi-k3 plus dsa indexers
     if arch == 'kimi-k31': arch, kv = 'kimi-k3', {k.replace('kimi-k31.', 'kimi-k3.', 1): v for k, v in kv.items()}
     kda, mla_nope = arch in ('kimi-linear', 'glm5-next', 'kimi-k3', 'bailingmoe3'), arch in ('kimi-linear', 'glm5-next', 'kimi-k3')
