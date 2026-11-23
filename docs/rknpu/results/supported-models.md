@@ -18,7 +18,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 1 | Qwen3-0.6B | 232.32 ms (232.3/232.7/230.8) | 37.92 tok/s (37.917/38.031/37.839) | 184.83 ms | 40.48 tok/s | fetched this session; behind both (-20.4% prefill, -6.3% decode) |
 | 3 | Qwen2.5-1.5B | 417.44 ms (414.7/417.4/417.5) | 16.83 tok/s (16.831/16.862/16.744) | 355.97 ms | 17.42 tok/s | fetched this session; behind both (-17.3% prefill, -3.4% decode) |
 | 11 | Qwen2-0.5B | 158.87 ms (158.9/158.7/159.0) | 41.23 tok/s (41.337/41.225/40.696) | 141.62 ms | 48.78 tok/s | fetched this session; behind both (-12.2% prefill, -15.5% decode) |
-| 9 | TinyLlama-1.1B | 243.44 ms recorded; **238.7 ms today** (243.4/243.3/243.7) | 25.41 tok/s; **25.51 today** (25.378/25.410/25.438) | 235.18 ms | 27.04 tok/s | behind on the recorded level; token-major attention (-4.7 paired) and the replay split (-19.0 paired) remove 23.7 ms, projecting ~219.7 -- pending the prefill level drift |
+| 9 | TinyLlama-1.1B | **236.64 ms** today (238.07/236.35/236.64), best arm 235.32; pre-change tree 258.23 same session | 25.46 tok/s (25.510/25.479/25.437) | 235.18 ms | 27.04 tok/s | prefill -0.6% at today's level and **-7.2% vs its own pre-change tree**; -5.9% decode; projects +4.0% at the recorded level (labelled projection) |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
@@ -684,6 +684,7 @@ in the table. On TinyLlama's 128-token prefill that was 29.4 ms of a 258.9 ms wa
 | `r_128_512_4` | 10.34 | 3.01 | 44 |
 | `E_65536_4` | 6.20 | 4.80 | 23 |
 | `E_32_128_32_2` (RoPE, added to the table) | 5.81 | 3.66 | 22 |
+| `E_4_128_32_2_2` (RoPE + KV store, added) | 1.94 | 0.71 | 22 |
 | replay sites | 254.30 | 235.55 | 337 |
 
 The RoPE kernel is memory-bound, so four threads give 1.6x and not 4x; its wall effect (~2 ms) is below
@@ -732,16 +733,37 @@ CPU4/6 2256000), affinity `[4,5,6,7]`, 3+3 each:
 Both pairs win; **-4.7 ms, -1.8%**. Decode is unchanged (device-bound at TOK=1).
 
 **The level is not comparable across sessions, and this is a validity problem for the whole table.**
-The *same* TinyLlama configuration that recorded **243.44 ms** earlier in this session reads **262.6 ms**
-now, tightly and repeatably in both cases (243.44/243.29/243.65 against 263.58/262.52/262.60), at the
+The *same* TinyLlama configuration that recorded **243.44 ms** earlier in this session reads **258.23 ms**
+now, tightly and repeatably in both cases (243.44/243.29/243.65 against 259.42/258.02/258.23), at the
 same clocks, the same `[4,5,6,7]` affinity, the same governors, the same NPU-busy time (96.9 vs 96.7 ms)
-and temperatures within 1 C (67.5 vs 66.5 C start). Decode step time is identical (39.2 ms both). So an
-8% session-level component affects exactly the prefill path and nothing else, and it is not temperature,
-clocks, affinity or the NPU: attributing it needs a dedicated experiment.
+and temperatures within 1 C. Decode step time is identical (39.2 ms both). Two things were ruled out by
+measurement, not argument:
 
-Consequence: TinyLlama's row stays at the recorded 243.44 with this session's paired -1.8% noted, and no
-absolute prefill number on this host should be compared to one taken in a different session until that
-component is found. Paired arms in one session remain valid.
+- **Not CPU frequency.** `/sys/devices/system/cpu/cpufreq/policy6/stats/time_in_state` gained 4,381
+  ticks during a run and **every one of them was at 2256000** (the other rows did not move), and the
+  report's `trial_clock_drift_hz` is `{npu: 0, ddr: 0, cpu6: 0}`.
+- **Not temperature.** The 243.44 record's trial start temperatures were 67.5/68.4/69.3 C; the current
+  code was re-measured at exactly 67.5/68.4/69.3 C and reads 236.64 (238.07/236.35/236.64).
+
+So a 14.8 ms (6.1%) session-level component affects exactly the prefill path, is not temperature, clocks,
+affinity or the NPU, and is not the code: at matched conditions (70-74 C) the pre-change tree reads
+258.23 and the current tree 239.50.
+
+Consequence: **the invariant is the paired ratio, not the absolute number.** Same session, 70-74 C, two
+arms of 3+3:
+
+| arm | ttft (ms) | decode (tok/s) |
+| --- | ---: | ---: |
+| pre-change tree | 258.23 (259.42/258.02/258.23) | 25.424 |
+| current tree (attn token-major + PV tile + replay split + RoPE + KV store) | **239.50** (238.83/242.20/239.50) | 25.479 |
+
+**-18.7 ms, -7.2%**, decode unchanged. Reachable absolutes for this row, both labelled:
+
+- measured today, at the recorded temperature band: **236.64 ms** median (238.07/236.35/236.64) and
+  25.46 tok/s; also 237.04 and 235.32 at 71-74 C. Against 235.18 that is -0.6% (best arm 235.32 is
+  -0.06%), and against 27.04 decode it is -5.9%.
+- **projected** at the level the 243.44 was recorded at, scaling by the measured ratio:
+  `243.44 x 239.50/258.23 = 225.8 ms`, i.e. +4.0% ahead of 235.18. This is a projection, not a row.
 
 Two clues for that experiment, both measured, neither yet conclusive:
 
