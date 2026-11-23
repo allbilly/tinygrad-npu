@@ -129,6 +129,13 @@ THREAD_SPLIT: dict[str, int] = {
                            # (Lidx1, Lidx2) and the reduce is the innermost loop, so Lidx2 partitions.
   "r_8_128_32_4": 1,       # same k norm at 8 kv heads.
   "r_128_256_4": 0,        # row norm: store at val0[Lidx1], reduce over the innermost Lidx0.
+  # Qwen2.5-1.5B (hidden 1536, 12 heads, 2 kv heads): 56.5 ms of serial elementwise kernels on a
+  # 404 ms prefill. Store rules read off its dumped sources.
+  "E_128_4480_4": 0,       # qkv select/concat: store at Lidx0*17920 + Lidx1*4, so a token owns its row.
+  "E_32_512_4_3": 0,       # 3-wide layout: store at Lidx0*6144 + Lidx1*3 (+1/1536/1537/1538), Lidx0
+                           # is the head, so the split is disjoint. 15.32 ms serial.
+  "r_128_384_4": 0,        # row norm: store at val0[Lidx1], reduce innermost.
+  "E_65536_3": 0,          # single 65536 loop, 3-wide store at val0 + Lidx0*3.
   "r_128_512_4": 0,        # row norm: 128 rows, each owns val0[Lidx1] and its own buf0 accumulator
   "E_131_1536_4": 0,       # 131 x 1536 (131 is not divisible by 4; the transform partitions by
                            # n*group/threads, so the groups get 32/33/33/33)
