@@ -711,6 +711,41 @@ recipe caps `m` at 64 for `k>2048`, so 128 tokens take two passes; the reference
 another way. Closing it means changing the row/K split for k=3072, which changes the accumulation
 order - a device-recipe change, not a transform.
 
+## The concrete-offset KV store is a paired loss, and the residual add does not fuse away
+
+**Correction to the earlier entry.** The concrete-offset KV store measured 235.43 against a *recorded*
+236.64 on TinyLlama and was briefly reported as a win; a paired A/B/B/A with the store toggled in one
+session shows the opposite:
+
+| arm | ttft (ms) | decode (tok/s) |
+| --- | --: | --: |
+| reference store | 235.56 (234.99/235.56/235.70) | 26.178 |
+| concrete-offset store | 236.93 (236.93/236.39/243.83) | 26.131 |
+| concrete-offset store | 237.61 (237.61/237.39/237.66) | 26.076 |
+| reference store | 236.11 (236.12/236.11/235.21) | 26.136 |
+
+Both pairs lose by ~1.3 ms. Its model-level gate is still bitwise (`check_logits` refstore vs native;
+the self-test is bitwise on T=128 geometries), so the write is correct and simply not faster: the masked
+write's 4.32 ms is the iteration, and a targeted copy pays for it with the 1-element `pos` input.
+Deleted; the `MIN_ELEMS` gate idea does not rescue it. This also retires the "4.3 ms is recoverable"
+claim from the fp32-cache section.
+
+**The residual add cannot be fused away at the graph level.** `E_65536_4` (4.9 ms, 23 calls, 4 inputs)
+is the block's residual stream; the block output forces `.contiguous()`, so removing that was the cheap
+test -- with it removed the kernel is still 4.83 ms / 23 calls and the ledger unchanged, i.e. the replay
+materialises each site regardless. It has to be fused into the *producers*: both `attn_output` and
+`ffn_down` (one fusion leaves a 3-input add and saves ~1.2 ms of the 4.9). Concretely:
+
+- `FusedLinear.__call__(x, residual=None)` and a 4th program input (`res`) or `_PARAMS` 13 -> 14; a
+  per-call pointer cannot live in the params block, which is written once per plan, and the residual
+  buffer changes between layers;
+- `_FusedKey.residual` so the source is emitted with `+ r[row*n + col + j]` in all three dequantise
+  emissions (split_k serial, single-tile serial, pooled `dq_rows`);
+- the `res_attn`/`res_ffn` lambda contract: the default lambda would pass `xs` into the sublayer and
+  stop adding it, while `hc_attn`/`attn_res_score`/`ffn_res_score` keep calling `sublayer(xs)` and adding
+  themselves -- both behaviours have to coexist, which is what makes this a careful change rather than a
+  patch.
+
 ## Two more rows priced and found at their floor: the decode attention and the down k-tiling
 
 **The decode attention has no per-call gap.** The decode ledger puts TinyLlama's
