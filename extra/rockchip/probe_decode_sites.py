@@ -87,8 +87,12 @@ def main() -> int:
   for ms, calls, name in rows: print(f"{name:44s} {ms:9.3f} {calls:7.2f}")
   print(f"{'TOTAL sites':44s} {total:9.3f}   outside {wall-total:6.3f}")
   # emission order: a name that appears several times per layer is only attributable by its position
-  order = RC.CALL_ORDER[:96]
-  print(f"\ncall order (first {len(order)} of {len(RC.CALL_ORDER)}):")
+  # The plan interleaves prefill and decode shapes; the decode segment starts at the first
+  # 1-row linear, and its per-layer pattern is what the name-aggregated table cannot show.
+  all_names = RC.CALL_ORDER
+  first = next((i for i, n in enumerate(all_names) if n.startswith("rockchip_linear_1_") or "attn_1_" in n), 0)
+  order = all_names[first:first+40]
+  print(f"\ncall order from the decode segment (index {first} of {len(all_names)}):")
   for i in range(0, len(order), 8): print("  " + " ".join(f"{i+j}:{n}" for j, n in enumerate(order[i:i+8])))
   return 0
 
