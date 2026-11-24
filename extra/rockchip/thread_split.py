@@ -457,8 +457,11 @@ def transform(src: str, split_only: bool = False) -> str:
                                    if re.search(r"void\s+(\w+)\s*\(", src) else "<none>")
   CALLS[key] = CALLS.get(key, 0) + 1
   if DUMP_DIR is not None:
+    # Different sources can share a kernel NAME (the name encodes shapes only), and a name-keyed dump
+    # keeps whichever compiled last -- which is how three distinct 1024-wide ops hid behind E_256_4.
     DUMP_DIR.mkdir(parents=True, exist_ok=True)
-    (DUMP_DIR / f"{key}.c").write_text(src)
+    import hashlib
+    (DUMP_DIR / f"{key}.{hashlib.sha256(src.encode()).hexdigest()[:6]}.c").write_text(src)
   # The passes CHAIN. They used to return early, and since every decode kernel in THREAD_SPLIT is
   # also in WORD_LOAD_KERNELS, `word_loads` returned first and the split never ran: that is the
   # whole of "transforms applied: NONE" in every capture. Each pass is a rewrite of the same text,
