@@ -136,6 +136,31 @@ exactly and row 1 from the wrong address, with the payload written by the Linear
 pairing has to be re-derived from `int8_task_plan`'s own `k` before it is used. The fp16 route above is
 the proven one; build on it.
 
+**The program around the chain is written, and its patch is proven; its submit is not.**
+`docs/rknpu/results/dsocr-npu/expert_batch_ref.py` (reference only, imported by no model path) emits the
+whole layer: counts from the pairs, the gather into tight `(k/8,m,8)` blocks at prefix-sum offsets, the
+17-word patch, submit, sync, and a token-major scatter. What is established:
+
+| check | result |
+| --- | --- |
+| the C's patch vs the Python patch of the same routing | **0 of 3264 words differ** |
+| the C-patched chain, submitted by the proven Python call | runs, non-zero output |
+| the C's own submit of that same chain | **ETIMEDOUT** (6 s), driver `soft reset, num: 6` |
+| fd, request (0xc0686441) and the 104-byte submit struct | verified byte-identical to the ctypes one |
+
+So the chain is valid and the only failing element is the ioctl when it comes from the compiled shared
+object -- same call, same bytes, same fd as `fcntl.ioctl`. That is the defect to bisect (6 -> 18 -> 192
+tasks through the same C, then the same chain from both paths back to back), and it is not safe to
+bisect while the board is in the state below.
+
+**Those timed-out submits degraded the DSOCR int8 expert path (M293).** After them, `check_moe_npu.py`
+-- the production six-expert gate -- reads ~1.5 relative error on every plane, and it does so on **HEAD
+with this session's code removed**, so it is the board, not the batch work. A decode warmup reads
+2.56 tok/s against the recorded 24.93. The standard paths are unaffected and remain the evidence that
+the board is otherwise alive: `smoke_matmul` 0.0000, the fp16 64-expert chain 4.983 ms / 5.306e-04, and
+Qwen3-0.6B decode 39.20 tok/s (recorded 38.54). M293 says a blocked submit's leaked IOVA is reclaimed
+only by a reboot, so DeepSeekOCR's row cannot be re-measured until the board is restarted.
+
 ### The NPU expert route is viable: 0.145 ms/call when captured
 
 The CPU bound (below) says no CPU expert body reaches 37.24. The NPU route was measured before being
