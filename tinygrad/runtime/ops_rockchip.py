@@ -125,8 +125,12 @@ def _matmul_parts(m:int, n:int, k:int, cores:int, int8:bool=False,
   return parts
 
 
-# INT8 K depths the CNA accepts without padding to a 512 multiple.
-_INT8_NATURAL_DEPTHS = frozenset((576,768,1152,2304))
+# INT8 K depths the CNA accepts without padding to a 512 multiple. 896 and 1280 are the expert/hidden
+# widths (DeepSeekOCR's experts, Qwen2-0.5B's hidden), and they sum the same 32-wide tiles followed by
+# zero tiles under the padded recipe, so the accumulator is bit-identical: `check_natural_depth.py`
+# asserts that equality at m=1 and m=6, and against float64. Removing the pad takes 12-14% of the
+# weight bytes off the DRAM-bound decode step; the reference ships the same two depths.
+_INT8_NATURAL_DEPTHS = frozenset((576,768,896,1152,1280,2304))
 
 
 def _int8_padded_depth(k:int) -> int:

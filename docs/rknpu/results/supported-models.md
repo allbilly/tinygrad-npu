@@ -17,7 +17,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
 | 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
-| 11 | Qwen2-0.5B | **141.62 ms** (was 144.20) | 43.09 tok/s | 141.62 ms | 48.78 tok/s | **prefill a tie**; decode -11.7%, the 896->1024 padding |
+| 11 | Qwen2-0.5B | **139.9 / 139.9 ms** | **46.14 / 46.45 tok/s** (ABBA) | 141.62 ms | 48.78 tok/s | **prefill ahead 1.2-1.6%**; decode -4.9% (was -11.7%) after 896/1280 became natural depths |
 | 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
@@ -1083,6 +1083,36 @@ packer and every column loop. Two measured guards keep it from hurting anyone el
 
 `generated_ids` identical to the pre-change runs on Qwen2.5-1.5B, Qwen2-0.5B and Gemma2-2B.
 
+## 896 and 1280 run natural (bitwise); Qwen2-0.5B decode 43.0 -> 46.4
+
+`_int8_padded_depth` rounds every depth outside the natural set up to a 512 multiple, so
+Qwen2-0.5B's 896-wide projections read 1024 columns of weight bytes -- 128 of them zero -- on a decode
+step already at 91% of the DDR ceiling. `896` and `1280` are now natural. The change is bitwise by
+construction and by measurement: the padded recipe sums the same 28 (or 40) real 32-wide tiles and then
+4 (or 8) tiles whose weight codes and activation codes are both zero, so the int32 accumulator cannot
+move.
+
+Gate `extra/rockchip/check_natural_depth.py`, four geometries at m=1 and m=6: planes **bitwise EQUAL**,
+weight scales equal, float64 relative error 1.06-1.47e-2 (the int8 floor). Then ABBA with one argv and
+alternating processes (`extra/rockchip/ab_natural_depth.py`), 3+3 each:
+
+| arm | TTFT ms | decode tok/s | npu ms/token | start C |
+| --- | --: | --: | --: | --: |
+| padded a | 143.13 | 42.99 | 20.2 | 63.8 |
+| natural a | 139.95 | 46.14 | 18.6 | 66.5 |
+| natural b | 139.92 | 46.45 | 18.6 | 66.5 |
+| padded b | 143.27 | 42.83 | 20.5 | 64 |
+
+Natural wins all four cross pairs: decode +7.9%/+8.5%, prefill +2.2%/+2.3%. Both arms report **127
+submits/token**, so the gain is bytes read, not dispatch; and natural b won from the hotter start while
+padded b lost from the coolest one, so it is not a thermal ordering artefact.
+
+The reference runs the same option (`ONPU_INT8_EXPERT_DEPTHS`) at 37.895 -> 40.625 tok/s on this model
+with bit-for-bit projections, so this is the recipe both trees qualify, not a new one. Qwen2-0.5B now
+reads **139.9 / 46.4** against 141.62 / 48.78: prefill ahead, decode 4.9% behind. The same two depths
+are DeepSeekOCR's expert K (896 for the down projection, 1280 for gate/up), so its expert bytes drop by
+the same 12-14%.
+
 Qwen2.5-1.5B is now the closest row on the board: **prefill 352.68** (354.95/352.68/352.26) against
 355.97, i.e. **0.9% ahead**, and decode **17.321** against 17.42, i.e. 0.6% behind -- the aligned tile
 costs ~1.5% of decode (17.593 on the old grid), which is what separates this row from a full flip.
@@ -1499,7 +1529,7 @@ reference gets its edge by putting QK/PV on the NPU (its own note: NPU 15.85 + C
 | --- | --: | --- | --: | --: | --- |
 | Qwen3-0.6B | 227.6 -> 199.2 | attn 68.4, gate/up 37.1, 4096x1024 21.9, down 17.5, swiglu 13.2; 44.1 ms of serial elementwise kernels (now ~15) | 184.83 | -50 | now -5.1% (recorded 194.23); attention is 34% of what is left, and the published cell is unreachable while the reference's own arms read 247.6-271.6 |
 | Qwen2.5-1.5B | 410.3 (pre-split) | gate/up 92.4, down 71.7, attn 51.2, swiglu 37.0, gate/up tile2 33.2; 56.5 ms of serial elementwise kernels (now ~23) | 355.97 | -54.5 | now -8.0% (recorded 384.55); device submit remains ~43% of the wall and the ragged 5632 tile is still there. Decode -2.6% |
-| Qwen2-0.5B | 160.9 -> 148.5 | gate/up 40.1, attn 33.8, down 20.7, swiglu 17.4, and 16.0 ms of serial elementwise kernels (now 5.1) | 141.62 | -22 | now -1.3% (recorded 143.41): 10.9 ms of it was unsplit kernels; what remains is attention 33.8 and the 896 -> 1024 padded read |
+| Qwen2-0.5B | 160.9 -> 148.5 | gate/up 40.1, attn 33.8, down 20.7, swiglu 17.4, and 16.0 ms of serial elementwise kernels (now 5.1) | 141.62 | -22 | now +1.2-1.6% (recorded 143.41): 10.9 ms of it was unsplit kernels, and the 896 natural depth took decode 43.0 -> 46.4; what remains is attention 33.8 |
 | TinyLlama-1.1B | 258.9 -> 237.9 | attn 62.1, gate/up 61.7, down 31.1, swiglu 18.7, submit 97.0, and 21.2 ms of it was unsplit elementwise kernels (now 11.4) | 235.18 | -9 | **23.7 ms of prefill work removed by two bitwise changes** (paired 4/4); projects to ~219.7 at the recorded level, blocked only by the prefill level drift |
 | Gemma4-E2B | 713.1 | gate/up tiles 120.72 + 59.87, down 101.31, attn 99.64, swiglu 37.30, submit 265.0 | 479.08 | -234 | device-bound: submit 265 + the three GEMM classes |
 | DeepSeekOCR-3B | 3973 | expert GEMMs on the CPU | 617.63 | -3355 | NPU expert path is 35.4 tok/s but its int8 tiles break text at 11 layers; needs fp16 experts |
