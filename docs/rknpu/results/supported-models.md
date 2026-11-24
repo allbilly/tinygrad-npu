@@ -358,8 +358,14 @@ path: *" by hand, one letter at a time, and a single mistake could ruin an entir
 
 | metric | ours | reference | vs ref |
 | --- | --: | --: | --: |
-| prefill | **968.01 ms** | 617.63 ms | +56.7% (was 4.97x) |
-| decode | **37.25 tok/s** | 37.24 tok/s | +0.04% (parity) |
+| prefill | **948.30-968.01 ms** | 617.63 ms | +53.5% to +56.7% (was 4.97x) |
+| decode | **36.64-37.25 tok/s** | 37.24 tok/s | -1.6% to +0.04% (parity) |
+
+A second 3+3 with the per-pair pointer hoisted out of the block loop (`dsocr-q8-grouped2`) read
+948.30 ms TTFT (874/911/948) and 36.64 tok/s (37.05/36.84/35.12); that run sat at 85.0 C and its
+third trial throttled CPU6 to 2016000, so the decode figure is not comparable to the pinned run
+above. The hoist itself is 22.92 -> 20.31 ms per gate call at four threads, and the gate still
+reads 2.404e-07 against the per-pair body. Both runs emit the recorded row's 63 ids.
 
 Two structural changes took prefill from 3069 to 968 ms, both gated bitwise against the path they
 replace:

@@ -142,6 +142,15 @@ void q8_grouped(unsigned char *restrict args) {
     int start = 0;
     for (int q = 0; q < e; q++) start += counts[q];
     const U8 *base = wq + (long)e * {expert_bytes};
+    /* per-pair source pointer and activation scale, resolved once per expert instead of once per
+       (pair, block): the block loop then only advances by 32 bytes */
+    const I8 *src[{pairs}];
+    float scl[{pairs}];
+    for (int i = 0; i < c; i++) {
+      const int pair = slots[start + i];
+      src[i] = codes + (long)rowmap[pair] * {k};
+      scl[i] = scales[rowmap[pair]];
+    }
     for (int j = 0; j < {n}; j++) {
       const U8 *row = base + (long)j * ({blocks} * 34);
       for (int i = 0; i < c; i++) acc[i] = 0.0f;
@@ -151,8 +160,7 @@ void q8_grouped(unsigned char *restrict args) {
         const U8 *p0 = row + b * 34, *p1 = p0 + 34, *p2 = p1 + 34, *p3 = p2 + 34;
         const float s0 = q8_scale(p0), s1 = q8_scale(p1), s2 = q8_scale(p2), s3 = q8_scale(p3);
         for (int i = 0; i < c; i++) {
-          const int pair = slots[start + i];
-          const I8 *v = codes + (long)rowmap[pair] * {k} + b * 32;
+          const I8 *v = src[i] + b * 32;
           int32x4_t d0 = vdupq_n_s32(0), d1 = d0, d2 = d0, d3 = d0;
           /* block b+i owns activation bytes 32*i .. 32*i+31 */
           d0 = vdotq_s32(d0, vld1q_s8((const int8_t*)p0 + 2),  vld1q_s8((const int8_t*)v));
@@ -167,10 +175,7 @@ void q8_grouped(unsigned char *restrict args) {
                   + (float)vaddvq_s32(d2) * s2 + (float)vaddvq_s32(d3) * s3;
         }
       }
-      for (int i = 0; i < c; i++) {
-        const int pair = slots[start + i];
-        out[(long)pair * {n} + j] = acc[i] * scales[rowmap[pair]];
-      }
+      for (int i = 0; i < c; i++) out[(long)slots[start + i] * {n} + j] = acc[i] * scl[i];
     }
   }
 }
