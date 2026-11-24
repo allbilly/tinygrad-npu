@@ -86,6 +86,10 @@ def main() -> int:
   print(f"\n{'kernel':44s} {'ms/step':>9} {'calls':>7}")
   for ms, calls, name in rows: print(f"{name:44s} {ms:9.3f} {calls:7.2f}")
   print(f"{'TOTAL sites':44s} {total:9.3f}   outside {wall-total:6.3f}")
+  # emission order: a name that appears several times per layer is only attributable by its position
+  order = RC.CALL_ORDER[:96]
+  print(f"\ncall order (first {len(order)} of {len(RC.CALL_ORDER)}):")
+  for i in range(0, len(order), 8): print("  " + " ".join(f"{i+j}:{n}" for j, n in enumerate(order[i:i+8])))
   return 0
 
 

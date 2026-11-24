@@ -242,6 +242,10 @@ wl_stats = {"rewritten": 0, "kept": 0, "failed": 0, "by_name": {}}
 # Costs ~2 clock_gettime per call (746 per 2B step, ~20 us), so it is off unless a probe sets it.
 SITE_TIMING = False
 SITE_SLOTS: dict[str, int] = {}
+# Emission order of the replay calls, so a kernel name that appears several times per layer can be
+# attributed to the site that emitted it (the table aggregates by name, which cannot tell three
+# E_256_4 adds apart).
+CALL_ORDER: list[str] = []
 COMPILED: list = []
 
 
@@ -518,6 +522,7 @@ def build(linear, inputs):
         # buffer, which is the CALL 0 segfault. Pack on the stack, exactly like Program.__call__.
         stores = " ".join(f"a[{i}]={a};" for i, a in enumerate(args))
         if SITE_TIMING:
+          CALL_ORDER.append(_call_name)
           slot = site_slot(_call_name)
           body.append(f"  {{long _u0[2],_u1[2];clock_gettime(1,_u0);{stores} "
                       f"((void(*)(void *)){addr}ULL)(a);clock_gettime(1,_u1);"
