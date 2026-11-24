@@ -66,6 +66,29 @@ def main() -> int:
     ok &= good
     print(f"  {name:14s} n={n:4d} k={k:4d} rows={rows} T={tokens}: rel {err:.3e}  "
           f"{dt:6.2f} ms  {'OK' if good else 'FAIL'}")
+  # grouped prefill path: same pairs, routed into expert buckets; must match the per-pair body
+  for name, rows in (("ffn_gate_exps", 1), ("ffn_down_exps", 6)):
+    ew = getattr(blk, name)
+    w = ew.weight.numpy().astype(np.float32)
+    _, n, k = w.shape
+    plan = Q8.Q8Plan(Q8.pack_q8(w), n, k, rows)
+    tokens = 8
+    pairs = tokens * 6
+    sel_np = rng.choice(64, size=(tokens, 6), replace=False).astype(np.int32)
+    x_np = (rng.standard_normal((tokens * rows, k)) * 0.6).astype(np.float32)
+    sel_t, x_t = Tensor(sel_np.reshape(pairs)), Tensor(x_np)
+    # per-pair reference (the path that measured the 3+3) and the grouped candidate
+    if rows == 1:
+      base = plan(sel_t.reshape(tokens, 6), x_t).reshape(pairs, n)
+      rowmap = Tensor((np.arange(pairs) // 6).astype(np.int32))
+    else:
+      base = plan(sel_t.reshape(tokens, 6), x_t).reshape(pairs, n)
+      rowmap = Tensor(np.arange(pairs).astype(np.int32))
+    got = plan.grouped(sel_t, x_t, rowmap)
+    err = rel(got.numpy(), base.numpy())
+    good = err < 2e-3
+    ok &= good
+    print(f"  grouped {name:14s} pairs={pairs} rows={rows}: vs per-pair rel {err:.3e}  {'OK' if good else 'FAIL'}")
   print("PASS" if ok else "FAIL")
   return 0 if ok else 1
 

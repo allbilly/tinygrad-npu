@@ -45,6 +45,7 @@ THREAD_SPLIT: dict[str, int] = {
   # `j` (output row) is disjoint per column. Splitting `t` instead was measured NEUTRAL at
   # prefill: 2912 ms with the expert GEMM vs 1068 ms with it stubbed, i.e. 63% is the weight
   # stream (31 GB of per-token re-reads), not cores. Reuse needs token grouping, not threads.
+  "q8_grouped": 2,        # j: output rows, disjoint per thread and balanced for any routing
   "q8_experts": 5,
   "E_2_16_32_32_4_4": 2,   # nest Lidx0_0(2), Lidx0_1(16), Lidx1(32) <- split, Lidx2(32)
   "E_1024_32_4_4": 0,      # Lidx0(1024) selects disjoint outputs

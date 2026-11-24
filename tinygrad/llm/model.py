@@ -487,12 +487,26 @@ class FFNBlock:
       if (q8 := getattr(self, "_q8_experts", None)) is not None:
         g_plan, u_plan, d_plan = q8
         T, dim, w_ff = x.shape[1], self.config.dim, self.config.hidden_dim
-        sel32 = sel.reshape(T, -1).cast("int32").contiguous()
+        topk = self.config.num_experts_per_tok
+        pairs = T * topk
+        sel_flat = sel.reshape(pairs).cast("int32").contiguous()
         xf = x.reshape(T, dim)
-        g, u = g_plan(sel32, xf), u_plan(sel32, xf)
-        act = gated_activation(g.reshape(1, T, -1, w_ff), u.reshape(1, T, -1, w_ff), self.config)
-        x_down = d_plan(sel32, act.reshape(T * self.config.num_experts_per_tok, w_ff))
-        out = (x_down.reshape(1, T, -1, dim) * probs.unsqueeze(-1)).sum(axis=-2)
+        if T == 1:
+          g, u = g_plan(sel_flat.reshape(1, topk), xf), u_plan(sel_flat.reshape(1, topk), xf)
+          g, u = g.reshape(1, 1, topk, -1), u.reshape(1, 1, topk, -1)
+        else:
+          # prefill: route the T*topk pairs into expert buckets so each expert's weights are read once
+          ar = Tensor.arange(pairs).to(x.device)
+          rm_pairs = (ar // topk).cast("int32").contiguous()   # gate/up: six slots share one activation
+          g = g_plan.grouped(sel_flat, xf, rm_pairs).reshape(1, T, topk, -1)
+          u = u_plan.grouped(sel_flat, xf, rm_pairs).reshape(1, T, topk, -1)
+        act = gated_activation(g, u, self.config)
+        act_rows = act.reshape(pairs, w_ff)
+        if T == 1:
+          x_down = d_plan(sel_flat.reshape(1, topk), act_rows).reshape(1, 1, topk, -1)
+        else:
+          x_down = d_plan.grouped(sel_flat, act_rows, ar.cast("int32").contiguous()).reshape(1, T, topk, -1)
+        out = (x_down * probs.unsqueeze(-1)).sum(axis=-2)
         if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
         if hasattr(self, 'ffn_gate_shexp'):
           shexp = self.ffn_down_shexp(gated_activation(self.ffn_gate_shexp(x), self.ffn_up_shexp(x), self.config).contiguous())
