@@ -481,6 +481,24 @@ class FFNBlock:
       if gating == ExpertGating.SOFTMAX_WEIGHT: probs = probs.softmax(-1)
       if normalize_topk: probs = probs / probs.sum(axis=-1, keepdim=True)
       probs = probs * self.config.routed_scaling_factor
+      # DeepSeekOCR: the six experts' three projections as packed-Q8 CPU bodies
+      # (extra/rockchip/q8_experts.py). `sel` order is used directly here - unlike the NPU plan, which
+      # reads the rank array - because this kernel is handed the ids it must gather.
+      if (q8 := getattr(self, "_q8_experts", None)) is not None:
+        g_plan, u_plan, d_plan = q8
+        T, dim, w_ff = x.shape[1], self.config.dim, self.config.hidden_dim
+        sel32 = sel.reshape(T, -1).cast("int32").contiguous()
+        xf = x.reshape(T, dim)
+        g, u = g_plan(sel32, xf), u_plan(sel32, xf)
+        act = gated_activation(g.reshape(1, T, -1, w_ff), u.reshape(1, T, -1, w_ff), self.config)
+        x_down = d_plan(sel32, act.reshape(T * self.config.num_experts_per_tok, w_ff))
+        out = (x_down.reshape(1, T, -1, dim) * probs.unsqueeze(-1)).sum(axis=-2)
+        if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
+        if hasattr(self, 'ffn_gate_shexp'):
+          shexp = self.ffn_down_shexp(gated_activation(self.ffn_gate_shexp(x), self.ffn_up_shexp(x), self.config).contiguous())
+          if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
+          out = out + shexp
+        return out
       # DeepSeekOCR decode: the six experts' three projections run as NPU submits
       # (extra/rockchip/moe_npu.py). Installed only when the pre-packed plans are attached, and only at
       # T == 1 - the plans are m=1, and the CPU path's own kernels are the ones measured at 21.6 ms.

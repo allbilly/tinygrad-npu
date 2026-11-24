@@ -25,16 +25,37 @@ from tinygrad.llm.kernels import replay_c  # noqa: E402
 replay_c.install()
 
 import moe_npu  # noqa: E402
+import npu_linear as NL  # noqa: E402
 import tinygrad.llm.model as M  # noqa: E402
+
+# `--q8-experts` installs the packed-Q8 CPU bodies instead of the NPU plans. The install runs after
+# `prepare_linears` (all weight handling done) and frees the f16 expert copies it replaces.
+Q8_EXPERTS = "--q8-experts" in sys.argv
+if Q8_EXPERTS: sys.argv.remove("--q8-experts")
+_orig_prepare = NL.prepare_linears
+
+
+def _prepare(model, *a, **kw):
+  result = _orig_prepare(model, *a, **kw)
+  if Q8_EXPERTS and any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
+    import q8_experts
+    n = q8_experts.install_q8_experts(model)
+    print(f"[q8] installed packed Q8_0 expert bodies on {n} layers", flush=True)
+  return result
+
+
+NL.prepare_linears = _prepare
 
 _orig_from_gguf = M.Transformer.from_gguf
 
 
 def _from_gguf(gguf, *a, **kw):
   model, kv = _orig_from_gguf(gguf, *a, **kw)
-  if any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
-    n = moe_npu.install_npu_experts(model)
-    print(f"[npu] installed expert plans on {n} layers", flush=True)
+  if not Q8_EXPERTS and any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
+    import os
+    layers = int(os.environ.get("NPU_LAYERS", "0")) or None   # diagnostic knob; default = all
+    n = moe_npu.install_npu_experts(model, layers=layers)
+    print(f"[npu] installed expert plans on {n} layers (NPU_LAYERS={layers})", flush=True)
   return model, kv
 
 

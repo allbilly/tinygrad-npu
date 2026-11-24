@@ -42,6 +42,7 @@ import re
 THREAD_SPLIT: dict[str, int] = {
   # occurrence of the `for (int X = 0; X < N; X++)` loop to split (0 = first in source order).
   # Verified against the emitted source in docs/rknpu/results/prof-merged.log:
+  "q8_experts": 5,        # loop order: t, r, two quantise-i, e, j <- split, b, g
   "E_2_16_32_32_4_4": 2,   # nest Lidx0_0(2), Lidx0_1(16), Lidx1(32) <- split, Lidx2(32)
   "E_1024_32_4_4": 0,      # Lidx0(1024) selects disjoint outputs
   "E_32_32_128_4": 0,      # Lidx0(32), writes indexed by Lidx0<<14

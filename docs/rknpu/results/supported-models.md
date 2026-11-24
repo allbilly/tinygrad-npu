@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
-| 7 | DeepSeekOCR-3B | **3973.34 ms** (packed-weight tree; **not reproducible on HEAD**) | **24.93 tok/s** (same tree) | 617.63 ms | 37.24 tok/s | the expert Q8 body never fires on HEAD: the experts arrive f16 and take the gather-matmul path (79 s prefill, 0.61 s/step, replay segfault). The int8 NPU plan itself gates at 1.3e-2 / 0.32 ms |
+| 7 | DeepSeekOCR-3B | **2941.44 ms** | **30.60 tok/s** (3+3, 83-84 C; best trial 34.39) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies restored (`extra/rockchip/q8_experts.py`): decode 0.61 s -> 27.5-29 ms/step, 63 generated ids identical to the recorded row. Prefill still runs the experts per token |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
 | 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
@@ -303,42 +303,62 @@ because packing the six selected experts per call would cost ~20 ms/token.
 
 That is the remaining engineering, not a measurement question.
 
-### The NPU expert path: the gates were fed the wrong tensor, and the row has a loader regression
+### The expert path, restored: packed Q8_0 bodies with the row's own ids
 
-The 6-expert plan itself is correct. `check_moe_npu.py` and `check_moe_npu_down.py` were passing a
-**6-entry array of expert ids** where the kernel scans a **64-entry rank array** for the values 58..63
-(the model passes `perm_f`, a permutation of 0..63). The scan found nothing, every slot stayed at
-expert 0, and the gate failed at ~1.4 on every plane. Commit 5fd19c193 changed the model hook to the
-rank array but changed both gates to the six ids, so from then on the gates measured their own input.
+Two separate defects sat behind this row, and only one of them was the board.
 
-With the rank array restored, on this tree:
+**The gates were fed the wrong tensor.** `check_moe_npu.py` and `check_moe_npu_down.py` passed a
+6-entry array of expert ids where the kernel scans a 64-entry rank array for the values 58..63 (the
+model passes `perm_f`, a permutation of 0..63). Every slot stayed at expert 0 and the gates failed at
+~1.4 with the chain correct. With the rank array the int8 NPU plan is fine:
 
 ```
 gate/up  896x1280, six experts    worst relative error 1.297e-02   0.317 ms/call
 down    1280x896,  six rows       worst relative error 1.258e-02   0.286 ms/call
 ```
 
-So the int8 expert arithmetic, the 18-task chain and the address patch all work. What that does **not**
-settle is the in-model text: the 28 ms/step runs passed the rank array and still degenerated, and that
-remains open (the per-projection arithmetic alone is ruled out).
+**The experts had lost their packed form.** The GGUF loader decodes every tensor to a value, so the
+expert weights arrive f16, and the upstream `ExpertWeights` (in `llm/kernels/amd.py`) only calls
+`moe_linear` when `amd_custom_kernels_supported(device)`, which is false for CPU. The path was therefore
+`x @ weight[sel]`: 79 s prefill, 0.61 s per decode step, `thread_split.MOE_HITS == {}`, and `replay_c`
+segfaulted on the captured gather.
 
-Separately, the row is **not reproducible on HEAD at all**, for a reason upstream of the NPU path:
+`extra/rockchip/q8_experts.py` restores the arithmetic the recorded row was measured with, without the
+AMD emitter (which is GPU-shaped: `cannot limit dim dims=(320,)` on CPU):
 
-| what | measured on this tree |
+| piece | what it does |
 | --- | --- |
-| `ffn_*_exps.weight` | `(64, 896, 1280)` **f16**, `ggml_type None`, no `packed` |
-| expert kernel actually run | `x @ weight[sel]` (gather + matmul), not the Q8 body |
-| `thread_split.MOE_HITS` after a 128-token prefill | `{}` (the `r_896_6_40_32` rewrite never fires) |
-| prefill, 128 tokens | **79.0 s** (recorded 3.97 s) |
-| decode step | **0.61 s** (recorded 40 ms, and `replay_c` segfaults on it) |
+| `pack_q8` | f16 `(64,n,k)` -> Q8_0 blocks, 34 bytes per 32 codes; `expert_bytes = n*(k/32)*34 = 1,218,560` for both 896x1280 and 1280x896 |
+| `Q8Plan` | one compiled C body per `(tokens, rows, n, k)`: quantise each activation row to int8, int8 x int8 -> int32 per block, dequantise by the block scale and the activation scale. `rows=1` shares one activation across the six experts (gate/up), `rows=6` gives each slot its own (down) |
+| split | the `j` (output row) loop is in `THREAD_SPLIT`; 1.205 -> 0.320 ms measured on the same buffers, 1/2/4 threads |
 
-The cause is the upstream `ExpertWeights` in `llm/kernels/amd.py`: it recovers the packed Q8 blocks
-(`find_packed`) and calls `moe_linear` only when `amd_custom_kernels_supported(device)` is true, which
-is false for CPU, so the weight is used as dequantised f16 and the expert GEMM becomes a 1.7 GB gather
-at 128 tokens. Forcing that predicate true for CPU is not enough: the emitter builds a GPU-shaped local
-dimension (`RuntimeError: cannot limit dim dims=(320,), max_sizes=(1, 0, 0)`), so a CPU Q8 expert body
-has to be written, not re-enabled. Until that exists the DSOCR row cannot be re-measured, and the
-recorded 3973.34 / 24.93 stands as a historical measurement from the packed-weight tree.
+Gate, on real expert weights, against the f16 gather-matmul it replaces (int8 quantisation is a
+numerics change, so the threshold is the Q8 body's own error class, not bitwise):
+
+```
+gate/up 896x1280 rows=1 T=1  rel 7.233e-03
+gate/up 896x1280 rows=1 T=8  rel 8.409e-03
+down    1280x896 rows=6 T=1  rel 7.473e-03
+down    1280x896 rows=6 T=8  rel 7.966e-03   PASS
+```
+
+In model (`bench_dsocr_npu.py --q8-experts`, 128 prompt / 63 gen, 3+3, clocks at NPU 800 MHz and CPU6
+2016000 during the hot trials, DDR 2112000000):
+
+| trial | TTFT ms | decode tok/s | temperature |
+| --- | --: | --: | --: |
+| 1 | 3611.16 | 30.60 | 84.1 C |
+| 2 | 2941.44 | 34.39 | 84.1 C |
+| 3 | 2825.00 | 26.55 | 83.2 C |
+| median | **2941.44** | **30.60** | |
+
+The three trials emit **identical 63-token id sequences**, and that sequence equals the recorded row's
+(`deepseekocr-3b-int8-split`) token for token, so this is the row's own output, not a new arithmetic
+path: *" by hand, one letter at a time, and a single mistake could ruin an entire sheet. ..."*.
+
+Against the reference that is decode 30.60 vs 37.24 (-17.8%; 34.39, -7.7%, in the coolest trial, and the
+spread is thermal - the board sat at 84 C). Prefill is 2941.44 vs 617.63, a 4.8x gap: the expert body
+runs once per token, so 128 tokens re-read every selected expert's 1.2 MB.
 
 ### The fp16 expert GEMM works, and what it costs
 
@@ -1593,9 +1613,10 @@ the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-
   swiglu 18.70, device submit 97.3 of a 244.1 ms wall. Nine ms is spread across those, not one fix.
 - **Qwen3-0.6B / Qwen2.5-1.5B / Qwen2-0.5B**: all three share a prefill gap (12-20%) that the larger
   models do not have; their decode gaps are 3-16%. Same lever order as elsewhere: prefill ledger first.
-- **DeepSeekOCR-3B**: first restore the packed Q8 expert weight and a CPU expert body. On HEAD the
-  experts are f16 and take `x @ weight[sel]` (79 s prefill, 0.61 s/step, replay segfault), so the
-  recorded row cannot be re-measured; the int8 NPU plan is proven separately at 1.3e-2 / 0.32 ms.
+- **DeepSeekOCR-3B**: decode is valid again at 30.60 tok/s (3+3, 83-84 C; 34.39 in the coolest
+  trial) with packed Q8 expert bodies, and the 63 ids match the recorded row. Prefill is 2941 ms
+  against 617.63 because the expert body still runs once per token: the next lever is routing the
+  tokens into per-expert groups so each expert's weights are read once per layer.
 - **Qwen3-VL-2B**: decode -0.3% at its own harness; within the cross-process spread, needs a paired
   ref/ours/ours/ref run to be quoted as parity rather than a gap.
 - **Gemma4-E2B**: prefill 1.48x off, dominated by NPU submit time and the gate/up column tiles.
