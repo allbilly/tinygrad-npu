@@ -267,6 +267,10 @@ class IndexerConfig:  # select top_k tokens by scoring individual keys or pools 
 # transfer -- the in-model cost has to be measured (AGENTS.md: never quote isolation as in-model).
 ATTN_STUB = False
 ATTN_KERNEL = True
+# Hand the ffn residual to `ffn_down`'s dequantise when the plan accepts it (the same construction
+# `project` uses for `attn_output`). Deletes one hidden-width add per layer; bitwise by construction,
+# gated on logits_sha256_16 with this switch off.
+FFN_RESIDUAL_FUSED = True
 GDN_SCAN_SIMD = True
 # Fused rmsnorm+gate+cast for GDN decode (extra/rockchip/gdn_norm_gate.py). Reverted: greedy parity
 # passes 16/16, but the paired A/B (10 pairs, ABBA, one process, temps matched, mem 18.5 GB/s) gave
@@ -442,7 +446,15 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=False)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
+    def _down(t:Tensor) -> Tensor:
+      # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
+      # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
+      # only when the plan advertises it; every other case adds explicitly.
+      if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
+        return self.ffn_down(t, residual=residual)
+      out = self.ffn_down(t)
+      return out if residual is None else out + residual
     if hasattr(self, 'ffn_gate_exps'):
       h = (self.ffn_routed_down(x) if self.config.expert_latent_dim else x).unsqueeze(2)  # (B, T, 1, D) - add expert dim for broadcasting
       logits = self.ffn_gate_inp(x)
@@ -523,19 +535,19 @@ class FFNBlock:
       if split is not None:
         g, u = split
         if SWIGLU_NATIVE and _swiglu2_ok(g, u, self.config):
-          return self.ffn_down(_swiglu2_gated(g, u))
-        return self.ffn_down(gated_activation(g, u, self.config))
+          return _down(_swiglu2_gated(g, u))
+        return _down(gated_activation(g, u, self.config))
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
       # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
       gateup = self.ffn_gateup(x)
       w = self._gateup_width
       if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
-        return self.ffn_down(_swiglu_gated(gateup, w))
+        return _down(_swiglu_gated(gateup, w))
       gate_in, up_in = gateup[..., :w], gateup[..., w:]
     else:
       gate_in, up_in = self.ffn_gate(x), self.ffn_up(x)
-    return self.ffn_down(gated_activation(gate_in, up_in, self.config))
+    return _down(gated_activation(gate_in, up_in, self.config))
 
   # given the token-prefix match, return how much cached state this block can still reuse
   def _reusable_prefix_len(self, prefix_len:int, cached_len:int) -> int: return prefix_len
@@ -563,11 +575,17 @@ class FFNBlock:
         res_attn = lambda xs, sublayer: sublayer(xs, xs)
       else:
         res_attn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
-      res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+      if (FFN_RESIDUAL_FUSED and getattr(self, "ffn_down", None) is not None
+          and not hasattr(self, 'ffn_gate_exps') and getattr(self.ffn_down, "accepts_residual", False)):
+        # The ffn residual has no fused path in this block today; `_feed_forward(residual=)` gives it
+        # the same treatment `attn_output` already gets, deleting one hidden-width add per layer.
+        res_ffn = lambda xs, sublayer: sublayer(xs, xs)
+      else:
+        res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      out = res_ffn(x, lambda h: (self._feed_forward(self.ffn_norm(h), tokens), None))[0].contiguous()
+      out = res_ffn(x, lambda h, r=None: (self._feed_forward(self.ffn_norm(h), tokens, r), None))[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
     return out if isinstance(out, tuple) else (out, None)

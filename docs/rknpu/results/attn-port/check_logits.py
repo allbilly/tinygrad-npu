@@ -36,6 +36,8 @@ RC.install()
 
 import tinygrad.llm.model as _M  # noqa: E402
 _M.LOGITS_OUT = True   # return the full-vocabulary logits row instead of the sampled id
+FFNF = sys.argv[4] if len(sys.argv) > 4 else "ffnfuse"
+if FFNF == "nffnfuse": _M.FFN_RESIDUAL_FUSED = False
 
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
