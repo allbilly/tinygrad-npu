@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
-| 7 | DeepSeekOCR-3B | **3973.34 ms** | **24.93 tok/s** | 617.63 ms | 37.24 tok/s | hand-written int8 expert bodies: prefill 10.9x, decode 3.65x faster; decode 1.5x off, prefill 6.4x off |
+| 7 | DeepSeekOCR-3B | **3973.34 ms** (packed-weight tree; **not reproducible on HEAD**) | **24.93 tok/s** (same tree) | 617.63 ms | 37.24 tok/s | the expert Q8 body never fires on HEAD: the experts arrive f16 and take the gather-matmul path (79 s prefill, 0.61 s/step, replay segfault). The int8 NPU plan itself gates at 1.3e-2 / 0.32 ms |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
 | 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
@@ -303,46 +303,42 @@ because packing the six selected experts per call would cost ~20 ms/token.
 
 That is the remaining engineering, not a measurement question.
 
-### The NPU expert path runs at 28 ms/step but is numerically wrong (not a valid row)
+### The NPU expert path: the gates were fed the wrong tensor, and the row has a loader regression
 
-The hook, the installer and the plan all work: a fresh-process 3+3 with the experts on the NPU read
-**decode 35.55 tok/s (step 28.0 ms)** against the CPU path's 24.93 (40.1 ms), TTFT 3262 ms. But the
-generated text degenerates after a few tokens:
+The 6-expert plan itself is correct. `check_moe_npu.py` and `check_moe_npu_down.py` were passing a
+**6-entry array of expert ids** where the kernel scans a **64-entry rank array** for the values 58..63
+(the model passes `perm_f`, a permutation of 0..63). The scan found nothing, every slot stayed at
+expert 0, and the gate failed at ~1.4 on every plane. Commit 5fd19c193 changed the model hook to the
+rank array but changed both gates to the six ids, so from then on the gates measured their own input.
 
-```
-CPU path   ' by hand, one letter at a time, and a single mistake could ruin an entire sheet. ...'
-NPU path   ' by hand, one letter at one. the a of modern and the the the the the the ...'
-```
-
-So the row is **invalid** and recorded as such. The cause is narrowed to the expert indices: the hook
-passes the model's `sel`, while the captured CPU kernel's experts are the **positions of the values
-58..63 in the 64-int permutation** (verified by the best-match control: `[23,19,35,50,14,0]`, which is
-not the permutation's leading values). Passing `sel` therefore selects different experts, which is
-exactly the kind of change that degrades text without a crash.
-
-**Second attempt, with the permutation.** The plan reads the 64-int permutation again and the hook
-rebuilds pairwise_topk's scatter buffer (`buf[rank] = id`, the buffer the CPU kernel reads) from
-`route_scores`:
+With the rank array restored, on this tree:
 
 ```
-decode 35.47 tok/s (step 28.07 ms), TTFT 3291.6 ms
-NPU text  ' by one each, the in, the.. and, the the one, the, the, the, the, ...'
-CPU text  ' by hand, one letter at a time, and a single mistake could ruin an entire sheet. ...'
+gate/up  896x1280, six experts    worst relative error 1.297e-02   0.317 ms/call
+down    1280x896,  six rows       worst relative error 1.258e-02   0.286 ms/call
 ```
 
-Still not coherent, so still not a valid row. What is ruled out: the per-projection arithmetic (the NPU
-planes match the CPU planes at 3-4e-3 in `check_index_rule.py`) and the coarse index rule (it reproduces
-the CPU planes when fed the kernel's own permutation). **Bisection: it is the index path, not a projection.** Running with *only the gate* on the NPU (up and
-down on the CPU) still degrades the text - "by hand, one at a time, one at a time, one at a time.The
-history ... the the histo" - so neither the up nor the down plan is the culprit, and a single NPU
-projection is enough to break it, which removes the "33 projections accumulating" hypothesis.
+So the int8 expert arithmetic, the 18-task chain and the address patch all work. What that does **not**
+settle is the in-model text: the 28 ms/step runs passed the rank array and still degenerated, and that
+remains open (the per-projection arithmetic alone is ruled out).
 
-The buffer diff cannot be done in place: reading `route_scores` inside the capture raises "usage of
-device CPU disallowed", so the host has to rebuild it from known inputs - the snapped activation
-(`r_896`'s args[1], 1280 floats), the router weight `blk.ffn_gate_inp.weight`, and the block's gating
-(softmax or sigmoid per `expert_gating_func`, the bias if `exp_probs_b`, the group mask if
-`expert_group_count > 1`) - and compare *that* against the kernel's captured 64-int permutation. That is
-the measurement which settles which experts the model uses.
+Separately, the row is **not reproducible on HEAD at all**, for a reason upstream of the NPU path:
+
+| what | measured on this tree |
+| --- | --- |
+| `ffn_*_exps.weight` | `(64, 896, 1280)` **f16**, `ggml_type None`, no `packed` |
+| expert kernel actually run | `x @ weight[sel]` (gather + matmul), not the Q8 body |
+| `thread_split.MOE_HITS` after a 128-token prefill | `{}` (the `r_896_6_40_32` rewrite never fires) |
+| prefill, 128 tokens | **79.0 s** (recorded 3.97 s) |
+| decode step | **0.61 s** (recorded 40 ms, and `replay_c` segfaults on it) |
+
+The cause is the upstream `ExpertWeights` in `llm/kernels/amd.py`: it recovers the packed Q8 blocks
+(`find_packed`) and calls `moe_linear` only when `amd_custom_kernels_supported(device)` is true, which
+is false for CPU, so the weight is used as dequantised f16 and the expert GEMM becomes a 1.7 GB gather
+at 128 tokens. Forcing that predicate true for CPU is not enough: the emitter builds a GPU-shaped local
+dimension (`RuntimeError: cannot limit dim dims=(320,), max_sizes=(1, 0, 0)`), so a CPU Q8 expert body
+has to be written, not re-enabled. Until that exists the DSOCR row cannot be re-measured, and the
+recorded 3973.34 / 24.93 stands as a historical measurement from the packed-weight tree.
 
 ### The fp16 expert GEMM works, and what it costs
 
@@ -857,7 +853,9 @@ misread as a model-specific regression: **it is the largest model that no longer
 
 Consequence: Gemma4 cannot be measured again until the driver's IOVA is reclaimed, which needs a reboot
 (or an rknpu module reload) -- a user action. Every row in the table was measured before this leak, so the
-numbers stand; but any re-run of Gemma4, DeepSeekOCR, or the 2B/4B models should follow a reboot.
+numbers stand; a re-run of Gemma4 or the 2B/4B models should follow a reboot. DeepSeekOCR is **not** an
+IOVA case: its int8 expert plan runs at 1.3e-2 in 0.32 ms on this board today; its row is blocked by the
+f16 expert loader (see the expert-path section).
 
 ### The prefill program, attempt 3: the patch was not the cause either
 
@@ -1595,9 +1593,9 @@ the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-
   swiglu 18.70, device submit 97.3 of a 244.1 ms wall. Nine ms is spread across those, not one fix.
 - **Qwen3-0.6B / Qwen2.5-1.5B / Qwen2-0.5B**: all three share a prefill gap (12-20%) that the larger
   models do not have; their decode gaps are 3-16%. Same lever order as elsewhere: prefill ledger first.
-- **DeepSeekOCR-3B**: the NPU expert path is fast (35.4 tok/s) but its int8 per-row tiles give ~4e-3 per
-  projection, which is coherent at one layer and compounds to broken text at eleven - it needs an fp16
-  expert GEMM (or another precision fix) before that row can be claimed.
+- **DeepSeekOCR-3B**: first restore the packed Q8 expert weight and a CPU expert body. On HEAD the
+  experts are f16 and take `x @ weight[sel]` (79 s prefill, 0.61 s/step, replay segfault), so the
+  recorded row cannot be re-measured; the int8 NPU plan is proven separately at 1.3e-2 / 0.32 ms.
 - **Qwen3-VL-2B**: decode -0.3% at its own harness; within the cross-process spread, needs a paired
   ref/ours/ours/ref run to be quoted as parity rather than a gap.
 - **Gemma4-E2B**: prefill 1.48x off, dominated by NPU submit time and the gate/up column tiles.

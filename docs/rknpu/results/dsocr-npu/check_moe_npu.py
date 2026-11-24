@@ -70,14 +70,19 @@ def main() -> int:
   rule = [int(np.where(perm == 58 + k)[0][0]) for k in range(6)]
   print(f"rule experts: {rule}")
 
-  sel_t = Tensor(np.array(rule, dtype=np.float32)).to("ROCKCHIP").realize()
+  # The plan reads the 64-entry rank array the model passes (`perm_f`, a permutation of 0..63), not the
+  # six selected ids: the C scan looks for the values 58..63 and their positions are the experts. A
+  # 6-entry array here makes that scan read out of bounds, leave every slot at expert 0, and fail at
+  # ~1.4 with the chain itself correct.
+  assert sorted(perm.tolist()) == list(range(64)) and all(int(np.where(perm == 58 + i)[0][0]) == rule[i] for i in range(6))
+  perm_t = Tensor(perm.astype(np.float32)).to("ROCKCHIP").realize()
   x_t = Tensor(x).to("ROCKCHIP").realize()
   # ROCKCHIP has no renderer, so a device-side zeros() cannot run: copy a host array in instead
   out_t = Tensor(np.zeros(6 * N, dtype=np.float32)).to("ROCKCHIP").realize()
-  dev.sync(sel_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
+  dev.sync(perm_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
   dev.sync(x_t.uop.buffer._buf, __import__("tinygrad.runtime.autogen.rockchip", fromlist=["rk"]).RKNPU_MEM_SYNC_TO_DEVICE)
 
-  plan.call(x_t, sel_t, out_t)
+  plan.call(x_t, perm_t, out_t)
   got = out_t.numpy()
 
   worst = 0.0
@@ -88,7 +93,7 @@ def main() -> int:
     print(f"  slot {i} expert {e:2d}: relative error {err:.3e}")
   ts = []
   for _ in range(20):
-    t0 = time.perf_counter(); plan.call(x_t, sel_t, out_t); ts.append((time.perf_counter() - t0) * 1e3)
+    t0 = time.perf_counter(); plan.call(x_t, perm_t, out_t); ts.append((time.perf_counter() - t0) * 1e3)
   print(f"worst {worst:.3e}   per call median {np.median(ts):.3f} ms")
   ok = worst < 5e-2
   print("PASS" if ok else "FAIL")
