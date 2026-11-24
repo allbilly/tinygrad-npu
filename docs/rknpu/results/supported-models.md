@@ -13,7 +13,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
-| 7 | DeepSeekOCR-3B | **2941.44 ms** | **30.60 tok/s** (3+3, 83-84 C; best trial 34.39) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies restored (`extra/rockchip/q8_experts.py`): decode 0.61 s -> 27.5-29 ms/step, 63 generated ids identical to the recorded row. Prefill still runs the experts per token |
+| 7 | DeepSeekOCR-3B | **3069.76 ms** | **32.12 tok/s** (3+3 at 84 C; 36.33 in a 74.8 C 1+1) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies restored (`extra/rockchip/q8_experts.py`): decode 0.61 s -> 27.5-29 ms/step, 63 generated ids identical to the recorded row. Prefill still runs the experts per token |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
 | 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
@@ -352,13 +352,22 @@ In model (`bench_dsocr_npu.py --q8-experts`, 128 prompt / 63 gen, 3+3, clocks at
 | 3 | 2825.00 | 26.55 | 83.2 C |
 | median | **2941.44** | **30.60** | |
 
+A second 3+3 after cooling (`docs/rknpu/results/dsocr-q8-cool`, same argv) read **3069.76 ms / 32.12
+tok/s** (trials 33.79 / 32.12 / 30.43), still with `trial_temperature_c` at 84.1 C after the 42 s
+pack and `npu_cur_hz 800000000`, `cpu6 2208000`. The 1+1 at 74.8 C read **36.33 tok/s**. The spread
+is thermal, not a code difference: every trial's 63 ids are identical.
+
 The three trials emit **identical 63-token id sequences**, and that sequence equals the recorded row's
 (`deepseekocr-3b-int8-split`) token for token, so this is the row's own output, not a new arithmetic
 path: *" by hand, one letter at a time, and a single mistake could ruin an entire sheet. ..."*.
 
-Against the reference that is decode 30.60 vs 37.24 (-17.8%; 34.39, -7.7%, in the coolest trial, and the
-spread is thermal - the board sat at 84 C). Prefill is 2941.44 vs 617.63, a 4.8x gap: the expert body
-runs once per token, so 128 tokens re-read every selected expert's 1.2 MB.
+Against the reference: decode **32.12** vs 37.24 (-13.8% at the 3+3 median; 36.33, -2.4%, in the 1+1 at
+74.8 C). Prefill is **2941-3070 ms vs 617.63**. An ablation prices it rather than guessing: prefill(128)
+is 2912 ms with the real expert kernels and **1068 ms with `Q8Plan.__call__` stubbed to zeros**, so
+1844 ms (63%) is the expert GEMM, and it is bandwidth-bound - 768 (token, expert) pairs per projection
+per layer re-read 1.2 MB each, ~31 GB per forward, at half the 33.8 GB/s ceiling. Splitting the token
+loop across the pool is therefore neutral (measured), and the next lever is routing tokens into
+per-expert groups so each expert's weights are read once per layer (2.4 GB instead of 31 GB).
 
 ### The fp16 expert GEMM works, and what it costs
 
