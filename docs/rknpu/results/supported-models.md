@@ -153,13 +153,16 @@ object -- same call, same bytes, same fd as `fcntl.ioctl`. That is the defect to
 tasks through the same C, then the same chain from both paths back to back), and it is not safe to
 bisect while the board is in the state below.
 
-**Those timed-out submits degraded the DSOCR int8 expert path (M293).** After them, `check_moe_npu.py`
--- the production six-expert gate -- reads ~1.5 relative error on every plane, and it does so on **HEAD
-with this session's code removed**, so it is the board, not the batch work. A decode warmup reads
-2.56 tok/s against the recorded 24.93. The standard paths are unaffected and remain the evidence that
-the board is otherwise alive: `smoke_matmul` 0.0000, the fp16 64-expert chain 4.983 ms / 5.306e-04, and
-Qwen3-0.6B decode 39.20 tok/s (recorded 38.54). M293 says a blocked submit's leaked IOVA is reclaimed
-only by a reboot, so DeepSeekOCR's row cannot be re-measured until the board is restarted.
+**The int8 expert path is not usable right now, and the timed-out submits are the only known event
+between working and not.** Its arithmetic gate (`check_moe_npu.py`, the production six-expert program)
+passed at 1.297e-2 in `25b0ae82b` and reads ~1.5 relative error on every plane today, **on HEAD with
+this session's batch code removed**, so it is the board, not the batch work -- but whether it was
+already failing before these submits is not established. A DSOCR decode warmup then reads
+16 tokens in 6.2 s and the process segfaults. The standard paths are unaffected and are the evidence
+that the board is otherwise alive: `smoke_matmul` 0.0000, the fp16 64-expert chain 4.983 ms / 5.306e-04,
+and Qwen3-0.6B decode 39.20 tok/s (recorded 38.54). M293's leaked-IOVA failure is the hypothesis to
+test, and it is reclaimed only by a reboot, so DeepSeekOCR cannot be measured on this board until it is
+restarted.
 
 ### The NPU expert route is viable: 0.145 ms/call when captured
 
