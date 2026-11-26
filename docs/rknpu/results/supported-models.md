@@ -381,10 +381,37 @@ replace:
   4-cycle `sdot` latency is covered: 105.85 -> 82.47 ms single-threaded, 29.44 -> 22.92 ms at four
   threads on the gate shape at 128 tokens.
 
-Where the remaining 350 ms sits, measured rather than guessed: prefill(128) is **2298 ms with the
-expert GEMM and 1073 ms with `Q8Plan.grouped` stubbed to zeros** in the same fresh process, so the
-expert GEMM is still ~53% of prefill. The CPU peaks at ~38 GMAC/s with `sdot`; the same MACs on the
-NPU (1.1 TOPS) are the next lever, not more CPU work.
+Where the remaining time sits, measured rather than guessed (`bench_dsocr_npu.py --ablate-q8` replaces
+both expert bodies with zeros and warms normally): **TTFT 142.40 ms** with the expert GEMM stubbed
+against 968.01 ms with it, so **826 ms of the prefill (85%) is the CPU expert GEMM**. That reprices the
+row: the floor is 142 ms, not ~600.
+
+The NPU prefill plan (`extra/rockchip/npu_experts_prefill.py`) is built and gated at kernel level. It
+copies a per-`m` register template into each expert's command slot at runtime, then patches lhs/rhs/dst:
+
+| derived fact | value |
+| --- | --- |
+| `_int8_matmul_body` length | **108 words for every m** (checked m = 1, 2, 8, 64, 128), so a template overwrite cannot move the chain's link words |
+| address words | **lhs 25, rhs 34, dst 61** (diffing bodies that differ in one address) |
+| tasks | 66 (64 experts + 2 repeats) so `tasks % 3 == 0`, full width so the output stays row-major |
+
+Gate against float64 (`check_npu_prefill.py`, one shape per process):
+
+```
+gate/up  48 pairs    worst rel 2.036e-02   2.74 ms/call
+gate/up 768 pairs    worst rel 2.208e-02   6.72 ms/call   (CPU grouped: 20.31 ms)
+down    768 pairs    worst rel 4.087e-02   6.11 ms/call
+```
+
+The down figure is the arithmetic, not the mechanism: per-row int8 weights are coarser than the CPU
+path's Q8_0 blocks, and that arithmetic's own error against float64 measured median 1.14e-2 / max
+3.67e-2 on the same matrix.
+
+**Blocker:** a second `NpuPrefillPlan` in the same process cannot submit (`status=30`, the submit ioctl),
+even with every buffer of both plans allocated before the first submit, and it persists after a clean
+reboot - so it is not the leaked IOVA. The same plan submits repeatedly. The model needs two shapes
+(gate/up 896x1280, down 1280x896), so wiring waits on a single-chain multi-shape plan that selects a
+task range per call (`Submit.task_start/number`) instead of allocating a second plan.
 
 ### The fp16 expert GEMM works, and what it costs
 

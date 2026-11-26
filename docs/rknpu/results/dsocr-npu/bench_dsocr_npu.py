@@ -32,6 +32,10 @@ import tinygrad.llm.model as M  # noqa: E402
 # `prepare_linears` (all weight handling done) and frees the f16 expert copies it replaces.
 Q8_EXPERTS = "--q8-experts" in sys.argv
 if Q8_EXPERTS: sys.argv.remove("--q8-experts")
+# `--ablate-q8` replaces the expert GEMM (both the per-pair and grouped bodies) with zeros, so the
+# warm TTFT is the floor the expert work sits on. Diagnostic only: the model's values are not its own.
+ABLATE_Q8 = "--ablate-q8" in sys.argv
+if ABLATE_Q8: sys.argv.remove("--ablate-q8")
 _orig_prepare = NL.prepare_linears
 
 
@@ -39,6 +43,14 @@ def _prepare(model, *a, **kw):
   result = _orig_prepare(model, *a, **kw)
   if Q8_EXPERTS and any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
     import q8_experts
+    from tinygrad import Tensor, dtypes
+    if ABLATE_Q8:
+      def _zero(self, sel, x):
+        return Tensor.zeros(sel.shape[0], 6, self.n, dtype=dtypes.float, device=x.device)
+      def _zero_grouped(self, sel_flat, x, rowmap):
+        return Tensor.zeros(sel_flat.shape[0], self.n, dtype=dtypes.float, device=x.device)
+      q8_experts.Q8Plan.__call__ = _zero
+      q8_experts.Q8Plan.grouped = _zero_grouped
     n = q8_experts.install_q8_experts(model)
     print(f"[q8] installed packed Q8_0 expert bodies on {n} layers", flush=True)
   return result
