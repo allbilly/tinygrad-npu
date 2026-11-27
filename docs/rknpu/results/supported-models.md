@@ -1477,7 +1477,37 @@ opposite of the published comparison. Caveat: the two arms are not from one wind
 row and the live arm ran with `ondemand` governors - so the decode margin needs a same-window pair to be
 conclusive. What the measurement does settle is that 16.08 is not the target; 15.272 is.
 
-## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21
+## Gemma4 decode: the effect is real, the absolute level is not
+
+Current build, 3+3, affinity `[4,5,6,7]`, with clocks sampled at the end of the run:
+
+| trial | TTFT | decode |
+| --- | --: | --: |
+| 1 | 674.2 ms | 10.49 tok/s |
+| 2 | 603.0 | 10.40 |
+| 3 | 613.5 | 10.57 |
+| **median** | **613.5 ms** | **10.49** |
+
+`clocks_end`: cpu6 **2256000**, ddr **2112000000**, npu **1000000000** - the board is at maximum clocks by
+the end of the run even unpinned, because `ondemand` ramps under sustained load.
+
+**That is the problem with the projection, and it is worth stating plainly.** The old pinned ledger row is
+**10.585**; this build, with the fused attention that measured +6.5% against a same-window control, reads
+**10.49**. So the paired effect is real but the absolute level moves by roughly its own size between
+windows - the two trials here span 10.40-10.57, and earlier same-window pairs read 9.88 and 10.52.
+
+Therefore:
+- **measured and trustworthy**: fused attention beats explicit by **+6.5%** in one window at matched prefill
+  (605 vs 606 ms, artefacts `gemma4-fusedattn-adj` and `gemma4-explicit-samewin`);
+- **not established**: that 10.585 x 1.065 = 11.27 clears RKLLM's 11.12, because the absolute level varies
+  by more than 1.3% between windows and the 10.585 row predates the change.
+
+Settling it needs one session that runs **both arms at pinned clocks** (or at least a paired A/B against a
+control in the same window, at the absolute level the row is quoted at). The pins require
+`sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh` - the sysfs nodes are `-rw-r--r-- root` and the
+write was verified denied - so this is the one step that is not mine to take.
+
+## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21
 
 The kept changes (float-lane accumulators, prefetch, gate/up hoist, frame cleanup) measured on the same
 protocol that produced the published 968.01 row - `bench_dsocr_npu.py --q8-experts --npu --prompt 128
