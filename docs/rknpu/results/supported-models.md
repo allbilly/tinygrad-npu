@@ -407,11 +407,17 @@ The down figure is the arithmetic, not the mechanism: per-row int8 weights are c
 path's Q8_0 blocks, and that arithmetic's own error against float64 measured median 1.14e-2 / max
 3.67e-2 on the same matrix.
 
-**Blocker:** a second `NpuPrefillPlan` in the same process cannot submit (`status=30`, the submit ioctl),
-even with every buffer of both plans allocated before the first submit, and it persists after a clean
-reboot - so it is not the leaked IOVA. The same plan submits repeatedly. The model needs two shapes
-(gate/up 896x1280, down 1280x896), so wiring waits on a single-chain multi-shape plan that selects a
-task range per call (`Submit.task_start/number`) instead of allocating a second plan.
+**The multi-plan limit is priming, not a second plan.** A *fresh* chain's first submit faults once
+(`status=30`, one driver soft reset) and the second attempt works; after that, two chains of different
+shapes (896x1280 and 1280x896) alternate for as many rounds as tested, each writing its full plane
+(43008 and 61438 elements). With one priming pass per chain the gate now runs **all three shapes in one
+process**: 2.036e-02 / 2.74 ms (48 pairs), 2.643e-02 / 6.72 ms (768 pairs), 3.736e-02 / 6.16 ms (down).
+`NpuPrefillPlan.prime()` is that pass; it costs one soft reset per chain per process.
+
+**The model hook cannot be a host call.** `_feed_forward` runs inside the JIT capture, where touching a
+buffer raises `usage of device CPU disallowed`, so the NPU experts have to be a PROGRAM UOp with the
+plan's parameters as an input - exactly the shape of `moe_npu.program()`. That program plus the
+per-layer params tensor is the remaining wiring step.
 
 **A single shape-agnostic chain was attempted and wedges the NPU.** The chain is shape-independent in
 principle (body length 108, link words and task descriptors depend only on that), so one plan was made

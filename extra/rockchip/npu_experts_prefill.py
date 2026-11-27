@@ -106,6 +106,10 @@ void npu_experts_prefill(void *args) {{
     patch(w, {DST_WORD}, params[11] + (U64)row * {n} * 4);
   }}
   err = sync_mem((int)fd, 1, params[5], {cmd_size}ULL);
+  /* the plane buffer is invalidated by the previous FROM_DEVICE; without cleaning it again the next
+     submit to a chain faults and the driver soft-resets (measured: alternating two chains, the first
+     submit after a switch failed with status=30 and the retry wrote the full plane) */
+  err |= sync_mem((int)fd, 1, params[3], {planes_bytes}ULL);
   if (err) {{ *(int*)(params[9]) = 20; return; }}
   if (!err) {{
     struct Submit submit = {{5,6000,0,{tasks},0,0,params[12],0,0,0,{core_mask},-1,{{{subs}}}}};
@@ -128,6 +132,16 @@ void npu_experts_prefill(void *args) {{
   }}
 }}
 """
+
+
+def route(sel: Tensor) -> tuple[Tensor, Tensor]:
+  """Counting sort of the T*6 pairs into expert-major slots + counts (the CPU `q8_route` kernel)."""
+  from q8_experts import _route_program, EXPERTS
+  pairs = sel.shape[0]
+  slots = Tensor.empty(pairs, dtype=dtypes.int32, device=sel.device)
+  counts = Tensor.empty(EXPERTS, dtype=dtypes.int32, device=sel.device)
+  return tuple(Tensor.custom_kernel(slots, counts, sel.contiguous(),
+                                    fxn=lambda s, c, x: _route_program(pairs))[:2])
 
 
 class NpuPrefillPlan:
@@ -189,13 +203,54 @@ class NpuPrefillPlan:
     self._lib.npu_experts_prefill.restype = None
     return self._lib
 
+  def prime(self, x: Tensor, rowmap: Tensor, slots: Tensor, counts: Tensor, out: Tensor) -> None:
+    """Settle a fresh chain: its first submit faults (status=30, one driver soft reset) and the second
+    works. Measured with two chains alternating: after one priming pass every later submit is clean,
+    including across chains. Costs one soft reset per chain per process."""
+    try: self.call(x, rowmap, slots, counts, out)
+    except RuntimeError: pass
+    self.call(x, rowmap, slots, counts, out)
+
   def call(self, x: Tensor, rowmap: Tensor, slots: Tensor, counts: Tensor, out: Tensor):
     """x (R,k) float, rowmap/slots (P,) int32, counts (64,) int32, out (P*n,) float. Device buffers."""
     if self._lib is None: self.compile()
-    args = (ctypes.c_void_p * 9)(out.uop.buffer._buf.addr, x.uop.buffer._buf.addr,
+    args = (ctypes.c_void_p * 9)(self._cpu_addr(out), self._cpu_addr(x),
                                  self._cpu_addr(rowmap), self._cpu_addr(slots), self._cpu_addr(counts),
                                  self._cpu_addr(self.tmpl), self.codes.uop.buffer._buf.dma,
                                  self.wsc_addr(), ctypes.addressof(self.params))
     self._lib.npu_experts_prefill(ctypes.c_void_p(ctypes.addressof(args)))
     if self.status.value:
       raise RuntimeError(f"npu_experts_prefill failed status={self.status.value}")
+    return out
+
+
+def install_npu_prefill(model, dev: Device, tokens: int, layers: int | None = None) -> int:
+  """One plan per (block, projection) for the prefill shape; gate/up share nothing but the shape."""
+  from tinygrad.llm.kernels.amd import ExpertWeights
+  count = 0
+  for blk in model.blk:
+    if not hasattr(blk, "ffn_gate_exps"): continue
+    if layers is not None and count >= layers: break
+    row = []
+    for name in ("ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"):
+      w = getattr(blk, name).weight.numpy().astype(np.float32)
+      ne, n, k = w.shape
+      flat = w.reshape(ne * n, k)
+      codes, scales = NL.pack_weight_int8(Tensor(flat), "ROCKCHIP")
+      codes, scales = codes.realize(), scales.realize()
+      dev.sync(codes.uop.buffer._buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+      plan = NpuPrefillPlan(n, k, (codes, scales), dev, tokens)
+      # settle the fresh chain: its first submit faults once (status=30, one driver soft reset) and the
+      # second works; every later submit is clean, including alternating chains. See prime().
+      kk = plan.padded
+      if kk == k:
+        x = Tensor(np.zeros(tokens * k, np.float32)).realize()
+        rm = Tensor(np.zeros(plan.pairs, np.int32)).realize()
+        sl = Tensor(np.arange(plan.pairs, dtype=np.int32)).realize()
+        co_np = np.zeros(64, np.int32); co_np[0] = min(plan.pairs, tokens); co = Tensor(co_np).realize()
+        out = Tensor.empty(plan.pairs * n, dtype=dtypes.float).realize()
+        plan.prime(x, rm, sl, co, out)
+      row.append(plan)
+    blk._npu_prefill = tuple(row)
+    count += 1
+  return count

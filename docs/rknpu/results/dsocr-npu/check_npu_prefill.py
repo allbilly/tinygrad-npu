@@ -44,11 +44,10 @@ def main() -> int:
   rng = np.random.default_rng(11)
   ok = True
   shapes = (("ffn_gate_exps", 8), ("ffn_gate_exps", 128), ("ffn_down_exps", 128))
-  # One plan instance per process: a second plan's submit is refused (status=30) even when all of its
-  # buffers are allocated before the first submit, so each shape is gated in its own process.
-  pick = int(sys.argv[1]) if len(sys.argv) > 1 else None
-  for index, (name, tokens) in enumerate(shapes):
-    if pick is not None and index != pick: continue
+  cases = []
+  # every plan up front, then prime each: a fresh chain's first submit faults once, and after priming
+  # the chains alternate cleanly (see NpuPrefillPlan.prime)
+  for name, tokens in shapes:
     ew = getattr(blk, name)
     w = ew.weight.numpy().astype(np.float32)
     ne, n, k = w.shape
@@ -58,6 +57,8 @@ def main() -> int:
     rows = 1 if name == "ffn_gate_exps" else 6
     pairs = tokens * 6
     plan = NpuPrefillPlan(n, k, (codes, scales), dev, tokens)
+    out = Tensor(np.zeros(pairs * n, np.float32)).to("ROCKCHIP").realize()
+    dev.sync(out.uop.buffer._buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
     sel = rng.integers(0, ne, size=pairs).astype(np.int32)
     counts = np.bincount(sel, minlength=ne).astype(np.int32)
     slots = np.argsort(sel, kind="stable").astype(np.int32)
@@ -67,24 +68,21 @@ def main() -> int:
     rm_t = Tensor(rowmap).to("ROCKCHIP").realize()
     sl_t = Tensor(slots).to("ROCKCHIP").realize()
     co_t = Tensor(counts).to("ROCKCHIP").realize()
-    out = Tensor(np.zeros(pairs * n, np.float32)).to("ROCKCHIP").realize()
-    for t in (x, rm_t, sl_t, co_t, out): dev.sync(t.uop.buffer._buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+    for t in (x, rm_t, sl_t, co_t): dev.sync(t.uop.buffer._buf, rk.RKNPU_MEM_SYNC_TO_DEVICE)
+    plan.prime(x, rm_t, sl_t, co_t, out)
+    cases.append((name, tokens, rows, pairs, plan, out, x_np, w, sel, rowmap, x, rm_t, sl_t, co_t, n, k))
+  for name, tokens, rows, pairs, plan, out, x_np, w, sel, rowmap, x, rm_t, sl_t, co_t, n, k in cases:
     plan.call(x, rm_t, sl_t, co_t, out)
     got = out.numpy().reshape(pairs, n)
     w64 = w.astype(np.float64)
     worst = 0.0
     for p in range(pairs):
-      row = rowmap[p]
-      ref = x_np[row].astype(np.float64) @ w64[sel[p]].T
+      ref = x_np[rowmap[p]].astype(np.float64) @ w64[sel[p]].T
       worst = max(worst, float(np.abs(got[p] - ref).max() / max(np.abs(ref).max(), 1e-9)))
     ts = []
     for _ in range(10):
       t0 = time.perf_counter(); plan.call(x, rm_t, sl_t, co_t, out); ts.append((time.perf_counter() - t0) * 1e3)
     med = sorted(ts)[5]
-    # The NPU body quantises weights per row (what `pack_weight_int8` produces), which is coarser than
-    # the CPU path's Q8_0 per-32-block scales. On the down matrix that arithmetic's own error against
-    # float64 is median 1.14e-2, max 3.67e-2 (measured with numpy on the same weights), so the bound is
-    # the arithmetic, not a mechanism tolerance.
     good = worst < (3e-2 if name == "ffn_gate_exps" else 5e-2)
     ok &= good
     print(f"  {name:14s} tokens={tokens:3d} rows={rows} pairs={pairs:3d}: worst rel {worst:.3e}  "
