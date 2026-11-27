@@ -318,7 +318,41 @@ neither is a wall. Collecting the 3.6 ms means finding why 297 resident buffers 
 contiguous 18.87 MB buffer reaches 94%; the candidate is buffer spread across the IOMMU domain (297
 separate packs versus one arena), which is a packing change, not a kernel one.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+## The Gemma4 mix is already at its ceiling: 89.6% predicted, 89% measured
+
+The claim that a contiguous pack arena would lift the byte phase from 89% to a single call's 94% was
+tested by measuring the model's **own shape mix** in a synthetic harness (`bench_stream_bw.py --mix`:
+each of the ten `(n, k)` geometries with its ledger call count, device time from `fused_stats[7]`,
+efficiency against the DDR clock read per arm):
+
+| shape | calls | MB/call | device ms (all calls) | % of running DDR clock |
+| --- | --: | --: | --: | --: |
+| 12288x1536 | 55 | 18.87 | 64.39 | 94% |
+| 1536x4096 | 82 | 6.29 | 66.81 | 91% |
+| 24384x1536 | 10 | 37.45 | 12.30 | 90% |
+| 1536x2048 | 43 | 3.15 | 18.24 | 88% |
+| 1536x512 | 35 | 0.79 | 5.42 | **60%** |
+| 2048x1536 | 16 | 3.15 | 6.90 | 86% |
+| 2560x1536 | 12 | 3.93 | 6.23 | 90% |
+| 256x1536 | 35 | 0.39 | 4.00 | **41%** |
+| 4096x1536 | 4 | 6.29 | 3.24 | 92% |
+| 18304x1536 | 1 | 28.11 | 1.73 | 95% |
+
+Weighted by each shape's share of the time, the mix predicts **89.6%**, and the model measures **89%**.
+So the mix, not the buffer layout, sets the efficiency: the big geometries already run at 90-95%, and the
+two small ones (41% and 60%) are the whole deficit - which is exactly the pair the CPU offload experiment
+targeted, and that offload netted only 1.1 ms because the host replacement costs what the submit saved.
+
+**This kills the contiguous-arena idea before it was built.** `RockchipAllocator._alloc` issues one
+`MEM_CREATE` per buffer and the driver maps pages, so IOVA coalescing would not make physical pages
+contiguous either; and the measured mix says the 5 points to a single call's 94% are a property of calling
+small geometries 297 times, not of where they live. There is no packing change that recovers the 3.6 ms.
+
+The Gemma4 decode row is therefore at its structural limit: 89.6% of DDR for its call mix, 11.58 ms of
+submit latency on 297 dependent calls, 9.7 ms of CPU. Only reducing the number of dependent calls moves it,
+and 46 of the 297 are forced by the 4096 K wall and the 11-chunk lm_head.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,

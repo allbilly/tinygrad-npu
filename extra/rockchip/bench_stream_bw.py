@@ -86,11 +86,40 @@ def sweep(label: str, total_n: int, k: int, splits: tuple[int, ...], rng) -> Non
           f"{100 * gbs * 1e9 / (ddr_hz() * 16):>9.0f}%")
 
 
+# (n, k, calls) exactly as `attr-by-name/gemma4-decode-current.json` reports them for one token.
+MIX = ((12288, 1536, 55), (1536, 4096, 82), (24384, 1536, 10), (1536, 2048, 43),
+       (1536, 512, 35), (2048, 1536, 16), (2560, 1536, 12), (256, 1536, 35),
+       (4096, 1536, 4), (18304, 1536, 1))
+
+
+def mix() -> None:
+  """Aggregate efficiency of the model's own decode shape mix, at whatever clock is running.
+
+  If this lands at the model's measured 89% of DDR, then 89% is the ceiling for this mix and
+  coalescing buffers or reordering calls cannot recover the 5 points to a single big call's 94%.
+  """
+  total_bytes = total_ms = 0.0
+  print(f"{'shape':>16}{'calls':>7}{'MB/call':>9}{'device ms':>11}{'GB/s':>8}{'% DDRclk':>10}")
+  for n, k, calls in MIX:
+    rng = np.random.default_rng(hash((n, k)) & 0xFFFF)
+    d, w, subs = one(n, k, rng)
+    packed = n * (-(-k // 512) * 512)
+    total_bytes += packed * calls
+    total_ms += d * calls
+    ddr = ddr_hz()
+    print(f"{f'{n}x{k}':>16}{calls:>7}{packed / 1e6:>9.2f}{d * calls:>11.2f}"
+          f"{packed / (d * 1e-3) / 1e9:>8.2f}{100 * packed / (d * 1e-3) / (ddr * 16):>9.0f}%")
+  print(f"\naggregate {total_bytes / 1e9:.3f} GB over {total_ms:.1f} ms = "
+        f"{total_bytes / (total_ms * 1e-3) / 1e9:.2f} GB/s")
+
+
 def main() -> int:
   rng = np.random.default_rng(0)
   sweep("gemma4 ffn_gateup", 12288, 1536, (1, 3, 6, 12), rng)
   sweep("gemma4 ffn_down tile", 1536, 4096, (1, 3), rng)
   sweep("gemma4 attn_qkv", 2560, 1536, (1, 2, 5), rng)
+  print()
+  mix()
   return 0
 
 
