@@ -500,7 +500,29 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The expert path re-quantises per projection, and that is ~145 ms of the 497
+### Hoisting the duplicate quantise: 11 calls removed, no time saved
+
+`prepare_grouped` was added so gate and up share one route + one `quantize_rows(xf)` + one allocation,
+with `grouped(..., pre=...)` taking the result; `model.py` computes it once for the pair. Parity held
+(2.404e-07 / 2.910e-07) and the call count fell as intended:
+
+| | before | after |
+| --- | --: | --: |
+| total calls in the prefill | 445 | **434** |
+| `qz_row` | 31 | **20** |
+| `q8_route` | 4 | **2** |
+| expert `q8_grouped` | 325.12 + 172.00 ms | 326.97 + 173.12 ms |
+| **prefill wall** | **755.9 ms** | **758.5 ms** |
+
+**Neutral.** The duplicate quantise and route were real and are now gone, but they cost nothing measurable,
+so the probe's 18.4 ms intercept is probe-side overhead (`Tensor.empty` and `.contiguous()` copies per
+call), not in-model cost. The "~145 ms of per-call preparation" that the intercept suggested is therefore
+**not** there - the expert class's 15.1 ms per call is essentially all row work.
+
+Kept because it is strictly less work at parity, but **no speed claim**: the eighth remedy, and the second
+one the fitted intercept misled.
+
+### The expert path re-quantises per projection, and that is ~145 ms of the 497### The expert path re-quantises per projection, and that is ~145 ms of the 497
 
 Sweeping the expert's row count in the probe separates fixed from per-row cost:
 

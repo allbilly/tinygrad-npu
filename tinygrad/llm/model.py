@@ -522,8 +522,11 @@ class FFNBlock:
           # prefill: route the T*topk pairs into expert buckets so each expert's weights are read once
           ar = Tensor.arange(pairs).to(x.device)
           rm_pairs = (ar // topk).cast("int32").contiguous()   # gate/up: six slots share one activation
-          g = g_plan.grouped(sel_flat, xf, rm_pairs).reshape(1, T, topk, -1)
-          u = u_plan.grouped(sel_flat, xf, rm_pairs).reshape(1, T, topk, -1)
+          # gate and up share `xf` and `sel_flat`, so the route, the activation quantise and the output
+          # allocation are derived once for both instead of twice (q8_experts.prepare_grouped).
+          pre_gu = g_plan.prepare_grouped(sel_flat, xf)
+          g = g_plan.grouped(sel_flat, xf, rm_pairs, pre=pre_gu).reshape(1, T, topk, -1)
+          u = u_plan.grouped(sel_flat, xf, rm_pairs, pre=pre_gu).reshape(1, T, topk, -1)
         act = gated_activation(g, u, self.config)
         act_rows = act.reshape(pairs, w_ff)
         if T == 1:

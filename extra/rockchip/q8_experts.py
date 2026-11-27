@@ -292,7 +292,24 @@ class Q8Plan:
     return Tensor.custom_kernel(out, x.contiguous(), self.packed, sel.contiguous(),
                                 fxn=lambda o, i, w, s: _program(cfg))[0].reshape(tokens, 6, self.n)
 
-  def grouped(self, sel_flat: Tensor, x: Tensor, rowmap: Tensor) -> Tensor:
+  def prepare_grouped(self, sel_flat: Tensor, x: Tensor):
+    """Everything a `grouped` call derives from the activation and the routing, computed once.
+
+    The row-count sweep fitted a `grouped` call to `18.4 ms fixed + 0.0119 ms/row`, so at n=896 two thirds
+    of the call is this preparation - the route kernel, `quantize_rows(x)` and an allocation - and the
+    prefill runs it once per projection, 33 times, with gate and up re-deriving it from the *same* `x` and
+    `sel_flat`. Returns `(slots, counts, codes, scales)`.
+    """
+    pairs = sel_flat.shape[0]
+    assert sel_flat.shape == (pairs,)
+    slots = Tensor.empty(pairs, dtype=dtypes.int32, device=x.device)
+    counts = Tensor.empty(EXPERTS, dtype=dtypes.int32, device=x.device)
+    slots, counts = Tensor.custom_kernel(slots, counts, sel_flat.contiguous(),
+                                         fxn=lambda s, c, sel: _route_program(pairs))[:2]
+    codes, scales = NL.quantize_rows(x.contiguous())
+    return slots, counts, codes, scales
+
+  def grouped(self, sel_flat: Tensor, x: Tensor, rowmap: Tensor, pre=None) -> Tensor:
     """Prefill: sel_flat (P,) int32 pair -> expert, x (R,k) activations, rowmap (P,) pair -> x row.
 
     Returns (P, n) in pair order, so pair p = t*6+e lands at row p exactly where the per-pair body
@@ -300,11 +317,7 @@ class Q8Plan:
     """
     pairs = sel_flat.shape[0]
     assert sel_flat.shape == (pairs,) and rowmap.shape == (pairs,)
-    slots = Tensor.empty(pairs, dtype=dtypes.int32, device=x.device)
-    counts = Tensor.empty(EXPERTS, dtype=dtypes.int32, device=x.device)
-    slots, counts = Tensor.custom_kernel(slots, counts, sel_flat.contiguous(),
-                                         fxn=lambda s, c, sel: _route_program(pairs))[:2]
-    codes, scales = NL.quantize_rows(x.contiguous())
+    slots, counts, codes, scales = pre if pre is not None else self.prepare_grouped(sel_flat, x)
     out = Tensor.empty(pairs * self.n, dtype=dtypes.float, device=x.device)
     cfg = _GroupedCfg(pairs, self.n, self.k)
     return Tensor.custom_kernel(out, self.packed, slots, counts, codes.contiguous(), scales.contiguous(),
