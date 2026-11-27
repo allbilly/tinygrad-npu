@@ -207,7 +207,47 @@ same arithmetic elsewhere. Closing Gemma4's 4.8% needs the per-submit cost itsel
 fewer dependent round-trips to the host (the reference's fused norm/quant chain design), not a different
 destination for two small ops.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+## The Gemma4 decode floor: only bandwidth can flip the row
+
+With the fitted cost (38.99 us per submit, 29.44 GB/s marginal) the row reduces to one inequality. The
+target is RKLLM's 11.12 tok/s = **89.93 ms per token**; our CPU half is 9.7 ms pinned; the weights are
+2.229 GB and cannot shrink.
+
+| variant | device | total | tok/s |
+| --- | --: | --: | --: |
+| measured now (87% of DDR, 297 submits) | 87.40 ms | 97.10 ms | 10.30 |
+| 92% of DDR, 297 submits | 83.28 | 92.98 | 10.75 |
+| **96% of DDR, 297 submits** | 80.29 | **89.99** | **11.11** |
+| 100% of DDR, 297 submits | 77.55 | 87.25 | 11.46 |
+| 100% of DDR, zero CPU, 297 submits | 77.55 | 77.55 | 12.90 |
+| 87% of DDR, 210 submits | 84.01 | 93.71 | 10.67 |
+| 87% of DDR, **250** submits (structural floor) | 85.57 | 95.27 | 10.50 |
+| 94% of DDR, 250 submits | 79.92 | 89.62 | **11.16** |
+
+**Chaining cannot flip this row.** Only **46 of the 297 submits are removable at all** - 35 `ffn_down`
+K-tiles (forced by the 4096 wall) and 11 lm_head chunks - so the structural floor is ~250, and 250 submits
+at today's 87% of DDR reads **95.27 ms, i.e. worse than the 297-submit row**. Even the ideal of 70 submits
+would leave `66.0 + 2.7 ms` of device time, and the inequality would still be decided by bandwidth.
+
+The single term that decides the row is **weight-stream bandwidth: 87% -> 94% of DDR**, worth 89.62 ms at
+250 submits and 89.99 ms even at 297. Everything else has been measured and is either at physics
+(attention 9.019 vs 9.012 native, qkv fused, pools no-ops at m=1, offload nets 1.1 ms) or structurally
+fixed (6 dependent Linears per block, 46 forced submits, 2.229 GB of weights).
+
+### Two serial classes, and only one is parallelisable
+
+The decode ledger's serial CPU classes were classified from their captured sources
+(`docs/rknpu/results/gemma4-src/`):
+
+| kernel | calls | instrumented ms | verdict |
+| --- | --: | --: | --- |
+| `E_512_3` | 213 | 1.83 | **splittable**: writes `val0 + Lidx0*3 + {0,1,2}`, reads `val3 + Lidx0*12..+11`, disjoint per iteration |
+| `r_384_4` | 176 | 1.72 | **NOT splittable**: `buf0[0] += ...` over all 384 iterations, then `sqrtf` - a reduction |
+
+So only ~0.6 ms of the CPU half is even available to a four-way split, which is below the run-to-run spread
+and cannot be verified in this board's clock state.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
