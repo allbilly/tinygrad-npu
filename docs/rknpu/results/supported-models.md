@@ -609,9 +609,39 @@ plans of the same chain, the second submit can target the plane buffer while the
 which is exactly the "submit after a switch times out" behaviour, and it cannot show up in the eager path
 because there is only ever one submit at a time.
 
-**Next test**: give each plan its own `planes` (and `payload`) instead of sharing one per chain - 6 layers x
-3 matrices x 3.9 MB is ~70 MB, affordable - or force the captured calls onto a single ordered segment, and
-re-run the 6-layer arm. Both are local changes to `install_npu_prefill`/`NpuPrefillPlan`, not to the driver.
+**The shared-buffer hypothesis is refuted as well, and in the opposite direction.** Giving every plan its
+own chain (its own `planes`, `payload`, `cmd`, task array - ~4.8 MB per plan, so nothing is shared and the
+`after(call)` edge is no longer load-bearing) made it **worse**, not better:
+
+| chains | 6-layer forward, submit | timeouts | wall |
+| --- | --: | --: | --: |
+| 2 shared (previous) | 6,367.8 / 12,728.5 ms | 1 / 2 | 12.5 / 15.8 s |
+| 18 per-plan | **12,787.4 / 50,961.2 ms** | **2 / 8** | 19.0 / **60.3 s** |
+
+So sharing the buffers is not the fault; each new chain simply adds another first-use opportunity for it.
+Reverted to the shared-chain state.
+
+**Everything tested in the user space is now refuted, each by measurement:**
+
+| hypothesis | measurement | verdict |
+| --- | --- | --- |
+| counted C loops | 70-226 ms for a 6-block prefill | not it |
+| four `sync_mem` | 2.07 ms total | not it |
+| IOVA capacity | 0 `failed to allocate IOVA`, 0 dma-map | not it |
+| ~1000x over-work | NPU elapsed 11.90 ms/call | not it |
+| IRQ wake (`idle_helper`) | wait 1,049.53 ms vs 518.51 | no effect |
+| task-array flush | timeout persisted | no effect |
+| routing skew | both prompts 6,261.3 / 6,267.2 ms | not data-dependent |
+| per-plan priming | eager 18 plans 336 ms clean, captured 4 timeouts | path-specific |
+| shared buffers | per-plan chains: 8 timeouts, 60.3 s wall | worse |
+
+The fault is finally characterised as: **specific to the captured replay path, fires on a chain's first use,
+and scales with the number of chains/submits** - while the same submits issued eagerly are clean. That is an
+interaction between the capture and the driver's chaining that user space cannot see further into.
+
+**What would unblock it**: an ftrace of `rknpu` around one 6-layer forward, to see what the driver's
+completion actually waits on and whether tasks are submitted for more than one chain at a time. That needs
+root (`/sys/kernel/debug/tracing`), which is the one step this session cannot take.
 
 What the turn did establish, and it stands: the 6 s is not the device (11.90 ms of NPU per call), not the
 syncs (2.07 ms), not the loops (70-226 ms), not the task array, not the chain priming, and not the routing.
