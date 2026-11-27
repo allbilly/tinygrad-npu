@@ -9,14 +9,23 @@ and measured against the Q8 path in the same unpinned-clock window:
 | arm | prefill | decode | NPU time in prefill |
 | --- | --: | --: | --: |
 | Q8 expert path (baseline) | **3168 ms** | 32.31 tok/s | 0.1 s |
-| Q8 + NPU prefill on 2 of 12 blocks | **9626 ms** | 29.59 tok/s | **0.1 s** |
+| Q8 + NPU prefill on 2 of 12 blocks, per-call `UOp.alloc` | **9626 ms** | 29.59 tok/s | 0.1 s |
+| same, output **preallocated per plan** | **3205 ms** | 25.91 tok/s | 0.1 s |
+| same preallocated, **6** of 12 blocks | **28296 ms** | 33.88 tok/s | 0.1 s |
 
-The device time is identical, so the expert GEMM is not the cost: the NPU arm spends ~6.4 s of extra **host**
-time. That is the capture-fragmentation trap the tree already documents for per-call allocations
-(`Tensor(UOp.alloc(...))` inside a forward splits the capture into a segment per call). Until the plan's
-output is preallocated and the call is a single captured segment, the NPU prefill cannot be used, and the
-kernel-level 6.72 ms/768-pair figure must not be extrapolated to a row - the second time this exact
-multiplication has failed (the first was Gemma4's 1.16x K-shape).
+Two results, both measured in the same unpinned-clock window.
+
+**Preallocating the plan's output removes the whole host regression.** `Tensor(UOp.alloc(...))` per call
+split the capture into a segment per call; a persistent per-plan buffer takes the 2-layer arm from 9626 ms
+back to 3205 ms, i.e. equal to the 3168 ms baseline. That bug is fixed (`a2f6e7c8a` followed by this change).
+
+**The wiring still does not scale**: at 6 of 12 blocks the same code reads 28.3 s. With the NPU device time
+still 0.1 s, the extra cost is again host-side (capture/memory), and 2 layers showed no saving at all
+(3205 vs 3168 is noise). So the NPU prefill delivers **no measurable row-level gain** in this form and the
+kernel-level 6.72 ms/768-pair figure must not be extrapolated to a row - the second time that exact
+multiplication has failed (the first was Gemma4's 1.16x K-shape). What is needed is one captured segment for
+the whole expert step (a single plan covering all layers, like the reference's `DecodeLoop` shape), not a
+per-layer program call.
 
 ## The reference run live: Gemma4## The reference run live: Gemma4
 

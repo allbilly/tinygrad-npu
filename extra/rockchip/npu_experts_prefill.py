@@ -270,6 +270,10 @@ class NpuPrefillPlan:
       chain.n, chain.padded, chain.expert_bytes, chain.pairs,
       codes.uop.buffer._buf.dma)
     self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
+    # One output buffer per plan, allocated now: a per-call `UOp.alloc` inside the forward split the
+    # capture into a segment per call and cost 6.4 s of host time on a two-layer install (9626 vs 3168 ms
+    # with identical NPU time).
+    self.out = Tensor.empty(self.pairs * self.n, dtype=dtypes.float, device="CPU").realize()
 
   @staticmethod
   def _cpu_addr(t) -> int:
@@ -284,10 +288,9 @@ class NpuPrefillPlan:
   def call_graph(self, x, rowmap, slots, counts) -> Tensor:
     """Capture-safe: a PROGRAM call with this layer's params as an input."""
     assert slots.shape[0] == self.pairs, f"chain built for {self.pairs} pairs, got {slots.shape[0]}"
-    out = Tensor(UOp.alloc((self.pairs * self.n,), dtypes.float, device=x.device, bind_on_realize=True))
-    call = self.chain.program().call(out.uop, x.uop, rowmap.uop, slots.uop, counts.uop,
+    call = self.chain.program().call(self.out.uop, x.uop, rowmap.uop, slots.uop, counts.uop,
                                      self.chain.tmpl.uop, self.wsc.uop, self._params_uop)
-    return Tensor(out.uop.after(call)).reshape(self.pairs, self.n)
+    return Tensor(self.out.uop.after(call)).reshape(self.pairs, self.n)
 
 
 def install_npu_prefill(model, dev: Device, tokens: int, layers: int | None = None) -> int:
