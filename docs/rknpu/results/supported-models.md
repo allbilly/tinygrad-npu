@@ -352,7 +352,42 @@ The Gemma4 decode row is therefore at its structural limit: 89.6% of DDR for its
 submit latency on 297 dependent calls, 9.7 ms of CPU. Only reducing the number of dependent calls moves it,
 and 46 of the 297 are forced by the 4096 K wall and the 11-chunk lm_head.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+## Why Gemma4's submits cannot be chained: six Linears, six inputs
+
+The remaining proposal was to keep an activation resident across an adjacent pair of the six per-block
+Linears so the pair issues one submit. The block's data flow (`tinygrad/llm/gemma4.py:155-165`) rules it
+out, and not for a reason any kernel change could fix:
+
+| Linear | its input | what separates it from the previous one |
+| --- | --- | --- |
+| `attn_qkv` | `attn_norm(x)` | - |
+| `attn_output` | attention result | RoPE, q/k norm, softmax, value matmul (CPU) |
+| `ffn_gateup` | `ffn_norm(h)` | residual add + norm |
+| `ffn_down` | swiglu output | swiglu (elementwise) |
+| `inp_gate` | `h` (post-FFN residual) | nothing shared with the others |
+| `proj` | `gelu(inp_gate(h)) * side` | `gelu * side` (elementwise) |
+
+**No two of the six consume the same tensor**, so no pair shares a submit: merging requires either a
+common input (none) or an NPU-side elementwise unit to bridge them (the CNA has none exposed by this
+register recipe). The reference behaves identically - it issues 280 submits to our 297.
+
+That closes the submit count as a lever: 6 x 35 = 210 are structural, 46 more are forced (35 `ffn_down`
+K-tiles at the 4096 wall, 11 lm_head chunks), and the last 41 are extra tiling of `attn_output`.
+
+### The consequence, in one line
+
+At the best measured stream (94%, which only the large geometries reach) and the 256-submit floor:
+
+```
+2.229 GB / (33.79 x 0.94) = 70.2 ms  +  256 x 38.99 us = 9.98 ms  +  9.7 ms CPU  =  89.9 ms
+```
+
+which is **exactly the 89.93 ms that 11.12 tok/s requires**. The row is not impossible; it is a
+break-even that needs 94% stream efficiency *and* the submit minimum *simultaneously*, where the model
+currently sits at 89.6% and 297. Neither margin is available on its own (bandwidth is mix-limited at
+89.6%, the submits are structurally 256+), and together they are worth the 4.5 ms.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
