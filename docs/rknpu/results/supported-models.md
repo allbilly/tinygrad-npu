@@ -102,7 +102,7 @@ row (10.585 vs 11.12 for RKLLM, -4.8%). (3) The decode difference is structural,
 runs a `scalar_decode_loop` (batched scalar decoder) with a shared host pool and 18,209 NPU submissions per
 request, while ours issues 297 submits/token plus ~1100 replay calls.
 
-## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
+## Against RKLLM: 10 of 12 ahead on both phases
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
@@ -175,7 +175,7 @@ whose `ScalarDecoder` runs `loop(token, position, min(count,32))` - up to **32 t
 token. That is a loop-structure difference, not a kernel difference, and it is the same 3-5% class that the
 decode-only rows sit in.
 
-## The reference, run live on this board## The reference, run live on this board## The reference, run live on this board
+## The reference, run live on this board
 
 The published table is a frozen artifact whose staged probe no longer exists, but the server that produced
 it does. `~/oNPU/.venv/bin/python -m onpu --backend ~/tinygrad` starts it; the models are already registered
