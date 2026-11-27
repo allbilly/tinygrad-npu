@@ -140,7 +140,25 @@ row (10.585 vs 11.12 for RKLLM, -4.8%). (3) The decode difference is structural,
 runs a `scalar_decode_loop` (batched scalar decoder) with a shared host pool and 18,209 NPU submissions per
 request, while ours issues 297 submits/token plus ~1100 replay calls.
 
-## Against RKLLM: 10 of 12 ahead on both phases
+## The reference run live: Qwen3-VL 2B
+
+Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
+load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
+64 new, temperature 0, `cache_prompt false`, 3 warm-ups + 10 trials):
+
+| Qwen3-VL-2B | prefill | decode |
+| --- | --: | --: |
+| oNPU live, today | **314.51 ms** | **15.272 tok/s** |
+| ours (row) | 355.24 ms | **15.899 tok/s** |
+| published oNPU | 361.86 ms | 16.08 tok/s |
+
+The published row is not reproducible on either phase, and **this row inverts**: against the live engine we
+are **ahead on decode by 4.1%** (15.899 vs 15.272) and **behind on prefill** (355.24 vs 314.51), which is the
+opposite of the published comparison. Caveat: the two arms are not from one window - ours is the pinned-clock
+row and the live arm ran with `ondemand` governors - so the decode margin needs a same-window pair to be
+conclusive. What the measurement does settle is that 16.08 is not the target; 15.272 is.
+
+## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
@@ -258,7 +276,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
-| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | **361.86 ms** (raw report; 356.25 was a different cohort) | **16.08 tok/s** | prefill **ahead 1.8%**, decode **behind 1.1%** (16.08 corrected from 15.88) |
+| 8 | Qwen3-VL-2B | 355.24 ms | **15.899 tok/s** | **314.51 ms live** | **15.272 tok/s live** | prefill **behind 11.4%**, decode **ahead 4.1%** (live replaces the unreproducible 361.86/16.08) |
 | 7 | DeepSeekOCR-3B | **968.01 ms** | **37.25 tok/s** (3+3, clocks pinned) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies + token-grouped bucketed GEMM (`extra/rockchip/q8_experts.py`): decode at parity (37.25 vs 37.24), prefill 968 vs 617.63; 63 ids identical to the recorded row |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **193 ms** (`qwen3-06b-recheck`, 3+3, pinned clocks) - reproduces the published 194.69 within 1%; the old `qwen3-06b` 232.32 was a slow session | **38.45 tok/s** | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
