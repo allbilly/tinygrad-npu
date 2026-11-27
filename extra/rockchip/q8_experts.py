@@ -135,7 +135,6 @@ void q8_grouped(unsigned char *restrict args) {
   const I8 *codes = *((const I8**)args + 4);
   const float *scales = *((const float**)args + 5);
   const int *rowmap = *((const int**)args + 6);
-  float acc[{pairs}];
   for (int e = 0; e < {experts}; e++) {
     const int c = counts[e];
     if (c == 0) continue;
@@ -151,13 +150,13 @@ void q8_grouped(unsigned char *restrict args) {
       src[i] = codes + (long)rowmap[pair] * {k};
       scl[i] = scales[rowmap[pair]];
     }
+    float32x4_t facc[{pairs}];
     for (int j = 0; j < {n}; j++) {
       const U8 *row = base + (long)j * ({blocks} * 34);
       /* Four float lanes instead of four cross-lane reductions per group. The isolated body measures
          this tail at 1.40x (35.3 -> 25.3 GFLOP/s, align_bench.c) and it is 39 of the 40 `vaddvq` per
          (row, pair). Numerics associate per lane instead of per block, so the parity gate is the
          arbiter (was 2.404e-07 / 2.587e-07). */
-      float32x4_t facc[{pairs}];
       for (int i = 0; i < c; i++) facc[i] = vdupq_n_f32(0.0f);
       /* four blocks per step: four independent sdot chains, so the 4-cycle sdot latency is covered
          by the next block instead of stalling (blocks is 40 or 28, both divisible by four) */

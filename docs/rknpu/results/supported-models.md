@@ -500,7 +500,36 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### Software prefetch: ~1%, confirming the stream is latency-bound with little left
+### Frame cleanup: dead `acc[]` removed and `facc` hoisted, neutral
+
+The grouped template still declared `float acc[{pairs}];` (3 KB of frame) that nothing used - every
+reference is `facc[]` - and `facc` was declared *inside* the row loop. Removed and hoisted:
+
+| | before | after |
+| --- | --: | --: |
+| `q8_grouped_768_896_1280` | 317.27 ms | 317.92 |
+| `q8_grouped_768_1280_896` | 172.37 | 172.34 |
+| prefill wall | 749.8 ms | **749.1 ms** |
+
+Neutral (parity 2.404e-07 / 2.910e-07 unchanged). Kept as correctness hygiene - 3 KB of dead frame and a
+per-row re-declaration - with no speed claim. The compiler was evidently already allocating it away.
+
+### Why the two suggested decompositions are not the next test
+
+Both were considered against what has been measured, and both look like repeats:
+
+- **A fused gate/up pass over one shared activation tile** needs, per iteration, two weight streams and two
+  accumulator sets - which is structurally the j-blocking that measured **864.4 vs 755.9 ms**, and it would
+  reuse the same activation that the gate/up hoist already showed costs nothing to re-derive (758.5 vs
+  755.9 ms). Its two claimed benefits are both already measured at zero or negative.
+- **A repacked block layout for wider aligned loads** is capped by the ISA: NEON loads are already 128-bit,
+  and the current 2-byte offset was measured at **1.023x**.
+
+So neither is worth a build on this evidence. What is left is a change no measurement here supports
+guessing at - different arithmetic (e.g. int16 activations with a wider MAC), or fewer, larger expert
+matmuls via a routing-aware repack - and both are design work, not edits.
+
+### Software prefetch: ~1%, confirming the stream is latency-bound with little left### Software prefetch: ~1%, confirming the stream is latency-bound with little left
 
 The expert stream moves 2.0 GB/s of the 33.79 ceiling with the core at ~30% of sdot peak, i.e. it waits on
 loads. Pulling the next block-group in during the current one - `__builtin_prefetch`, which cannot change a
