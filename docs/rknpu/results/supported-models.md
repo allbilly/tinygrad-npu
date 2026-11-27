@@ -500,7 +500,38 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### Two corrections to the DSOCR share, and the instrument that can settle it
+### DSOCR's prefill is 79% outside the compiled replay
+
+With `RC.SITE_TIMING` (per-call `clock_gettime` inside the emitted segments, so the segmentation is the
+shipped one and nothing is ablated), the DSOCR prefill reads:
+
+| | ms | share |
+| --- | --: | --: |
+| **wall** | **4537.8** | 100% |
+| attributed to emitted calls | 954.5 | **21%** |
+| - of which `q8_grouped_768_896_1280` | 447.03 (22 calls, 20.3 ms each) | |
+| - of which `q8_grouped_768_1280_896` | 234.90 (11 calls, 21.4 ms each) | |
+| - expert GEMM total | **681.9** | 71% of attributed, **15% of wall** |
+| elementwise | 115.39 | 2.5% of wall |
+| reduction / norm | 52.62 | 1.2% |
+| attention | 22.16 | 0.5% |
+
+**79% of the prefill never reaches the replay.** `RC.COMPILED` is empty after the capture call, while the
+one-call-per-segment variant produced 445 named calls - so the replay only engages at one call per segment
+and falls back entirely at the shipped 64. `model.py:1202` does JIT the prefill (`prefill_jit =
+TinyJit(self.forward)`), so the capture exists; it is the replay that does not attach.
+
+That reframes the 968.01 ms. It is not a model that is 38% slower than the reference's on the same
+machinery - it is a prefill **running outside the compiled replay**, which is the same mechanism that makes
+Gemma4's prefill beat the live reference. The reference's own prefill runs through `NativeReplay` with a
+published execution proof; ours does not attach for this model at all.
+
+**Next check is therefore structural, not numeric**: why `replay_c` does not attach to `Transformer.forward`
+for this model when it attaches for Gemma4, i.e. which capture feature the DSOCR graph has that the emitter
+cannot express (the q8 expert `custom_kernel` calls are the obvious candidate, since they are the one thing
+Gemma4's graph does not contain).
+
+### Two corrections to the DSOCR share, and the instrument that can settle it### Two corrections to the DSOCR share, and the instrument that can settle it
 
 **The ablation overstates the non-expert part.** `--ablate-q8` replaces the expert GEMM with
 `Tensor.zeros`, which leaves the gather/scatter and the activation on full-size tensors in the graph - work
