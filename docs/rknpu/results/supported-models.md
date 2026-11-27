@@ -387,7 +387,25 @@ break-even that needs 94% stream efficiency *and* the submit minimum *simultaneo
 currently sits at 89.6% and 297. Neither margin is available on its own (bandwidth is mix-limited at
 89.6%, the submits are structurally 256+), and together they are worth the 4.5 ms.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+### DSOCR NPU prefill: the capacity hypothesis is refuted
+
+The obvious explanation for 2 layers running at baseline (3205 ms) while 6 layers cost 28.2/22.0/13.3 s -
+superlinear, and non-convergent - was IOMMU domain exhaustion: all expert packs are hard-coded to
+`"ROCKCHIP"` (domain 0) in `install_npu_prefill:310` and the submit carries a literal
+`iommu_domain_id = 0` (`npu_experts_prefill.py:125`), where `DOMAIN_BUDGET` is 3 GiB and the reference's
+DSOCR recipe uses `ONPU_NPU_DOMAINS=3`.
+
+**dmesg does not support it.** Across every run in this session the driver logged
+`failed to allocate IOVA` **0** times and any `dma map` failure **0** times; the only entries are
+`RKNPU: soft reset, num: 6`, which the smoke test reproduces once per process teardown (measured:
+36 -> 37 -> 38 resets over two `max_abs_err=0.0000` runs). So the 6-layer cost is not a capacity wall and
+not a fault signal.
+
+What it needs is phase timers inside the emitted C (quantise, cmd build, three syncs, submit, dequantise),
+which do not exist yet. Until then the path is undiagnosed rather than blocked - and its budget is 484 ms
+per 6 layers against a measured 13 s, so the instrumentation is a research step, not a route to the row.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
