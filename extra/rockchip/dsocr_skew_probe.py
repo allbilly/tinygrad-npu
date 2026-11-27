@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Confirm the DSOCR expert-path stall is routing skew, not the chain.
+
+The expert plan dispatches one task per expert with m = that expert's pair count, but the recipe caps
+`m*k <= 65536` (banks <= 4): m <= 51 at k=1280, m <= 73 at k=896. A repetitive prompt routes repeated
+tokens to the same experts, so one expert can cross that cap and stall its core for the 6 s job timeout.
+
+Same model, same chain, two prompts: the benchmark's repetitive text and uniform random ids. If the
+stall is skew, the random prompt runs with no 6 s timeouts and the phase counters drop to the real
+device cost.
+
+  DEV=CPU .venv/bin/python extra/rockchip/dsocr_skew_probe.py [--layers 2]
+"""
+from __future__ import annotations
+
+import argparse
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import numpy as np  # noqa: E402
+from tinygrad import Tensor, Device  # noqa: E402
+from tinygrad.llm.gguf import gguf_parse  # noqa: E402
+from tinygrad.llm.model import Transformer  # noqa: E402
+from tinygrad.uop.ops import UOp  # noqa: E402
+import npu_linear as NL  # noqa: E402
+import q8_experts  # noqa: E402
+import npu_experts_prefill as NP  # noqa: E402
+
+CKPT = ("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/"
+        "DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf")
+REPEAT = "The history of the printing press begins with movable type in East Asia. "
+
+
+def phases(reset: bool = False) -> dict:
+  tot = [sum(c.tm[i] for c in NP.CHAINS) for i in range(10)]
+  if reset:
+    for c in NP.CHAINS:
+      for i in range(10):
+        c.tm[i] = 0
+  return {"calls": tot[8], "submit_ms": tot[5] / 1e6, "npu_ms": tot[9] / 1e6,
+          "wait_ms": (tot[5] - tot[9]) / 1e6, "sum_ms": sum(tot[:8]) / 1e6}
+
+
+def main() -> int:
+  ap = argparse.ArgumentParser()
+  ap.add_argument("--layers", type=int, default=2)
+  args = ap.parse_args()
+
+  model, _ = Transformer.from_gguf(CKPT, max_context=512)
+  NL.fuse_linears(model)
+  NL.replace_linears(model)
+  NL.prepare_linears(model)
+  # NPU prefill first: `install_q8_experts` frees the f16 expert weights, and the NPU installer needs them.
+  n_npu = NP.install_npu_prefill(model, Device["ROCKCHIP"], 128, layers=args.layers)
+  n_q8 = q8_experts.install_q8_experts(model)
+  print(f"npu prefill on {n_npu} blocks, q8 experts on {n_q8} blocks", flush=True)
+
+  rng = np.random.default_rng(0)
+  cases = {
+    "repetitive": (Tensor([1] + [((i * 7) % 500) + 2 for i in range(127)], dtype="int32")),
+    "random": (Tensor([1] + [int(v) for v in rng.integers(2, 30000, size=127)], dtype="int32")),
+  }
+  vs = UOp.variable("start_pos", 0, 511).bind(0)
+  tp = Tensor([0.0])
+  for name, ids in cases.items():
+    phases(reset=True)
+    model(ids.reshape(1, 128), (vs,), tp).realize()
+    p = phases()
+    print(f"{name:11} calls {p['calls']:3.0f}  submit {p['submit_ms']:9.1f} ms  "
+          f"npu {p['npu_ms']:8.1f} ms  wait {p['wait_ms']:9.1f} ms", flush=True)
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())

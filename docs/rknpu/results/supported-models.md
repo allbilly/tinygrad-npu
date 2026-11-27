@@ -505,7 +505,21 @@ and **any expert above 51 on gate/up writes banks > 4 and stalls its core**. Whe
 limit the identical submit completes in **11.90 ms**, which is exactly the split the phase counters found:
 ~11.9 ms of NPU on the calls that work, and a 6 s timeout on the ones that do not.
 
-**Fix**: apply the clamp the fused INT8 Linear already uses - `row_tile = min(64, 65536 // k)` - and split
+**That skew explanation is then refuted by its own test.** Same model, same chains, two prompts - the
+benchmark's repetitive text and uniform random ids - measured through the same phase counters:
+
+| prompt | calls | submit | NPU | wait |
+| --- | --: | --: | --: | --: |
+| repetitive | 6 | 6,261.3 ms | 37.9 ms | 6,223.5 ms |
+| random | 6 | 6,267.2 ms | 21.7 ms | 6,245.5 ms |
+
+Both fire **exactly one 6 s timeout per forward** (6,261 ms ~ one 6,000 ms job timeout) and both complete
+their other five calls in 3.6-6.3 ms of NPU time. A routing-dependent cause would have changed with the
+prompt; this is prompt-independent. So the intermittent character was an artefact of how I sampled it, and
+the real trigger is **one specific submit per forward**, which is structural - the chain-switch transition
+the C body documents, not an expert's token count.
+
+Correct clamp for the record (it is still a latent bug worth fixing, just not this one): - `row_tile = min(64, 65536 // k)` - and split
 any expert whose count exceeds it into `ceil(c / row_tile)` tasks with `m = min(row_tile, c - i*row_tile)`.
 That makes the task count dynamic (the chain is currently built for a fixed 66), so it is a real change to
 `_encode_task_chain`'s use here, not a constant. The device work itself is already inside budget: 11.90 ms
