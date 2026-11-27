@@ -1226,6 +1226,37 @@ Qwen2.5-1.5B is now the closest row on the board: **prefill 352.68** (354.95/352
 355.97, i.e. **0.9% ahead**, and decode **17.321** against 17.42, i.e. 0.6% behind -- the aligned tile
 costs ~1.5% of decode (17.593 on the old grid), which is what separates this row from a full flip.
 
+## Gemma4-E2B prefill: the GEMM is near peak, the per-call host half is not
+
+`probe_prefill_sites.py` on `google_gemma-4-E2B-it-Q8_0.gguf`, 128-token prefill, clocks pinned:
+
+| class | ms | calls | share |
+| --- | --: | --: | --: |
+| `rockchip_linear_128_12288_1536` (gate/up) | **177.79** | 55 | 29% |
+| `rockchip_linear_64_1536_4096` (down, three K tiles) | **111.90** | 82 | 18% |
+| `rockchip_attn_128_512` | 92.91 | 35 | 15% |
+| `rockchip_swiglu2_128_12288` | 36.67 | 20 | 6% |
+| `rockchip_linear_128_1536_2048` | 31.71 | 43 | 5% |
+| `rockchip_linear_128_1536_512` | 17.98 | 35 | 3% |
+| swiglu 6144 + lm_head + small | 36.0 | | 6% |
+| **TOTAL sites** | **606.10** | | |
+| outside every site | 8.92 | | 1.5% |
+
+Two measurements price it, and they point away from the GEMM:
+
+1. **Gate/up is already at the device's efficiency**: 128 x 12288 x 1536 x 2 x 55 = 266 GFLOP in
+   177.79 ms, i.e. **1.49 TFLOP/s**.
+2. **Down is not GEMM-bound**: the same class is 111.90 ms over 82 calls = **1.36 ms/call**, while the
+   identical submit measured bare (`int8_task_plan` at m=64, n=1536, k=4096, three cores) is **0.491 ms**
+   = 1.64 TFLOP/s. So ~0.87 ms of every call is host work (quantise, two `sync_mem` ioctls, dequantise),
+   not the matmul.
+
+Re-tiling down so the K tiles are 2048 deep (m=128, which the recipe allows at k<=2048) was measured
+before changing any code: the same MACs run **1.176x** faster (`0.491 -> 0.418 ms`, 1.93 TFLOP/s), which
+across 82 calls is ~6 ms of the 606 - 1%. The extra tiles cost more than that in submit fixed cost, so
+it is not a lever. The remaining ~16% is the per-call host sequence, which is architectural (the fused
+call quantises, syncs, submits, syncs and dequantises per Linear).
+
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
 The decode step is 38.15 ms for 26.21 tok/s and the reference is 36.98, so 1.17 ms is missing. Measured,
