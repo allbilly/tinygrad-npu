@@ -425,7 +425,28 @@ no Gemma4 `.rkllm`), so its column is its published row and nothing more.
 | **device (NPU)** | **86.02 ms** (`submit.user`, 297 submits) | not separable | not available |
 | **host (CPU)** | **23.84 ms** | not separable | not available |
 
-### Why two of the three columns stop at totals
+### Operational limit found while taking the oNPU column: the reference leaks its IOVA
+
+Loading the reference a second time in the same boot fails. The worker exits before `ready` with
+`OSError: [Errno 14] Bad address` on `DRM_IOCTL_RKNPU_MEM_CREATE`, and dmesg gains one
+`failed to allocate IOVA` plus one `dma map` failure. The board is healthy throughout - `smoke_matmul`
+returns `max_abs_err=0.0000` - and no process is left holding the device, so this is capacity, not health.
+
+The ceiling after one reference load is erratic rather than a clean number, which is what fragmentation
+looks like:
+
+| single allocation | result |
+| ---: | --- |
+| 2300 MB | OK |
+| 2000 MB | FAIL (Bad address) |
+| 1700 MB | OK |
+| 1400 / 1000 / 600 MB | FAIL (Bad address) |
+
+So **one Gemma4 reference load per boot**: each run allocates 2.29 GB and does not return it, and the
+second load cannot allocate. Any comparison that needs two reference loads (for example an
+`npu_decode off` arm to measure its host cost) needs a reboot between them.
+
+### Why two of the three columns stop at totals### Why two of the three columns stop at totals
 
 - **RKLLM has no per-kernel artefact.** A full search of `~/rkllm` finds `benchmark.md` (TTFT / Tokens/s /
   memory) and converter logs; no profile, no per-op timing, and its toolkit ships `linux_x86_64` wheels

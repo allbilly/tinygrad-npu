@@ -36,6 +36,8 @@ def main() -> int:
     # default arguments cannot run is worse than no runner (mistake.md M67).
     ap.add_argument("--prompt", default=None)
     ap.add_argument("--timeout", type=float, default=1800.0)
+    ap.add_argument("--npu-decode", default="on", choices=("on", "off"),
+                    help="off runs the reference's decode entirely on the CPU, which measures its host cost")
     ap.add_argument("--profile", action="store_true",
                     help="enable ONPU_REPLAY_PROFILE and dump per-call samples to --calls-out")
     ap.add_argument("--calls-out", default="/home/orangepi/pr/tinygrad/docs/rknpu/results/ref-calls.jsonl")
@@ -63,7 +65,7 @@ def main() -> int:
     env = dict(os.environ)
     env.update(DEV="CPU", PYTHONPATH=os.pathsep.join([str(BACKEND), str(ONPU)]), DEBUG="0",
                REALIZE="1", HALF="1", PYTHONUNBUFFERED="1", BEAM="0",
-               ONPU_PROFILE="ROCKCHIP", ONPU_NPU_PREFILL="on", ONPU_NPU_DECODE="on",
+               ONPU_PROFILE="ROCKCHIP", ONPU_NPU_PREFILL="on", ONPU_NPU_DECODE=args.npu_decode,
                ONPU_VISION_GPU="1")
     # The Qwen3.5 4B recipe's own environment (`rockchip_options.py:389-401`, the
     # `large = True` branch). Without these the worker tries a single >3 GiB NPU
