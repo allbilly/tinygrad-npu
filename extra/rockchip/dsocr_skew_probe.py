@@ -21,6 +21,15 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+# The bench path installs these; the probe did not, so its "captured" arm was never the replay at all.
+# MAX_CALLS_PER_SEG is raised so every emitted call lands in ONE C segment: strictly ordered, no gaps
+# between submits, which is the ordering hypothesis for the expert chain's first-use fault.
+import thread_split  # noqa: E402
+thread_split.install()
+from tinygrad.llm.kernels import replay_c as RC  # noqa: E402
+RC.MAX_CALLS_PER_SEG = 4096
+RC.install()
+
 import numpy as np  # noqa: E402
 from tinygrad import Tensor, Device  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402

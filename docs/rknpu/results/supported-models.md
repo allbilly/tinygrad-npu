@@ -609,6 +609,19 @@ plans of the same chain, the second submit can target the plane buffer while the
 which is exactly the "submit after a switch times out" behaviour, and it cannot show up in the eager path
 because there is only ever one submit at a time.
 
+**The ordering hypothesis is refuted too, and it exposed a flaw in the comparison.** Forcing every emitted call
+into ONE C segment (`MAX_CALLS_PER_SEG = 4096`, so submits cannot interleave):
+
+| ordering | 6-layer submit | timeouts |
+| --- | --: | --: |
+| default segments | 6,367.8 ms | 1 |
+| **one ordered segment** | **19,150.4 ms** | **3** |
+
+Separately, installing `replay_c` in the probe revealed that it had never installed it - so the earlier
+"eager priming is clean, the captured forward faults" contrast was between two paths that were **both**
+non-replay. The fault is therefore not shown to be replay-specific either; what is reproducible is simply
+that these submits fault at a rate that grows with the number of chains and with segment size.
+
 **The shared-buffer hypothesis is refuted as well, and in the opposite direction.** Giving every plan its
 own chain (its own `planes`, `payload`, `cmd`, task array - ~4.8 MB per plan, so nothing is shared and the
 `after(call)` edge is no longer load-bearing) made it **worse**, not better:
