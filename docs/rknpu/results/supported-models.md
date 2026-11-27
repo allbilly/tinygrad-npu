@@ -1,6 +1,32 @@
 # The 12 benchmark models on this tree
 
-**Artefact-backed state: 6 of 12 ahead.** Four published rows had no report of their own; two were re-measured
+## The reference, run live on this board
+
+The published table is a frozen artifact whose staged probe no longer exists, but the server that produced
+it does. `~/oNPU/.venv/bin/python -m onpu --backend ~/tinygrad` starts it; the models are already registered
+(`/v1/models`), and a load with `{"profile":"ROCKCHIP","context":512,"npu_prefill":"auto","npu_decode":"auto"}`
+runs the same recipe. Qwen2-0.5B-Instruct loaded in 113.8 s from **the same checkpoint this tree uses**
+(`~/vlm-bench/baseline-20261021/Qwen2-0.5B-Instruct-Q8_0.gguf`) and reported its own metrics.
+
+Protocol: 124-token prompt, 64 new tokens, `temperature 0`, `cache_prompt false` (with caching on, the
+later trials measure a cached prefix and TTFT collapses to 31 ms - that is not the prefill), 3 warm-ups +
+10 measured:
+
+| metric | live reference (today) | published row | ours |
+| --- | --: | --: | --: |
+| TTFT | **98.80 ms** (124 tok, 0.797 ms/tok) | 141.62 ms (128 tok, 1.106 ms/tok) | 139.95 ms |
+| decode | **48.91 tok/s** | 48.78 tok/s | 46.14 tok/s |
+
+Decode reproduces (48.91 against 48.78, 0.3%). **TTFT does not: the live reference is 30% faster than its
+own published cell.** So the frozen 141.62 flatters us on prefill; against a live reference this row is
+behind on both phases (prefill -29%, decode -5.7%), not ahead on prefill.
+
+That is also the limit of what could be run: after loading one model and unloading it, `MEM_CREATE` began
+returning EFAULT and a **fresh process** could only obtain 1700 MB (earlier today the same domain held
+2.4 GB). The leak is driver-level - killing the server did not restore it - so Qwen3-0.6B would not load
+even in the reference, and Gemma4, Qwen2.5-1.5B and the DSOCR NPU prefill remain blocked.
+
+**Artefact-backed state: 6 of 12 ahead.****Artefact-backed state: 6 of 12 ahead.** Four published rows had no report of their own; two were re-measured
 and reproduce the published number (Qwen3-0.6B **193 / 38.45** with `qwen3-06b-recheck`, TinyLlama
 **232 / 26.19** with `tinyllama-recheck`), so their absence was a lost report, not a false number. The other
 two cannot be measured at all right now: after the oopses a fresh process is granted only **1700 MB** of
