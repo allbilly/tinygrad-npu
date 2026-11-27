@@ -413,6 +413,15 @@ reboot - so it is not the leaked IOVA. The same plan submits repeatedly. The mod
 (gate/up 896x1280, down 1280x896), so wiring waits on a single-chain multi-shape plan that selects a
 task range per call (`Submit.task_start/number`) instead of allocating a second plan.
 
+**A single shape-agnostic chain was attempted and wedges the NPU.** The chain is shape-independent in
+principle (body length 108, link words and task descriptors depend only on that), so one plan was made
+to serve every (n, k) by swapping the template per call and passing n/k/pairs/expert_bytes as params.
+The patched slot was verified **word-for-word identical** to `_int8_matmul_body(counts[e], n, k, lhs,
+rhs, dst, n)` at the same addresses, yet every submit logged `RKNPU: soft reset, num: 6` and no plane
+was written. So the fault is outside the body (chain tail, task descriptor or submit field) and the
+next step is to diff the whole command buffer and the task descriptor against the working single-shape
+plan rather than to reason about the body. The working plan is committed; the rewrite is not.
+
 ### The fp16 expert GEMM works, and what it costs
 
 `check_fp16_experts.py` builds one submit carrying six experts at DeepSeekOCR's gate shape (m=1, n=896,
