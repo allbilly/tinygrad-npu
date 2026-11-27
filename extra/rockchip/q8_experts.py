@@ -153,7 +153,12 @@ void q8_grouped(unsigned char *restrict args) {
     }
     for (int j = 0; j < {n}; j++) {
       const U8 *row = base + (long)j * ({blocks} * 34);
-      for (int i = 0; i < c; i++) acc[i] = 0.0f;
+      /* Four float lanes instead of four cross-lane reductions per group. The isolated body measures
+         this tail at 1.40x (35.3 -> 25.3 GFLOP/s, align_bench.c) and it is 39 of the 40 `vaddvq` per
+         (row, pair). Numerics associate per lane instead of per block, so the parity gate is the
+         arbiter (was 2.404e-07 / 2.587e-07). */
+      float32x4_t facc[{pairs}];
+      for (int i = 0; i < c; i++) facc[i] = vdupq_n_f32(0.0f);
       /* four blocks per step: four independent sdot chains, so the 4-cycle sdot latency is covered
          by the next block instead of stalling (blocks is 40 or 28, both divisible by four) */
       for (int b = 0; b < {blocks}; b += 4) {
@@ -171,11 +176,13 @@ void q8_grouped(unsigned char *restrict args) {
           d2 = vdotq_s32(d2, vld1q_s8((const int8_t*)p2 + 18), vld1q_s8((const int8_t*)v + 80));
           d3 = vdotq_s32(d3, vld1q_s8((const int8_t*)p3 + 2),  vld1q_s8((const int8_t*)v + 96));
           d3 = vdotq_s32(d3, vld1q_s8((const int8_t*)p3 + 18), vld1q_s8((const int8_t*)v + 112));
-          acc[i] += (float)vaddvq_s32(d0) * s0 + (float)vaddvq_s32(d1) * s1
-                  + (float)vaddvq_s32(d2) * s2 + (float)vaddvq_s32(d3) * s3;
+          facc[i] = vfmaq_f32(facc[i], vcvtq_f32_s32(d0), vdupq_n_f32(s0));
+          facc[i] = vfmaq_f32(facc[i], vcvtq_f32_s32(d1), vdupq_n_f32(s1));
+          facc[i] = vfmaq_f32(facc[i], vcvtq_f32_s32(d2), vdupq_n_f32(s2));
+          facc[i] = vfmaq_f32(facc[i], vcvtq_f32_s32(d3), vdupq_n_f32(s3));
         }
       }
-      for (int i = 0; i < c; i++) out[(long)slots[start + i] * {n} + j] = acc[i] * scl[i];
+      for (int i = 0; i < c; i++) out[(long)slots[start + i] * {n} + j] = vaddvq_f32(facc[i]) * scl[i];
     }
   }
 }

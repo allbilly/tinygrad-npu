@@ -500,7 +500,29 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The split's sublinearity is contention, and the wrapper is free
+### The float-lane accumulator: DSOCR prefill 943.2 -> 755.9 ms (kept)
+
+The isolated body said the four-scale tail costs **1.40x** (35.3 -> 25.3 GFLOP/s), and it is 39 of the 40
+`vaddvq` per (row, pair). Replacing the four cross-lane reductions with four `vfmaq_f32` lanes and one
+final `vaddvq` per (row, pair), gated on parity:
+
+| | before | after | speedup |
+| --- | --: | --: | --: |
+| `q8_grouped_768_896_1280` | 447.03 ms | **325.12** | 1.375x |
+| `q8_grouped_768_1280_896` | 234.90 | **172.00** | 1.366x |
+| expert GEMM total | 682 ms | **497** | **1.372x** |
+| **prefill wall** (100% attributed) | **943.2 ms** | **755.9 ms** | **1.248x** |
+
+Parity `check_q8_experts.py`: PASS, rel 2.404e-07 / 2.910e-07. Kept.
+
+**This retracts my earlier rejection of the same change.** It was reverted on a single 3111-vs-3153 ms
+comparison - two samples from different arms, the exact test this session has repeatedly shown to be
+worthless - while the isolated body had already said 1.40x was available. The change is worth **1.37x**.
+
+DSOCR prefill is now **755.9 ms** against RKLLM's 701.21: a 7.8% gap, down from 38%. The remaining 54 ms is
+the runtime-`c` cost the benchmark measured next (1.19x on the expert GEMM, which would give ~677 ms).
+
+### The split's sublinearity is contention, and the wrapper is free### The split's sublinearity is contention, and the wrapper is free
 
 Sweeping the worker count (`q8_split_scaling.py`, same projection, program cache cleared per arm):
 
