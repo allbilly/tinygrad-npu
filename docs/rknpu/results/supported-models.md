@@ -234,7 +234,24 @@ The single term that decides the row is **weight-stream bandwidth: 87% -> 94% of
 (attention 9.019 vs 9.012 native, qkv fused, pools no-ops at m=1, offload nets 1.1 ms) or structurally
 fixed (6 dependent Linears per block, 46 forced submits, 2.229 GB of weights).
 
-### Two serial classes, and only one is parallelisable
+### The DSOCR expert loop is not horizontal-add bound
+
+`q8_grouped` folded each Q8 block's scale with `vaddvq_s32` immediately: `blocks/4` block-groups x 4
+cross-lane adds = **40 horizontal reductions per (row, pair)**, each ~5 cycles on A76 against ~1 for the
+vector FMA replacing it. Rewriting it to accumulate in four float lanes (`vfmaq_f32` + `vcvtq_f32_s32`)
+and reduce **once** per (row, pair) removed 39 of the 40.
+
+| arm | prefill | parity |
+| --- | --: | --- |
+| serial fold (`vaddvq_s32` per block) | 3153 ms | baseline |
+| lane accumulator, one `vaddvq_f32` | **3111 ms** | `rel 2.404e-07` / `2.910e-07` vs per-pair, PASS |
+
+**1.3%, i.e. noise.** The reduces were not the cost. Working the load counts says why: per (pair, row)
+the loop touches the activation once (k bytes) and per (row) the weights once, so both streams are already
+minimal and the inner loop is throughput-bound on the `vdotq` issue itself. Reverted rather than shipped on
+a single-sample 1.3%.
+
+### Two serial classes, and only one is parallelisable### Two serial classes, and only one is parallelisable
 
 The decode ledger's serial CPU classes were classified from their captured sources
 (`docs/rknpu/results/gemma4-src/`):
