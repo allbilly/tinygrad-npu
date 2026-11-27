@@ -475,7 +475,43 @@ before any further 6-block run.
 This also explains why the 2-block arm read 9.6 s against a 3.2 s CPU baseline: the NPU path is doing
 ~1000x the necessary work per submit, so more layers only add more of the same.
 
-### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
+### DSOCR NPU prefill: root cause is a per-task geometry over the CBUF limit
+
+The driver log names the failure rather than the timing:
+
+```
+RKNPU: failed to wait job, task counter: 0, flags: 0x5, ret = 0, elapsed time: 6161018us
+RKNPU: job timeout, flags: 0x0:
+  core 0 irq status: 0x0, raw status: 0xc0000000, require mask: 0x300, task counter: 0xe
+  core 1 irq status: 0x0, raw status: 0x40000000, require mask: 0x300, task counter: 0x6
+  core 2 irq status: 0x0, raw status: 0x40000000, require mask: 0x300, task counter: 0x0
+RKNPU: soft reset, num: 6
+```
+
+The cores **stall part-way** (14, 6 and 0 of 22 tasks each) and the completion IRQs (`require mask 0x300`)
+never fire, then the 6,000 ms job timeout expires. That is a core stopping mid-chain, not a slow GEMM, and
+it is intermittent because the trigger is data-dependent.
+
+The recipe's hard limit is `banks = ceil(m*k*2/32768) <= 4`, i.e. **m*k <= 65536**:
+
+| GEMM | k | max valid m | first invalid m |
+| --- | --: | --: | --: |
+| `ffn_gate/up` (n=896) | 1280 | **51** | 52 -> banks 5 |
+| `ffn_down` (n=1280) | 896 | **73** | 74 -> banks 5 |
+
+`install_npu_prefill` builds a template for every m from 1 to 128 and the C dispatches **one task per expert
+with m = that expert's token count**. Routing is 768 pairs over 64 experts - mean 12.0, but skew is normal,
+and **any expert above 51 on gate/up writes banks > 4 and stalls its core**. When no expert exceeds the
+limit the identical submit completes in **11.90 ms**, which is exactly the split the phase counters found:
+~11.9 ms of NPU on the calls that work, and a 6 s timeout on the ones that do not.
+
+**Fix**: apply the clamp the fused INT8 Linear already uses - `row_tile = min(64, 65536 // k)` - and split
+any expert whose count exceeds it into `ceil(c / row_tile)` tasks with `m = min(row_tile, c - i*row_tile)`.
+That makes the task count dynamic (the chain is currently built for a fixed 66), so it is a real change to
+`_encode_task_chain`'s use here, not a constant. The device work itself is already inside budget: 11.90 ms
+per call is ~286 ms for a 12-layer expert prefill.
+
+### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
 The obvious explanation for 2 layers running at baseline (3205 ms) while 6 layers cost 28.2/22.0/13.3 s -
 superlinear, and non-convergent - was IOMMU domain exhaustion: all expert packs are hard-coded to
