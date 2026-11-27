@@ -22,11 +22,17 @@ cost and not a size effect - it is a one-time fault cost per run. The trigger is
 comment: the plane buffer is invalidated by the previous `FROM_DEVICE`, so a submit that follows a chain
 switch faults and the driver soft-resets.
 
-**Measured consequence: 33 `RKNPU: soft reset, num: 6` lines in dmesg**, timestamped inside these runs.
-The path does not merely underperform, it resets the device, and any measurement taken beside it is
-invalid - a replay A/B run in the same period had a **55.5% spread** and changed sign between two
-invocations. Do not re-run this arm until the chain-switch fault is fixed. The kernel-level
-6.72 ms/768-pair figure must still not be extrapolated to a row.
+dmesg is **not** evidence for that fault: it held 33-38 `RKNPU: soft reset, num: 6` lines, but a control
+shows the counter increments **exactly once per process teardown** - two `smoke_matmul.py` runs, each
+returning `max_abs_err=0.0000`, took the count 36 -> 37 -> 38. The chain-switch fault is documented
+inside the C body with its own measurement (`status=30`, one soft reset), and attributing resets from
+dmesg alone is not possible on this board.
+
+What *is* measured: the arm is not a working path (no saving at 2 layers, non-convergent at 6), and a
+replay A/B taken in the same period had a **55.5% spread** with a sign change between invocations. That
+invalidity is explained by unpinned DVFS - the CPU governors are `ondemand` and DDR reads 528 MHz when
+idle - not by a device fault. The kernel-level 6.72 ms/768-pair figure must still not be extrapolated to
+a row.
 
 **DSOCR prefill: 968 ms is the real number, and it is not a re-read.** The published row was measured at
 pinned clocks; the same code reads **3168 ms** in the 528 MHz-DDR window, a ratio of 3.27 against a DDR clock
