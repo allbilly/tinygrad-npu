@@ -387,7 +387,36 @@ break-even that needs 94% stream efficiency *and* the submit minimum *simultaneo
 currently sits at 89.6% and 297. Neither margin is available on its own (bandwidth is mix-limited at
 89.6%, the submits are structurally 256+), and together they are worth the 4.5 ms.
 
-### DSOCR NPU prefill: the capacity hypothesis is refuted
+### DSOCR NPU prefill: neither the loops nor the syncs account for 13 s
+
+Two candidate explanations were tested and both fail.
+
+**The counted C loops are 70-226 ms for the whole 6-block prefill**, at DeepSeekOCR's real values
+(pairs 768, 896x1280 / 1280x896, 66 tasks): quantise 983k + 688k abs-max evaluations and 6.9M + 4.8M code
+writes, cmd build 7,128 words copied and 198 words patched, dequantise 4.1M + 5.9M operations. Nothing is
+`O(experts^2)`, `O(pairs^2)`, or sized by the pack - `params[15] + e*expert_bytes` computes an address and
+reads no weight bytes. Against 13 s that is two orders of magnitude short.
+
+**The four `sync_mem` ioctls are ~1.9 ms**, measured directly rather than argued from the driver source:
+
+| buffer | TO_DEVICE | FROM_DEVICE | x 12 calls |
+| --- | --: | --: | --: |
+| planes 3.9 MB | 0.08 ms | 0.08 ms | 1.9 ms |
+| codes 1.0 MB | 0.02 ms | 0.02 ms | 0.5 ms |
+| cmd 8 KB | 0.01 ms | 0.01 ms | 0.1 ms |
+
+**And `npu_ms` never measured this path at all.** `hw.submit_count` is incremented only in
+`RockchipMatmul.__call__` (`ops_rockchip.py:448`) and `fused_stats` only by fused C Linears handed
+`dev.fused_stats_addr` (`npu_linear.py:952`); `npu_experts_prefill.py` contains neither and submits via its
+own raw ioctl at `:126`. So the `0.1 s in npu` printed by the bench is the *other* 71 Linears, and this
+path's device time has never been measured.
+
+That leaves the submit itself as the only unmeasured term: ~1 s per call across 12 calls is the 13 s. It is
+not yet established whether that is NPU execution, a wait in the blocking ioctl, or the driver's error
+path - the instrumentation that would separate them is five `uint64` accumulators passed like `params[7]`
+already passes `self.status`, bracketing the four ioctl sites and the whole call.
+
+### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
 The obvious explanation for 2 layers running at baseline (3205 ms) while 6 layers cost 28.2/22.0/13.3 s -
 superlinear, and non-convergent - was IOMMU domain exhaustion: all expert packs are hard-coded to
