@@ -526,10 +526,27 @@ machinery - it is a prefill **running outside the compiled replay**, which is th
 Gemma4's prefill beat the live reference. The reference's own prefill runs through `NativeReplay` with a
 published execution proof; ours does not attach for this model at all.
 
-**Next check is therefore structural, not numeric**: why `replay_c` does not attach to `Transformer.forward`
-for this model when it attaches for Gemma4, i.e. which capture feature the DSOCR graph has that the emitter
-cannot express (the q8 expert `custom_kernel` calls are the obvious candidate, since they are the one thing
-Gemma4's graph does not contain).
+**Correction after reading the reference's phase handling:** it does not fail to attach - it attaches and
+then does not execute. The replay's own accounting, printed alongside the site table, reads:
+
+```
+compiled 1 | calls_c 445 | calls_py 0 | fell_back 0
+envelope c_ms 0.0 | sites 950.1 | arr_ms 0.3 | py_ms 0.0 | segs 0
+```
+
+`segs 0` and `c_ms 0.0` mean `Compiled.run` was never entered during the measured prefill, while the C site
+timers advanced by 950 ms - so the compiled segments ran through tinygrad's own JIT execution and **our
+replay was bypassed**. The per-call table is therefore real, but it is not our replay producing it.
+
+The reference does the opposite deliberately: `rockchip.py:797-802` wraps **every** jit attribute with
+`in_phase` (`prefill_jit`, `rollout_jit`, `greedy_prefill_jit`, `greedy_uncached_jit`, `greedy_rollout_jit`,
+`embeddings_prefill_jit`, ...) and its own proof counts `prefill_captures` in the **plural**, because one
+model can have several prefill jits and each must be routed through the native replay. Our `install()` only
+wraps `run_linear(jit=True)` and gets one capture, so anything the model runs through a different jit (or
+through a cached linear the patched entry never sees) goes straight to the ordinary executor.
+
+**So the next check is**: which of this tree's jit attributes the patch does not reach for DSOCR, and route
+them the way `in_phase` does - wrapping the jit objects rather than relying on `run_linear`'s `jit` flag.
 
 ### Two corrections to the DSOCR share, and the instrument that can settle it### Two corrections to the DSOCR share, and the instrument that can settle it
 

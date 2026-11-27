@@ -95,6 +95,16 @@ def main() -> int:
     if l.startswith("r_") or "norm" in l: return "reduction/norm"
     if l.startswith("e_") or "swiglu" in l: return "elementwise"
     return "other"
+  # Why did the replay attach or not? `install()` only wraps run_linear(jit=True, Ops.LINEAR); every
+  # other case records a reason here.
+  print(f"\nreplay stats: compiled {len(RC.COMPILED)} | calls_c {RC.stats.get('calls_c', 0)} | "
+        f"calls_py {RC.stats.get('calls_py', 0)} | fell_back {RC.stats.get('fell_back', 0)}", flush=True)
+  print(f"  envelope c_ms {RC.stats.get('c_ms', 0):.1f} | sites {total:.1f} | "
+        f"arr_ms {RC.stats.get('arr_ms', 0):.1f} | py_ms {RC.stats.get('py_ms', 0):.1f} | "
+        f"segs {RC.stats.get('segs', 0)} | wall {wall:.1f}", flush=True)
+  reasons = RC.stats.get("reasons") or {}
+  for tag, n in sorted(reasons.items(), key=lambda kv: -kv[1])[:8]:
+    print(f"  reason x{n}: {tag}", flush=True)
   by, byc = collections.Counter(), collections.Counter()
   for n, ms in per.items():
     by[cls(n)] += ms
