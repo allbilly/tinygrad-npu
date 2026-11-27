@@ -500,7 +500,32 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### j-blocking is refuted as well (864.4 vs 755.9 ms)
+### The expert path re-quantises per projection, and that is ~145 ms of the 497
+
+Sweeping the expert's row count in the probe separates fixed from per-row cost:
+
+| n | weights | ms | GFLOP/s |
+| --: | --: | --: | --: |
+| 64 | 5.2 MB | 19.16 | 6.6 |
+| 256 | 21.0 MB | 23.33 | 21.6 |
+| 896 | 73.4 MB | 29.02 | 60.7 |
+
+Fitting those three points: **time = 18.4 ms fixed + 0.0119 ms per row**. At n=896 the row work is only
+~10.7 ms of 29.02 - so **63% of a `grouped` call is fixed cost**, not the GEMM. That fixed part is
+`quantize_rows(x)` (768 x 1280 elements), the route kernel and three `Tensor.empty` allocations, and the
+model executes it **once per projection** - 33 times per prefill.
+
+In-model the expert class is 497 ms over 33 calls = 15.1 ms each against ~10.7 ms of row work, so roughly
+**145 ms of the 497 is per-call activation preparation**, and gate/up quantise the *same* activation twice
+because they share `xf` and `rm_pairs`. Hoisting the quantise (and the route for gate/up) out of the
+per-projection path is therefore worth up to ~100 ms - more than the 54 ms the row needs - and it is a
+plumbing change, not a kernel one.
+
+This also explains why seven kernel-level remedies failed: at n=896 the body is ~10.7 of 15.1 ms, so even a
+perfect body leaves 4.4 ms per call of overhead, and several of the "kernel" experiments moved a term that
+was already the smaller half.
+
+### j-blocking is refuted as well (864.4 vs 755.9 ms)### j-blocking is refuted as well (864.4 vs 755.9 ms)
 
 The four-worker split loses per-worker throughput at a constant 2.26 GHz with the aggregate stream at only
 2.0 GB/s of 33.79, which points at memory-level parallelism. The direct fix - two output rows per iteration,

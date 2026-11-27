@@ -47,7 +47,7 @@ def _sample_freq(core: int, stop: threading.Event, out: list) -> None:
     time.sleep(0.005)
 
 
-def bench(threads: int, reps: int = 20) -> tuple[float, float]:
+def bench(threads: int, reps: int = 20, nrows: int = N) -> tuple[float, float]:
   """threads=0 means no split at all; 1..4 is the pool split with that many workers."""
   if threads:
     thread_split.THREAD_SPLIT["q8_grouped"] = 2
@@ -56,8 +56,8 @@ def bench(threads: int, reps: int = 20) -> tuple[float, float]:
     thread_split.THREAD_SPLIT.pop("q8_grouped", None)
   Q._grouped_program.cache_clear()          # force the emitter to re-see the transform
   rng = np.random.default_rng(0)
-  w = (rng.standard_normal((E, N, K)).astype(np.float32) * 0.05)
-  plan = Q.Q8Plan(Q.pack_q8(w), N, K, rows=1)
+  w = (rng.standard_normal((E, nrows, K)).astype(np.float32) * 0.05)
+  plan = Q.Q8Plan(Q.pack_q8(w), nrows, K, rows=1)
   sel = rng.integers(0, E, size=PAIRS).astype(np.int32)
   x = rng.standard_normal((TOKENS, K)).astype(np.float32)
   rowmap = (np.arange(PAIRS) // 6).astype(np.int32)
@@ -74,7 +74,7 @@ def bench(threads: int, reps: int = 20) -> tuple[float, float]:
   ms = (time.perf_counter() - t0) / reps * 1e3
   stop.set(); sampler.join(timeout=1)
   bench.freq = (max(freqs) if freqs else 0, _st.median(freqs) if freqs else 0)
-  mac = PAIRS * N * K
+  mac = PAIRS * nrows * K
   return ms, 2 * mac / ms / 1e6          # GFLOP/s
 
 
@@ -92,6 +92,10 @@ def main() -> int:
           f"   cpu6 {med/1e6:.2f} GHz (max {hi/1e6:.2f})")
   print("\nreading: if 'per worker' is flat the limit is contention; if it falls with t, handoff/imbalance;")
   print("if split x1 ~ serial the wrapper costs little and the gap is in the body.")
+  print("\nworking-set sweep (4 workers): does a smaller expert row count go faster per FLOP?")
+  for nrows in (64, 256, 896):
+    ms, gbs = bench(4, nrows=nrows)
+    print(f"  n={nrows:4d}  weights {E * nrows * K / 1e6:6.1f} MB  {ms:7.2f} ms  {gbs:6.1f} GFLOP/s")
   return 0
 
 
