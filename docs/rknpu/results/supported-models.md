@@ -500,7 +500,33 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The per-projection threshold, and why the port misses it
+### The DSOCR lever is the non-expert prefill, not the expert GEMM
+
+Two bounds settle where the row can be won.
+
+**The expert path is at its structural floor.** A task addresses one expert's weight matrix, so the task
+count equals the number of active experts - 64-66 for this routing - and the CBUF cap (`m <= 51` at k=1280)
+would allow only 16 tasks *if rows could be merged across experts*, which they cannot. So 66 tasks and
+11.90 ms per projection are structure, not tuning: the bucketed API's 0.925x/1.188x/0.852x against a fixed
+shape is consistent with that.
+
+**Which leaves the non-expert prefill as the only term that can move.** With the experts fixed at 33 x
+11.90 = 393 ms:
+
+| non-expert prefill | + experts | total | vs 701.21 |
+| --- | --: | --: | --- |
+| **436 ms (ours)** | 393 | **829 ms** | misses |
+| 308 ms | 393 | 701 ms | ties |
+| 300 ms | 393 | 693 ms | **beats** |
+| 200 ms | 393 | 593 ms | **beats** |
+
+So DSOCR needs its **non-expert prefill at <= 308 ms, from 436** - a 29% cut in attention, norms,
+embeddings and the dense path. That is measurable directly: the `--ablate-q8` arm *is* the non-expert
+prefill (1435 ms unpinned = 436 ms pinned), and it has never been decomposed by class. Gemma4's prefill
+beats the live reference, so the machinery is capable; DSOCR's own attention and dense path have simply
+never been profiled here.
+
+### The per-projection threshold, and why the port misses it### The per-projection threshold, and why the port misses it
 
 The pre-check needs no new run: the ablation gives the expert share and the phase counters give what one
 NPU projection already costs.
