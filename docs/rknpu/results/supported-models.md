@@ -1360,7 +1360,7 @@ fewer calls per forward, both structural.
 
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
-The decode step is 38.15 ms for 26.21 tok/s and the reference is 36.98, so 1.17 ms is missing. Measured,
+The decode step is 1000/26.21 = 38.15 ms per **token**; the reference is 1000/27.04 = 36.98, so the per-token gap is **1.17 ms** and the per-step gap over the 63 measured intervals is **2.29 ms** (39.27 against 36.98) - the two figures are not interchangeable and the floor argument below uses the per-token one. Measured,
 per step, with the element counts the calls actually carry:
 
 | component | measured | per-unit | floor |
@@ -1411,7 +1411,7 @@ pays (attention 62 -> ~56 ms on TinyLlama) and the decode gains ~0.15 ms/step.
 | model | before | after | reference |
 | --- | --: | --: | --: |
 | TinyLlama-1.1B | 233.35 / 234.04, 25.97/26.10 | **231.69 / 230.51**, 26.21/26.26 | 235.18 / 27.04 -> **prefill 1.5-2.0% ahead** |
-| Qwen2-0.5B | 144.20, 42.80 | **141.62**, 43.09 | 141.62 / 48.78 -> **prefill a tie**, decode -11.7% |
+| Qwen2-0.5B | 144.20, 42.80 | **141.62**, 43.09 | 141.62 / 48.78 -> prefill **-1.3%** (143.41 vs 141.62, not a tie), decode **-15.1%** (41.40 vs 48.78); superseded by the natural-depth arms at 139.9 / 46.4 |
 | Qwen2.5-1.5B | 378.32, 17.489 | **376.80**, 17.624 | 355.97 / 17.42 -> **decode +1.2%**, prefill -5.9% |
 | Qwen3-0.6B | 195.47, 38.42 | 197.94, 38.69 | 184.83 / 40.48 -> both behind |
 
