@@ -500,7 +500,34 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### DSOCR's prefill is 79% outside the compiled replay
+### The DSOCR expert GEMM runs at 30% of sdot peak, and 2x flips the row
+
+The 100%-attributed table puts 682 ms of the 943 ms prefill in the expert grouped GEMM, so its arithmetic is
+worth stating: each projection does 768 pairs x 896 x 1280 = 881 M MAC = 1.76 GFLOP, in **20.3 ms** (gate/up)
+and **21.4 ms** (down).
+
+| | GFLOP/s | % of peak |
+| --- | --: | --: |
+| gate/up | 86.8 | 30% |
+| down | 82.3 | 29% |
+| A76 `sdot` peak, 4 cores (16 MAC/instr x 2.256 GHz x 2) | 289 | 100% |
+
+So the kernel is at **30% of the hardware's integer dot-product peak**, with 3.3x of headroom - and only
+2x is needed:
+
+| expert GEMM | total (256 non-expert + expert) | vs 701.21 |
+| --- | --: | --- |
+| 1.5x -> 455 ms | 711 ms | misses by 10 |
+| **2.0x -> 341 ms** | **597 ms** | **beats** |
+| 3.0x -> 227 ms | 483 ms | beats |
+
+**A concrete suspect for the 3x.** `pack_q8` stores each 32-code block as 34 bytes with its 2-byte scale
+inline, so every weight vector load in the kernel is at `(const int8_t*)p + 2` - **2-byte misaligned on every
+access**, 8 per block-group per row. Storing the scales in a separate array makes the codes contiguous and
+16-byte aligned, which is the standard fix and costs one pass over the pack. This is a CPU packing change,
+not a driver one, and it has a measured target to beat (2x on 682 ms).
+
+### DSOCR's prefill is 79% outside the compiled replay### DSOCR's prefill is 79% outside the compiled replay
 
 With `RC.SITE_TIMING` (per-call `clock_gettime` inside the emitted segments, so the segmentation is the
 shipped one and nothing is ablated), the DSOCR prefill reads:
