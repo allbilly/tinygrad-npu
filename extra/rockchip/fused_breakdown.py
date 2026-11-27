@@ -56,6 +56,13 @@ PROMPT = ("The history of the printing press begins with movable type in East As
 SLOTS = (("submit_ns", 0), ("quantise_ns", 4), ("sync_ns", 5), ("dequantise_ns", 6), ("hw_ns", 7))
 
 
+def clk(path: str) -> int:
+  try:
+    return int(pathlib.Path(path).read_text())
+  except OSError:
+    return -1
+
+
 def snap() -> tuple[int, ...]:
   return tuple(Device["ROCKCHIP"].hw.fused_stats)
 
@@ -101,6 +108,8 @@ def main() -> int:
     d["submits"] = b[1] - a[1]
     d["tasks"] = b[2] - a[2]
     d["wall"] = wall
+    d["ddr"] = clk("/sys/class/devfreq/dmc/cur_freq")
+    d["npu"] = clk("/sys/class/devfreq/fdab0000.npu/cur_freq")
     d["rest"] = wall - (d["submit_ns"] + d["quantise_ns"] + d["sync_ns"] + d["dequantise_ns"])
     rows.append(d)
 
@@ -119,6 +128,10 @@ def main() -> int:
   print(f"device (submit.user)   {med('hw_ns'):6.2f} ms | ioctl overhead "
         f"{med('submit_ns') - med('hw_ns'):6.2f} ms")
   print(f"rate {1e3/med('wall'):.3f} tok/s")
+  ddr, npu = med("ddr"), med("npu")
+  print(f"DDR clock during the step {ddr/1e9:.2f} GHz, NPU {npu/1e9:.2f} GHz")
+  print(f"device bytes/s {2.229e9/(med('hw_ns')*1e-3)/1e9:.2f} GB/s = "
+        f"{100*2.229e9/(med('hw_ns')*1e-3)/(ddr*16):.0f}% of DDR at {ddr/1e9:.2f} GHz")
   if args.logits:
     import hashlib
     print(f"logits_sha256_16 {hashlib.sha256(out.numpy().tobytes()).hexdigest()[:16]}")

@@ -295,10 +295,28 @@ between windows, and it is what `prepare_clocks_rk3588.sh` pins.
 call against 2.43 ms for three 4096-wide ones - the same bytes, twice the device time. Fewer, larger calls
 are worth ~2x per byte at this size, which rules out any n-split granularity as a route to 94%.
 
-Implication for the row, with the stream at its measured 93-94%: 2.229 GB at 31.4 GB/s is 71.0 ms, plus
-11.58 ms of submit latency and 9.7 ms of CPU is **92.3 ms = 10.8 tok/s**; reaching 11.12 needs ~94-96% of
-DDR *and* the submit count near its 250 floor. The row is decided by one to two points of stream
-efficiency and ~45 submits, both marginal - and both now measured rather than modelled.
+**4. In the model, DDR is already at 2.11 GHz - the low clock was the harness, not the model.** Reading
+`dmc/cur_freq` inside the measured decode loop (`fused_breakdown.py`) gives **2.11 GHz** and NPU 1.00 GHz
+on every trial. The sweep's 0.53-1.07 GHz was a duty-cycle artefact: a standalone call is 1.2 ms of device
+followed by 3.5 ms of host, a 25% duty, so the memory governor never ramps. A real decode step is 85 ms of
+device to 10 ms of host, i.e. 90% duty, and DDR holds 2112 there. So `prepare_clocks` is **not** what
+separates these numbers, and no sudo step is needed to answer this question.
+
+| quantity, in-model at DDR 2.11 GHz | value |
+| --- | --: |
+| device time per token | 86.02 ms |
+| effective rate (bytes / device) | 25.91 GB/s = **77%** of 33.79 |
+| byte phase (device - 11.58 ms of submit latency) | **29.95 GB/s = 89%** of 33.79 |
+| same weight bytes as one clean call | **94%** of the running clock |
+
+So the model's byte phase is at **89%** and a clean call reaches **94%**: the gap is **5 points, ~3.6 ms**,
+not the 17 points the 77% suggests (the rest is the submit latency that is already priced separately).
+
+Implication for the row: 3.6 ms of stream efficiency plus the 1.1 ms measured from the CPU offload is
+**4.7 ms against the 4.5 ms needed** - i.e. the two rows are now within a measurement of each other, and
+neither is a wall. Collecting the 3.6 ms means finding why 297 resident buffers stream at 89% where one
+contiguous 18.87 MB buffer reaches 94%; the candidate is buffer spread across the IOMMU domain (297
+separate packs versus one arena), which is a packing change, not a kernel one.
 
 ## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
