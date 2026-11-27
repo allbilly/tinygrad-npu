@@ -21,7 +21,7 @@ import sys
 import time
 
 BACKEND = pathlib.Path.home() / "tinygrad"
-ONPU = pathlib.Path.home() / "oNPU"
+ONPU = pathlib.Path.home() / "oNPU"   # overridable with --backend/--onpu (e.g. a patched copy)
 
 
 def main() -> int:
@@ -36,6 +36,8 @@ def main() -> int:
     # default arguments cannot run is worse than no runner (mistake.md M67).
     ap.add_argument("--prompt", default=None)
     ap.add_argument("--timeout", type=float, default=1800.0)
+    ap.add_argument("--backend", default=None, help="tree providing the tinygrad package (default ~/tinygrad)")
+    ap.add_argument("--onpu", default=None, help="tree providing the onpu package (default ~/oNPU)")
     ap.add_argument("--npu-decode", default="on", choices=("on", "off"),
                     help="off runs the reference's decode entirely on the CPU, which measures its host cost")
     ap.add_argument("--profile", action="store_true",
@@ -62,8 +64,10 @@ def main() -> int:
             # let the profile carry the real count rather than aborting before the run.
             args.prompt = _PROMPT[:400]
 
+    backend = pathlib.Path(args.backend) if args.backend else BACKEND
+    onpu = pathlib.Path(args.onpu) if args.onpu else ONPU
     env = dict(os.environ)
-    env.update(DEV="CPU", PYTHONPATH=os.pathsep.join([str(BACKEND), str(ONPU)]), DEBUG="0",
+    env.update(DEV="CPU", PYTHONPATH=os.pathsep.join([str(backend), str(onpu)]), DEBUG="0",
                REALIZE="1", HALF="1", PYTHONUNBUFFERED="1", BEAM="0",
                ONPU_PROFILE="ROCKCHIP", ONPU_NPU_PREFILL="on", ONPU_NPU_DECODE=args.npu_decode,
                ONPU_VISION_GPU="1")
@@ -95,7 +99,9 @@ def main() -> int:
         env["ONPU_REPLAY_PROFILE"] = "1"
         env["ONPU_REPLAY_CALLS_OUT"] = args.calls_out
         pathlib.Path(args.calls_out).unlink(missing_ok=True)
-    python = BACKEND / ".venv/bin/python"
+    python = backend / ".venv/bin/python"
+    if not python.exists():          # a bare copy has no venv; use the original's interpreter
+        python = BACKEND / ".venv/bin/python"
     cmd = [str(python), "-m", "onpu.worker", "--model", args.model, "--context", str(args.context),
            "--realize", "1", "--speculation", "off", "--draft-path", ""]
     print(f"launching: {' '.join(cmd[:6])} ...", flush=True)
@@ -105,7 +111,7 @@ def main() -> int:
     # what made the first two re-runs hang with no TTFT.
     err_path = pathlib.Path("docs/rknpu/results/ref-worker.err")
     err_f = err_path.open("w")
-    proc = subprocess.Popen(cmd, cwd=str(BACKEND), env=env, stdin=subprocess.PIPE,
+    proc = subprocess.Popen(cmd, cwd=str(backend), env=env, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=err_f, text=True, bufsize=1)
     started = time.perf_counter()
     sent = False

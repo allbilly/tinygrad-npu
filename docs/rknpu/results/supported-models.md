@@ -776,7 +776,43 @@ So **one Gemma4 reference load per boot**: each run allocates 2.29 GB and does n
 second load cannot allocate. Any comparison that needs two reference loads (for example an
 `npu_decode off` arm to measure its host cost) needs a reboot between them.
 
-### Per-call cost is not comparable across the two profilers
+### The fast recipe's own per-kernel profile: the gap is attention, and it is 5.6 ms
+
+The archive's profiled artefact was a slower recipe (117.46 ms/token). With a **patched copy outside the
+archives** (`/tmp/refprof`: `ONPU_REPLAY_PROFILE` -> 1 in `rockchip_options.py`, the `CALLS_OUT` write added
+to `rockchip_gpt2_decode.py`'s scalar loop, and `exact_preparation`'s proof reported rather than enforced -
+the proof inspects a capture that profiling changes), the reference was profiled on its **fast** recipe:
+
+```
+ready after 323.0 s   decode [11.694, 11.668] median 11.681 tok/s
+```
+
+Profiling costs 0.5% (11.734 unprofiled), so this is the fast recipe, and its dump is the decomposition we
+have been missing:
+
+| class | ms/token | calls/token | share |
+| --- | --: | --: | --: |
+| **GEMM** | **84.50** | 280 | 87.5% |
+| **attention** | **3.36** | **35** | 3.5% |
+| norm / quant | 2.51 | 554 | 2.6% |
+| copy | 1.34 | 555 | 1.4% |
+| other | 4.88 | 1231 | 5.1% |
+| total | 96.60 | 2650 | |
+
+Compare with our own shipped split: device **86.02 ms**, host **23.84 ms**, attention **~9 ms** (the
+fused-vs-explicit A/B measured 9.019 vs 9.012).
+
+**So the GEMM is at parity (84.50 vs 86.02) and the entire gap is attention: 3.36 ms/token against our ~9 ms,
+i.e. ~5.6 ms - more than the 4.5 ms the row needs.** The reference does it in **35 fused calls at 96 us each**;
+we spread the same work over **383 calls**.
+
+This supersedes the conclusion that Gemma4 had no lever left. The lever is the decode attention kernel
+shape: local float4 accumulators with the pool split, which is what `attn_native` implements - but our
+`decode_attention` is set to `None` on the strength of an A/B that compared it against our *explicit* path
+(9.019 vs 9.012, neutral), not against the reference's 3.36 ms. A neutral result between two slow variants is
+not evidence that the class is fast.
+
+### Per-call cost is not comparable across the two profilers### Per-call cost is not comparable across the two profilers
 
 Dividing the profiled class table by call count looks like it reveals a lever, and does not:
 
