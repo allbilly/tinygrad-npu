@@ -475,7 +475,32 @@ before any further 6-block run.
 This also explains why the 2-block arm read 9.6 s against a 3.2 s CPU baseline: the NPU path is doing
 ~1000x the necessary work per submit, so more layers only add more of the same.
 
-### The reference solves this in user space, and its engine is archived in this tree
+### DSOCR: the expert GEMM is 55% of the prefill, measured by ablation
+
+Before porting 1,700 lines, the share had to be known. `--ablate-q8` replaces the expert GEMM bodies with
+zeros, so the difference is the GEMM and nothing else - same build, same window:
+
+| arm | prefill | decode |
+| --- | --: | --: |
+| q8 expert GEMM (shipped) | **3180 ms** | 27.68 tok/s |
+| expert GEMM zeroed (`--ablate-q8`) | **1435 ms** | 49.19 tok/s |
+
+**The expert GEMM is 1745 ms of 3180, i.e. 55%** (at the pinned row that is ~532 ms of 968, leaving
+436 ms of everything else). So the row's arithmetic is fixed for the first time: beating 701.21 requires
+the expert GEMM at **<= 265 ms**, a 2x improvement, and nothing else in the model needs to move.
+
+**But the port does not follow automatically.** The reference's own operator numbers for its NPU expert
+APIs (`bucketed_experts.md`, E64, 128 tokens/top-6, width 1792, depth 1280) are **40.72 ms fixed and
+44.23 ms dynamic per operator run**, with speedups of 0.925x / 1.188x / 0.852x against its fixed NPU shape.
+Spread over this model's ~33 expert projections that is ~1.3 s of NPU - worse than the 532 ms it would
+replace. And this tree's own kernel-level NPU figure (6.72 ms per 768 pairs) is explicitly marked as not
+extrapolable to a row, having failed that way twice.
+
+So the port is worth doing only if one in-model projection beats ~16 ms (532/33), and the reference's own
+published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
+projection measured in-model**, not the full 1,700-line port.
+
+### The reference solves this in user space, and its engine is archived in this tree### The reference solves this in user space, and its engine is archived in this tree
 
 No root is needed and none should have been asked for: RKLLM and oNPU both reach their numbers from user
 space, and the reference's DSOCR expert prefill is its own code, which is **already archived here** under
