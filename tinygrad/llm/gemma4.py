@@ -84,9 +84,11 @@ class Gemma4Block(TransformerBlock):
   # raised ImportError, which the hook swallowed as `return None`, and the number came from a single
   # trial with one warm-up that included compilation.
   prefill_attention = staticmethod(_native_attention)
-  # Decode stays explicit: the fused kernel was neutral before the decode reductions were split
-  # (9.019 vs 9.012) and those splits now run 4-way, so it has no measured win there.
-  decode_attention = None
+  # Decode uses the same fused kernel as prefill. The old "neutral" note (9.019 vs 9.012) predates
+  # `attn_native.SPLIT_DECODE`, and it compared two of OUR variants: the reference's own fast recipe
+  # measures this class at 3.36 ms/token in 35 calls (docs/rknpu/results/ref-calls-fast.jsonl), against
+  # ~9 ms for the explicit path here. Re-enabled to measure against that number, not against the sibling.
+  decode_attention = staticmethod(_native_attention)
 
   def __init__(self, config:TransformerConfig, side_dim:int, shared:bool):
     super().__init__(config)

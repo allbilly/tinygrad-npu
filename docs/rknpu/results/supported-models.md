@@ -803,7 +803,29 @@ So **one Gemma4 reference load per boot**: each run allocates 2.29 GB and does n
 second load cannot allocate. Any comparison that needs two reference loads (for example an
 `npu_decode off` arm to measure its host cost) needs a reboot between them.
 
-### The fast recipe's own per-kernel profile: the gap is attention, and it is 5.6 ms
+### Gemma4 decode: the fused attention is enabled, and it measures +6.5%
+
+The lever the fast-recipe profile identified is now in the tree: `Gemma4Block.decode_attention` is
+`_native_attention` (fused `attn.c`, local float4 accumulators, four-way pool split via
+`attn_native.SPLIT_DECODE`) instead of `None`. `supported()` already accepted the decode geometry
+(1 token, 8 heads, 1 kv head, 256 dim, 512 capacity), so the fused path was one class attribute away.
+
+Same-window A/B, two adjacent 3+3s, prefills matching so the windows are comparable:
+
+| arm | prefill (stabilised) | decode |
+| --- | --: | --: |
+| explicit masked path (`decode_attention = None`) | 605 ms | **9.88 tok/s** |
+| **fused (`_native_attention`)** | 606 ms | **10.52 tok/s** |
+
+**+6.5% decode at equal prefill.** The transfer supports it: CPU outside the fused calls fell from
+23.84 ms to **15.57 ms** in `fused_breakdown`, an 8.3 ms saving on a 94.5 ms step, and the instrumented
+attention class was 22.83 ms across 383 calls against the reference's 3.36 ms in 35.
+
+At the pinned ledger's 10.585 tok/s this is **11.27 tok/s (projected)** against RKLLM's 11.12 - the
+projection is labelled as such because the pinned 3+3 needs `prepare_clocks_rk3588.sh`; the measured
+evidence is the same-window pair above, +6.5% at equal prefill.
+
+### The fast recipe's own per-kernel profile: the gap is attention, and it is 5.6 ms### The fast recipe's own per-kernel profile: the gap is attention, and it is 5.6 ms
 
 The archive's profiled artefact was a slower recipe (117.46 ms/token). With a **patched copy outside the
 archives** (`/tmp/refprof`: `ONPU_REPLAY_PROFILE` -> 1 in `rockchip_options.py`, the `CALLS_OUT` write added
