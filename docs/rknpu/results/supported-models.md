@@ -1,6 +1,24 @@
 # The 12 benchmark models on this tree
 
-## The reference run live: Gemma4
+## DSOCR NPU prefill, two layers: a measured host-side regression
+
+With the `params[12]` oops fixed and the domain restored by the 17:35 reboot, the NPU expert plan was
+installed for **two** blocks (the layer-limit avoids holding 2.4 GB of CNA codes beside the 2.4 GB Q8 pack)
+and measured against the Q8 path in the same unpinned-clock window:
+
+| arm | prefill | decode | NPU time in prefill |
+| --- | --: | --: | --: |
+| Q8 expert path (baseline) | **3168 ms** | 32.31 tok/s | 0.1 s |
+| Q8 + NPU prefill on 2 of 12 blocks | **9626 ms** | 29.59 tok/s | **0.1 s** |
+
+The device time is identical, so the expert GEMM is not the cost: the NPU arm spends ~6.4 s of extra **host**
+time. That is the capture-fragmentation trap the tree already documents for per-call allocations
+(`Tensor(UOp.alloc(...))` inside a forward splits the capture into a segment per call). Until the plan's
+output is preallocated and the call is a single captured segment, the NPU prefill cannot be used, and the
+kernel-level 6.72 ms/768-pair figure must not be extrapolated to a row - the second time this exact
+multiplication has failed (the first was Gemma4's 1.16x K-shape).
+
+## The reference run live: Gemma4## The reference run live: Gemma4
 
 oNPU's server can run Gemma4 on this board - the GGUF is not in its registry, but
 `POST /api/models/import {"path": ...}` registers it and the ROCKCHIP load takes **353 s** (placement:

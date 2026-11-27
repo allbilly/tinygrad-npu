@@ -39,6 +39,12 @@ if ABLATE_Q8: sys.argv.remove("--ablate-q8")
 # `--npu-prefill` installs the NPU per-expert plan for the T>1 branch (decode keeps the Q8 CPU bodies).
 NPU_PREFILL = "--npu-prefill" in sys.argv
 if NPU_PREFILL: sys.argv.remove("--npu-prefill")
+# `--npu-prefill-layers N` installs the NPU expert plan for only N blocks, so its per-layer delta can be
+# measured without holding the full 2.4 GB of CNA codes next to the 2.4 GB Q8 pack.
+NPU_PREFILL_LAYERS = None
+if "--npu-prefill-layers" in sys.argv:
+  i = sys.argv.index("--npu-prefill-layers"); NPU_PREFILL_LAYERS = int(sys.argv[i + 1])
+  del sys.argv[i:i + 2]
 _orig_prepare = NL.prepare_linears
 
 
@@ -49,7 +55,7 @@ def _prepare(model, *a, **kw):
     if NPU_PREFILL:
       import npu_experts_prefill as NP
       from tinygrad.runtime.ops_rockchip import Device
-      n_npu = NP.install_npu_prefill(model, Device["ROCKCHIP"], 128)
+      n_npu = NP.install_npu_prefill(model, Device["ROCKCHIP"], 128, layers=NPU_PREFILL_LAYERS)
       print(f"[npu-prefill] installed {n_npu} layers", flush=True)
     from tinygrad import Tensor, dtypes
     if ABLATE_Q8:
