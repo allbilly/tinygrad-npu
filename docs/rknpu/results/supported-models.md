@@ -405,7 +405,55 @@ What it needs is phase timers inside the emitted C (quantise, cmd build, three s
 which do not exist yet. Until then the path is undiagnosed rather than blocked - and its budget is 484 ms
 per 6 layers against a measured 13 s, so the instrumentation is a research step, not a route to the row.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+## Three-way profile, Gemma4, one table
+
+Same board, same protocol where possible. `ours` is this tree; `oNPU` was run today through its own
+worker (`run_ref.py --profile`, load 306.9 s); `RKLLM` cannot run Gemma4 here at all (x86_64-only toolkit,
+no Gemma4 `.rkllm`), so its column is its published row and nothing more.
+
+| | ours | oNPU | RKLLM |
+| --- | --: | --: | --: |
+| **decode** | 10.585 tok/s (pinned ledger) / 9.84 today | **11.734 tok/s** (worker, today) | 11.12 (published) |
+| ms per token | 94.5 / 101.6 | **85.2** | 89.9 |
+| prefill TTFT | 593.85 ms (3+3) / 617 today | 99.83 ms at an 89-token prompt - **not comparable** | 599.06 ms |
+| memory | 2.293 GB packed | 2.293 GB packed (its own load reports 2,293,235,712) | 2498.70 MB |
+| **GEMM** | **89.81 ms**, 297 calls (72% of in-call time) | not separable | not available |
+| attention | 22.83 ms, 383 calls (18%) | CPU, 35 blocks | not available |
+| elementwise / norm | 11.01 ms, 441 calls (9%) | CPU, 71 norms | not available |
+| head (argmax) | 0.36 ms, 1 call | not separable | not available |
+| outside the emitted calls | 27.30 ms (instrumented variant) | not separable | not available |
+| **device (NPU)** | **86.02 ms** (`submit.user`, 297 submits) | not separable | not available |
+| **host (CPU)** | **23.84 ms** | not separable | not available |
+
+### Why two of the three columns stop at totals
+
+- **RKLLM has no per-kernel artefact.** A full search of `~/rkllm` finds `benchmark.md` (TTFT / Tokens/s /
+  memory) and converter logs; no profile, no per-op timing, and its toolkit ships `linux_x86_64` wheels
+  only, so it cannot be run on this board to produce one.
+- **oNPU's per-call dump does not fire on the Gemma4 path.** `ONPU_REPLAY_CALLS_OUT` is read inside
+  `NativeReplay` (`rockchip_replay.py:580`), but the Gemma4 decode wraps a `RockchipCapturedJit` and never
+  builds a `NativeReplay`, so `--profile` produces no file - and `run_ref.py`'s own docstring records that
+  `profile_ns` is collected but never printed. There is no other channel.
+
+### What the table does say, and it is the useful part
+
+**All three engines put the same work in the same place:** GEMM on the NPU, attention and every norm on
+the CPU (the reference's own load reports `fused_gelu_ffn_blocks 35` with SDK prefill, `cpu_attention_blocks
+35`, `cpu_norms 71`, `scalar_decode_loop`). So the 10-11% decode gap to the reference is **not** a placement
+difference - nothing is on the wrong engine in either tree. It is efficiency inside the same assignment:
+
+1. **GEMM is 72% of our in-call time** and runs at 89.6% of DDR for its shape mix (measured), with 11.58 ms
+   of the token spent in 297 submit latencies. That is where the 4.5 ms lives.
+2. **attention is 18%** (22.83 ms) and the reference also runs it on the CPU with 35 blocks, so it is
+   comparable work, not a missing optimisation - and its own fused alternative measured neutral here
+   (9.019 vs 9.012 ms).
+3. **elementwise is 9%**, dominated by two kernels that are serial by construction (`r_384_4` is a
+   reduction); only ~0.6 ms is available there.
+
+So the single place to look is the GEMM's per-call efficiency, and the single number that decides it is
+submits x 38.99 us against bytes / 94% of DDR.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,

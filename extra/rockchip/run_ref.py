@@ -50,8 +50,15 @@ def main() -> int:
                    "for ordinary readers, and the resulting spread of literacy reshaped religion, "
                    "science, and politics across Europe. Printers set each page by hand, one letter "
                    "at a time, and a single mistake could ruin an entire sheet. ") * 8
-        kv, _ = gguf_parse(args.model)
-        args.prompt = SimpleTokenizer.from_gguf_kv(kv).decode(SimpleTokenizer.from_gguf_kv(kv).encode(_PROMPT)[:128])
+        try:
+            kv, _ = gguf_parse(args.model)
+            tok = SimpleTokenizer.from_gguf_kv(kv)
+            args.prompt = tok.decode(tok.encode(_PROMPT)[:128])
+        except KeyError:
+            # Some GGUFs (Gemma4) carry no `tokenizer.ggml.pre`, so a tokenizer cannot be built here.
+            # The worker tokenises server-side and reports `prompt_tokens`; pass the text through and
+            # let the profile carry the real count rather than aborting before the run.
+            args.prompt = _PROMPT[:400]
 
     env = dict(os.environ)
     env.update(DEV="CPU", PYTHONPATH=os.pathsep.join([str(BACKEND), str(ONPU)]), DEBUG="0",
