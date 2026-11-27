@@ -264,7 +264,43 @@ The decode ledger's serial CPU classes were classified from their captured sourc
 So only ~0.6 ms of the CPU half is even available to a four-way split, which is below the run-to-run spread
 and cannot be verified in this board's clock state.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+## Gemma4: the weight stream itself, measured directly
+
+The 87%-of-DDR marginal in the cost model came from an end-to-end fit, never from a sweep. Measuring the
+stream directly (`extra/rockchip/bench_stream_bw.py`: one synthetic int8 weight, the same total bytes
+delivered as 1/3/6/12 fused calls, device time from `fused_stats[7]`, NPU and DDR clocks read after each
+arm) corrects it:
+
+| calls | n per call | device ms | GB/s | DDR clock during the arm | % of **that** DDR clock |
+| ---: | --: | --: | --: | --: | --: |
+| **1** | 12288 | 1.18 | **16.03** | 1.07 GHz | **94%** |
+| 3 | 4096 | 2.43 | 7.76 | 0.53 GHz | 92% |
+| 6 | 2048 | 2.61 | 7.24 | 1.00 GHz | 43% |
+| 12 | 1024 | 3.09 | 6.10 | 1.00 GHz | 36% |
+
+Two findings, one of which invalidates a number this document was quoting.
+
+**1. The stream reaches ~93% of DDR, not 87%.** At DDR 1.07 GHz (16.9 GB/s) the single call moves
+16.03 GB/s = 94%. The "47% of 33.79" that the raw table shows is an artefact of the DDR clock being at
+1068 MHz rather than 2112; normalised, the same kernel is at 94%. So 87% was the *effective* marginal of
+the fit (bytes plus 39 us per submit), not the achievable stream.
+
+**2. DDR does not hold its clock at these duty cycles.** The 3-call arm read **0.53 GHz** during
+measurement while its neighbours read 1.07 and 1.00 GHz. That is the governor, not the kernel: between
+bursts the memory controller drops to 528 MHz, and a decode step that alternates 85 ms of NPU with 10 ms
+of CPU gives it exactly that opportunity. This is the measured reason every number on this board moves
+between windows, and it is what `prepare_clocks_rk3588.sh` pins.
+
+**3. Splitting a call is strongly harmful, so the unsplit packing is correct.** 1.18 ms for one 12288-wide
+call against 2.43 ms for three 4096-wide ones - the same bytes, twice the device time. Fewer, larger calls
+are worth ~2x per byte at this size, which rules out any n-split granularity as a route to 94%.
+
+Implication for the row, with the stream at its measured 93-94%: 2.229 GB at 31.4 GB/s is 71.0 ms, plus
+11.58 ms of submit latency and 9.7 ms of CPU is **92.3 ms = 10.8 tok/s**; reaching 11.12 needs ~94-96% of
+DDR *and* the submit count near its 250 floor. The row is decided by one to two points of stream
+efficiency and ~45 submits, both marginal - and both now measured rather than modelled.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
