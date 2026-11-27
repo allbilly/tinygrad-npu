@@ -1283,12 +1283,25 @@ classes above:
 
 | class | ms | headroom measured | best case |
 | --- | --: | --- | --- |
-| fused Linears | 379.78 | gate/up already 1.49 TFLOP/s; the only re-shapeable class (down) is 1.176x = 6 ms; the 1.93 TFLOP/s best shape applies to down only | -6 ms |
+| fused Linears | 379.78 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
 | attention | 93.24 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
 | other kernels | 157.56 | swiglu is exp-bound on the native vector path, lm_head at 91% of DDR | -0 |
 | outside `run_linear` | 10.01 | whole class | -10 ms |
 
-Even taking every optimistic column at once (6 + 46.6 + 10) leaves ~52 ms of the 114.8 ms, and the 46.6
+Direct timing of the shapes themselves (bare `int8_task_plan`, three cores, pinned clocks):
+
+| shape | parts | ms | TFLOP/s |
+| --- | --- | --: | --: |
+| m=128 n=12288 k=1536 (gate/up as run) | 3 x 4096 | 2.451 | 1.97 |
+| m=128 n=6144 k=1536 (half width) | 3 x 2048 | 1.058 | **2.28** |
+| m=128 n=1536 k=2048 | 3 x 512 | 0.469 | 1.72 |
+
+So the device has 1.16x headroom on this class via **2048-wide column parts** (two tiles of 6144 over the
+three cores, six tasks) - ~18 ms of the 114.8 ms gap, and it needs `len(_cols) > 1`, which the 12288-wide
+fused gate/up does not currently produce. The SDK k=1536 path does not apply either: its qualified widths
+are 4096/1888/1856, not 12288.
+
+Even taking every optimistic column at once (18 + 46.6 + 10) leaves ~40 ms of the 114.8 ms, and the 46.6
 requires a 2x attention kernel that the fp32 peak says is not available. Gemma4 is therefore not closable
 by class-level kernel work: it needs a different GEMM recipe (fp16 or SDK-qualified prefill shapes) or
 fewer calls per forward, both structural.
