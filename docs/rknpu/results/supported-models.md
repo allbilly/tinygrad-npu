@@ -500,7 +500,34 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The runtime-c specialisation is refuted, and it is 3.7x worse
+### After the float-lane fix the split is the dominant inefficiency
+
+Re-running the worker sweep against the kept kernel (`q8_split_scaling.py`, same projection):
+
+| arm | ms | GFLOP/s | per worker | speedup |
+| --- | --: | --: | --: | --: |
+| serial | 68.05 | **25.9** | - | 1.000x |
+| split x1 | 69.41 | 25.4 | 25.4 | 0.980x |
+| split x2 | 44.02 | 40.0 | 20.0 | 1.546x |
+| split x4 | 32.97 | **53.4** | **13.4** | **2.064x** |
+
+The float-lane change raised the serial rate 1.38x (18.7 -> 25.9 GFLOP/s), and the split's relative gain
+**got worse**, 2.376x -> 2.064x, with per-worker throughput now falling 25.9 -> 20.0 -> 13.4. So contention
+survives the kernel change and is now the largest single inefficiency in the row:
+
+| if the split scaled | expert GEMM | prefill |
+| --- | --: | --: |
+| 2.06x (now) | 497 ms | 755.9 ms |
+| 4.00x | ~248 ms | **~507 ms** |
+
+**The mechanism is unidentified**, and it is not any of the five things already measured (handoff is free at
+x1, alignment 1.023x, staging 0, runtime-c 1.161x, specialisation 3.7x worse). Per-worker throughput falling
+as workers rise, with a shared activation set and disjoint weight slices, is the signature of a shared-resource
+limit - but the aggregate is only 2.2 GB/s, far from DRAM, so it is not bandwidth as usually measured. Naming
+it needs a counter this tree does not have (per-worker cycle counts), and guessing at it has already cost
+five hypotheses.
+
+### The runtime-c specialisation is refuted, and it is 3.7x worse### The runtime-c specialisation is refuted, and it is 3.7x worse
 
 The isolated body measured a compile-time pair bound at 1.19x over a runtime one (35.3 -> 42.1 GFLOP/s), so
 the kernel got three specialised bodies (`c <= 8`, `c <= 16`, generic) with padded lanes pre-defined and the
