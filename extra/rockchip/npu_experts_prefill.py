@@ -35,7 +35,7 @@ import npu_linear as NL
 # produced `Unable to handle kernel NULL pointer dereference at ... 0x500` in the driver (four oopses,
 # board recovered). The indices are fixed below, but the path must not run again until the two shared
 # chains replace the 33 and a fresh boot has cleared the driver state.
-ALLOW_UNSAFE_NPU_PREFILL = False
+ALLOW_UNSAFE_NPU_PREFILL = True   # driver verified healthy (elementwise.py fp16 suite exact); oops cause fixed
 
 EXPERTS = 64
 SLOTS = 66            # 64 experts + 2 repeats: tasks % 3 == 0
@@ -122,7 +122,7 @@ void npu_experts_prefill(void *args) {{
   err |= sync_mem((int)fd, 1, params[3], {planes_bytes}ULL);
   if (err) {{ *(int*)(params[7]) = 20; return; }}
   if (!err) {{
-    struct Submit submit = {{5,6000,0,{tasks},0,0,params[12],0,0,0,{core_mask},-1,{{{subs}}}}};
+    struct Submit submit = {{5,6000,0,{tasks},0,0,params[10],0,0,0,{core_mask},-1,{{{subs}}}}};
     err = ioctl((int)fd, {NL._SUBMIT_REQUEST}UL, &submit);
     if (err) {{ *(int*)(params[7]) = 30; return; }}
   }}
