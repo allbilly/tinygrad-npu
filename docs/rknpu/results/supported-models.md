@@ -1278,6 +1278,21 @@ host work is **27.4 ms over 297 calls (4% of the wall)** - consistent with the 2
 loops. Prefill is therefore 59% fused Linears at the device's efficiency (gate/up 1.49 TFLOP/s), 15%
 attention, 25% other kernels; there is no cheap host or batching lever.
 
+**Why no class yields the Gemma4 gap.** The gap to the reference is 114.8 ms (593.85 vs 479.08). Against the
+classes above:
+
+| class | ms | headroom measured | best case |
+| --- | --: | --- | --- |
+| fused Linears | 379.78 | gate/up already 1.49 TFLOP/s; the only re-shapeable class (down) is 1.176x = 6 ms; the 1.93 TFLOP/s best shape applies to down only | -6 ms |
+| attention | 93.24 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
+| other kernels | 157.56 | swiglu is exp-bound on the native vector path, lm_head at 91% of DDR | -0 |
+| outside `run_linear` | 10.01 | whole class | -10 ms |
+
+Even taking every optimistic column at once (6 + 46.6 + 10) leaves ~52 ms of the 114.8 ms, and the 46.6
+requires a 2x attention kernel that the fp32 peak says is not available. Gemma4 is therefore not closable
+by class-level kernel work: it needs a different GEMM recipe (fp16 or SDK-qualified prefill shapes) or
+fewer calls per forward, both structural.
+
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
 The decode step is 38.15 ms for 26.21 tok/s and the reference is 36.98, so 1.17 ms is missing. Measured,
