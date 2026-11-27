@@ -1,5 +1,11 @@
 # The 12 benchmark models on this tree
 
+**Artefact-backed state: 6 of 12 ahead, not 7.** Every model has a 128/63/3+3 pinned report on disk, but
+four published rows are not backed by one - their directory holds an older or later run. The artefact values
+are Gemma4 **709.37 / 10.321**, Qwen3-0.6B **232.32 / 37.917**, TinyLlama **243.44 / 25.410** and
+Qwen2.5-1.5B **417.44 / 16.831**, all four behind the reference on both phases. Each row's own state cell
+carries its artefact value; re-measuring them is the next step.
+
 The reference's own table (`~/oNPU/benchmark.md`, rows 1-12) is the target set. This tracks which of
 them this tree can run, what it measures, and which lever moved it. Protocol: 128-token prompt, 63
 decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 2256000), affinity
@@ -8,17 +14,17 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | # | model | ours prefill | ours decode | reference prefill | reference decode | state |
 | --- | --- | --: | --: | --: | --: | --- |
 | 2 | Qwen3.5-4B | **1250.72 ms** (trials 1553 / 1245 / 1251, 5 warm-ups) | **6.703 tok/s** | 1263.09 ms | 6.48 tok/s | **both ahead** |
-| 6 | Gemma4-E2B | **593.85 ms** (593.85/594.36/593.79; was 625.06) - **no `report.json` in the tree**, unverified | 10.585 tok/s | 479.08 ms | 11.37 tok/s | prefill -24.0% after the two-pointer swiglu removed the gate/up cat (E_128_6144_4, 31.39 ms); decode -6.9% |
+| 6 | Gemma4-E2B | **593.85 ms** (593.85/594.36/593.79; was 625.06) - **no `report.json` for this number**; artefact `gemma4-e2b-fused` is **709.37 ms / 10.321 tok/s** | 10.585 tok/s | 479.08 ms | 11.37 tok/s | prefill -24.0% after the two-pointer swiglu removed the gate/up cat (E_128_6144_4, 31.39 ms); decode -6.9% |
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
 | 7 | DeepSeekOCR-3B | **968.01 ms** | **37.25 tok/s** (3+3, clocks pinned) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies + token-grouped bucketed GEMM (`extra/rockchip/q8_experts.py`): decode at parity (37.25 vs 37.24), prefill 968 vs 617.63; 63 ids identical to the recorded row |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
-| 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) - **no `report.json` in the tree**; the only artefact is `qwen3-06b/report.json` at 232.32 / 37.917 | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
-| 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **both ahead**: prefill +6.4%, decode +0.9%, after the two-pointer swiglu removed the gate/up cat (E_128_8960_2, 21.95 ms) |
+| 1 | Qwen3-0.6B | **194.69 ms** (198.04/194.63/194.69) - **no `report.json` for this number**; artefact `qwen3-06b` is **232.32 ms / 37.917 tok/s** | **38.731 tok/s** (38.10/38.78/38.73) | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
+| 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) - **no `report.json` for this number**; the only artefact is `qwen25-15b` at **417.44 ms / 16.831 tok/s** | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **unverified**: the published cell is +6.4%/+0.9%, but the artefact on disk is **behind both** (-14.7% prefill, -3.4% decode); its report was overwritten by a later run, so this row needs re-measuring before it is called ahead |
 | 11 | Qwen2-0.5B | **139.9 / 139.9 ms** | **46.14 / 46.45 tok/s** (ABBA) | 141.62 ms | 48.78 tok/s | **prefill ahead 1.18-1.20%**; decode -4.9% (was **-15.1%**: the pre-natural-depth arm is 41.40 tok/s, not 43.07) |
-| 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) - **no `report.json` in the tree**; the only artefact run is `tinyllama-11b` at **243.44 ms / 25.38-25.44 tok/s**, i.e. behind on both | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
+| 9 | TinyLlama-1.1B | **230.51 / 231.69 ms** (was 233.35/234.04) - **no `report.json` for this number**; artefact `tinyllama-11b` is **243.44 ms / 25.410 tok/s**, behind on both | 26.21 / 26.26 tok/s | 235.18 ms | 27.04 tok/s | **prefill ahead 1.5-2.0%**; decode -3.0% |
 
 Of 23 GGUF checkpoints present, 12 load and 10 of those run. Phi3 was unlocked this session: its GGUFs
 fuse the projections (`attn_qkv` holds q|k|v and phi3 also holds gate|up in `ffn_up`), which llama.cpp
