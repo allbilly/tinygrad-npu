@@ -475,7 +475,34 @@ before any further 6-block run.
 This also explains why the 2-block arm read 9.6 s against a 3.2 s CPU baseline: the NPU path is doing
 ~1000x the necessary work per submit, so more layers only add more of the same.
 
-### DSOCR NPU prefill: root cause is a per-task geometry over the CBUF limit
+### The reference solves this in user space, and its engine is archived in this tree
+
+No root is needed and none should have been asked for: RKLLM and oNPU both reach their numbers from user
+space, and the reference's DSOCR expert prefill is its own code, which is **already archived here** under
+`docs/rknpu/results/ref-kernels-all/py/`:
+
+| module | lines | what it is |
+| --- | --: | --- |
+| `rockchip_npu_experts.py` | **166** | `NPUExperts(gate, up, down, topk)` - `.prepare()`, `.gate_up()`, `.down()`, plus `route_map()`; the compact/routed engine |
+| `rockchip_bucketed_int8.py` | 122 | dynamic per-expert row counts, fixed row capacity |
+| `rockchip_routed_int8.py` | 110 | routed decode, immutable expert atlas |
+
+Its own documentation also sets expectations honestly (`bucketed_experts.md`): the dynamic expert path
+measures **0.925x balanced, 1.188x skewed, 0.852x mixed** against a fixed NPU shape, "dynamic NPU work alone
+does not consistently improve the pipeline", and **"768 routed rows currently use 8,192 reserved rows"** -
+10.7x reservation waste, with compact row storage named as the next target. Two details of its design differ
+from `npu_experts_prefill.py` and are worth noting: experts are distributed **by active ordinal** so sparse
+routes balance across three cores, and **fewer than three active experts use one core** - my version always
+submits 66 tasks over three cores.
+
+**Porting it is a real port, not a swap**: `rockchip_npu_experts.py` imports `rockchip_cpu._renderer`,
+`rockchip_routed_int8`, `rockchip_bucketed_int8` and (transitively) `rockchip_int8`, and none of the four
+exists in this tree - `rockchip_cpu.py` and `rockchip_int8.py` are the reference's own CPU-kernel library and
+INT8 register recipe, where this tree uses `ops_rockchip._int8_matmul_body`. So the next step is four files
+plus a `configure(model, enabled=True)` wiring at the MoE forward, replacing `npu_experts_prefill.py` as the
+DSOCR expert path rather than debugging it further.
+
+### DSOCR NPU prefill: root cause is a per-task geometry over the CBUF limit### DSOCR NPU prefill: root cause is a per-task geometry over the CBUF limit
 
 The driver log names the failure rather than the timing:
 
