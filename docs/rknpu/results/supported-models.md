@@ -1317,6 +1317,19 @@ two-piece 595 ms (10.57)** - neutral to worse, i.e. the 1.16x did **not** transf
 edits were reverted; the two latent defects above are worth knowing for anyone who needs the fused-cols
 path at 128 rows.
 
+**An fp16 prefill body is not available for this shape, by the recipe's own bound.** The tree's notes record
+fp16 prefill wins across five models, but those are the **attention** kernel (`fp32 ms` against `fp16 ms` in
+the attn-port table), not a GEMM. For a GEMM the limits are:
+
+| body | rows per task at k=1536 | reason |
+| --- | --: | --- |
+| int8 | **128** | `m<=128` at k<=2048, `n<=4096` per part |
+| fp16 | **42** | `banks = ceil(m*k*2/32768) <= 4` -> `m*k <= 65536` |
+
+Checked by construction: `_matmul_body(43, 4096, 1536, ...)` is refused, `42` is accepted. Covering the same
+128 rows therefore needs four row chunks (42+42+42+2), i.e. 4x the tasks, on top of fp16's two bytes per
+weight and roughly half the per-byte throughput. fp16 cannot win a prefill GEMM on this part.
+
 Even taking every optimistic column at once (18 + 46.6 + 10) leaves ~40 ms of the 114.8 ms, and the 46.6
 requires a 2x attention kernel that the fp32 peak says is not available. Gemma4 is therefore not closable
 by class-level kernel work: it needs a different GEMM recipe (fp16 or SDK-qualified prefill shapes) or
