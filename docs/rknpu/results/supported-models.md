@@ -1477,7 +1477,35 @@ opposite of the published comparison. Caveat: the two arms are not from one wind
 row and the live arm ran with `ondemand` governors - so the decode margin needs a same-window pair to be
 conclusive. What the measurement does settle is that 16.08 is not the target; 15.272 is.
 
-## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
+## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21
+
+The kept changes (float-lane accumulators, prefetch, gate/up hoist, frame cleanup) measured on the same
+protocol that produced the published 968.01 row - `bench_dsocr_npu.py --q8-experts --npu --prompt 128
+--gen 64 --context 512 --warmups 3 --runs 3`, affinity `[4,5,6,7]`, NPU 1 GHz:
+
+| trial | TTFT | decode |
+| --- | --: | --: |
+| 1 | 648.4 ms | 35.58 tok/s |
+| 2 | 650.0 ms | 36.09 |
+| 3 | 649.6 ms | 35.69 |
+| **median** | **649.6 ms** | **35.69** |
+
+Artefact: `docs/rknpu/results/dsocr-kept-3plus3/report.json`.
+
+| | prefill | vs RKLLM 701.21 | vs oNPU 617.63 |
+| --- | --: | --: | --: |
+| before | 968.01 ms | **-38%** | -57% |
+| **now** | **649.6 ms** | **+7.3% (ahead)** | -5.2% |
+
+So **DSOCR now beats RKLLM on both phases** - prefill 649.6 vs 701.21 and decode 35.69 vs 31.60 - and is
+5.2% behind oNPU on prefill. It is the second of the two problem rows to be closed, and the first on a full
+3+3 artefact rather than an instrumented ledger.
+
+Note the instrumented sites ledger read 749.1 ms for the same code: it never pins affinity (the bench
+pins to cores 4-7 and imports `decode_measure`), so an unpinned instrument overstates this row by 15%.
+That is the same blind spot `M356` recorded for the split probe, now measured on the row itself.
+
+## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
