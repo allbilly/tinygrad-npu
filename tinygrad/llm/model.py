@@ -1,5 +1,6 @@
 from __future__ import annotations
 import enum, functools, itertools, json, math, pathlib, re
+import numpy as np
 from dataclasses import dataclass, replace
 from typing import Callable
 from tinygrad import Tensor, nn, UOp, TinyJit, getenv, function, dtypes, Device
@@ -481,6 +482,29 @@ class FFNBlock:
       if gating == ExpertGating.SOFTMAX_WEIGHT: probs = probs.softmax(-1)
       if normalize_topk: probs = probs / probs.sum(axis=-1, keepdim=True)
       probs = probs * self.config.routed_scaling_factor
+      # DeepSeekOCR prefill: the six experts on the NPU, one submit per projection, `m` per expert from a
+      # template table (extra/rockchip/npu_experts_prefill.py). Graph op, so the capture re-executes it.
+      if (npu := getattr(self, "_npu_prefill", None)) is not None and x.shape[1] > 1:
+        from npu_experts_prefill import route
+        g_plan, u_plan, d_plan = npu
+        T, topk, dim, w_ff = x.shape[1], self.config.num_experts_per_tok, self.config.dim, self.config.hidden_dim
+        pairs = T * topk
+        sel_flat = sel.reshape(pairs).cast("int32").contiguous()
+        slots, counts = route(sel_flat)
+        xf = x.reshape(T, dim)
+        rm_gu = Tensor((np.arange(pairs, dtype=np.int32) // topk)).contiguous()
+        g = g_plan.call_graph(xf, rm_gu, slots, counts).reshape(1, T, topk, -1)
+        u = u_plan.call_graph(xf, rm_gu, slots, counts).reshape(1, T, topk, -1)
+        act = gated_activation(g, u, self.config)
+        rm_d = Tensor(np.arange(pairs, dtype=np.int32)).contiguous()
+        d = d_plan.call_graph(act.reshape(pairs, w_ff), rm_d, slots, counts).reshape(1, T, topk, dim)
+        out = (d * probs.unsqueeze(-1)).sum(axis=-2)
+        if self.config.expert_latent_dim: out = self.ffn_routed_up(self.ffn_routed_norm(out))
+        if hasattr(self, 'ffn_gate_shexp'):
+          shexp = self.ffn_down_shexp(gated_activation(self.ffn_gate_shexp(x), self.ffn_up_shexp(x), self.config).contiguous())
+          if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
+          out = out + shexp
+        return out
       # DeepSeekOCR: the six experts' three projections as packed-Q8 CPU bodies
       # (extra/rockchip/q8_experts.py). `sel` order is used directly here - unlike the NPU plan, which
       # reads the rank array - because this kernel is handed the ids it must gather.

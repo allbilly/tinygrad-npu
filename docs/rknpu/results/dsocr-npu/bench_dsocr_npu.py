@@ -36,6 +36,9 @@ if Q8_EXPERTS: sys.argv.remove("--q8-experts")
 # warm TTFT is the floor the expert work sits on. Diagnostic only: the model's values are not its own.
 ABLATE_Q8 = "--ablate-q8" in sys.argv
 if ABLATE_Q8: sys.argv.remove("--ablate-q8")
+# `--npu-prefill` installs the NPU per-expert plan for the T>1 branch (decode keeps the Q8 CPU bodies).
+NPU_PREFILL = "--npu-prefill" in sys.argv
+if NPU_PREFILL: sys.argv.remove("--npu-prefill")
 _orig_prepare = NL.prepare_linears
 
 
@@ -43,6 +46,11 @@ def _prepare(model, *a, **kw):
   result = _orig_prepare(model, *a, **kw)
   if Q8_EXPERTS and any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
     import q8_experts
+    if NPU_PREFILL:
+      import npu_experts_prefill as NP
+      from tinygrad.runtime.ops_rockchip import Device
+      n_npu = NP.install_npu_prefill(model, Device["ROCKCHIP"], 128)
+      print(f"[npu-prefill] installed {n_npu} layers", flush=True)
     from tinygrad import Tensor, dtypes
     if ABLATE_Q8:
       def _zero(self, sel, x):

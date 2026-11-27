@@ -19,12 +19,13 @@ Geometry, derived rather than assumed:
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from tinygrad import Tensor, dtypes
+from tinygrad import Context, Tensor, dtypes
 from tinygrad.helpers import round_up
+from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _int8_matmul_body, Device, int8_task_plan_multi
 import npu_linear as NL
@@ -61,9 +62,8 @@ void npu_experts_prefill(void *args) {{
   const int *slots = *((const int**)args + 3);
   const int *counts = *((const int**)args + 4);
   const U64 *tmpl = *((const U64**)args + 5);
-  const U8 *codes = *((const U8**)args + 6);
-  const float *wsc = *((const float**)args + 7);
-  const U64 *params = *((const U64**)args + 8);
+  const float *wsc = *((const float**)args + 6);
+  const U64 *params = *((const U64**)args + 7);
   const U64 fd = params[6];
   float *xs = (float*)params[0];
   I8 *pc = (I8*)(params[0] + {header});
@@ -203,21 +203,63 @@ class NpuPrefillPlan:
     self._lib.npu_experts_prefill.restype = None
     return self._lib
 
+  def program(self) -> UOp:
+    """The same call as a PROGRAM UOp, so it executes at realize time inside a captured forward.
+
+    `moe_npu.program()` is the reference construction: placeholders for every input, a sink, the source
+    and the compiled binary. Touching a buffer inside `_feed_forward` during capture raises `usage of
+    device CPU disallowed`, which is why the eager `call` cannot be used there.
+    """
+    if getattr(self, "_program", None) is None:
+      n, k, pairs, tokens = self.n, self.padded, self.pairs, self.tokens
+      out = UOp.placeholder((pairs * n,), dtypes.float, 0)
+      inp = UOp.placeholder((tokens * k,), dtypes.float, 1)
+      rm = UOp.placeholder((pairs,), dtypes.int32, 2)
+      sl = UOp.placeholder((pairs,), dtypes.int32, 3)
+      co = UOp.placeholder((EXPERTS,), dtypes.int32, 4)
+      tm = UOp.placeholder((tokens * BODY,), dtypes.uint64, 5)
+      ws = UOp.placeholder((EXPERTS * n,), dtypes.float, 6)
+      pp = UOp.placeholder((16,), dtypes.uint64, 7)
+      sink = UOp.sink(out, inp, rm, sl, co, tm, ws, pp,
+                      arg=KernelInfo(f"npu_experts_prefill_{n}_{k}_{pairs}"))
+      renderer = NL._cpu_renderer()
+      info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3, 4, 5, 6, 7))
+      with Context(ALLOW_DEVICE_USAGE=1):
+        binary = renderer.compiler.compile_cached(self.src)
+      self._program = UOp(Ops.PROGRAM, arg=info, src=(
+        sink, UOp(Ops.LINEAR, src=(out, inp, rm, sl, co, tm, ws, pp)),
+        UOp(Ops.SOURCE, arg=self.src), UOp(Ops.BINARY, arg=binary)))
+      self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
+    return self._program
+
+  def call_graph(self, x: Tensor, rowmap: Tensor, slots: Tensor, counts: Tensor) -> Tensor:
+    """Run inside the graph: the result is a Tensor the capture re-executes."""
+    prog = self.program()
+    assert slots.shape[0] == self.pairs, f"plan built for {self.pairs} pairs, got {slots.shape[0]}"
+    out = Tensor(UOp.alloc((self.pairs * self.n,), dtypes.float, device=x.device, bind_on_realize=True))
+    call = prog.call(out.uop, x.uop, rowmap.uop, slots.uop, counts.uop, self.tmpl.uop,
+                     self.wsc.uop, self._params_uop)
+    return Tensor(out.uop.after(call)).reshape(self.pairs, self.n)
+
   def prime(self, x: Tensor, rowmap: Tensor, slots: Tensor, counts: Tensor, out: Tensor) -> None:
     """Settle a fresh chain: its first submit faults (status=30, one driver soft reset) and the second
     works. Measured with two chains alternating: after one priming pass every later submit is clean,
     including across chains. Costs one soft reset per chain per process."""
-    try: self.call(x, rowmap, slots, counts, out)
-    except RuntimeError: pass
-    self.call(x, rowmap, slots, counts, out)
+    for attempt in range(6):
+      try:
+        self.call(x, rowmap, slots, counts, out)
+        self.prime_attempts = attempt + 1
+        return
+      except RuntimeError:
+        continue
+    raise RuntimeError("npu_experts_prefill chain did not settle after 6 priming submits")
 
   def call(self, x: Tensor, rowmap: Tensor, slots: Tensor, counts: Tensor, out: Tensor):
     """x (R,k) float, rowmap/slots (P,) int32, counts (64,) int32, out (P*n,) float. Device buffers."""
     if self._lib is None: self.compile()
-    args = (ctypes.c_void_p * 9)(self._cpu_addr(out), self._cpu_addr(x),
+    args = (ctypes.c_void_p * 8)(self._cpu_addr(out), self._cpu_addr(x),
                                  self._cpu_addr(rowmap), self._cpu_addr(slots), self._cpu_addr(counts),
-                                 self._cpu_addr(self.tmpl), self.codes.uop.buffer._buf.dma,
-                                 self.wsc_addr(), ctypes.addressof(self.params))
+                                 self._cpu_addr(self.tmpl), self.wsc_addr(), ctypes.addressof(self.params))
     self._lib.npu_experts_prefill(ctypes.c_void_p(ctypes.addressof(args)))
     if self.status.value:
       raise RuntimeError(f"npu_experts_prefill failed status={self.status.value}")
@@ -250,6 +292,7 @@ def install_npu_prefill(model, dev: Device, tokens: int, layers: int | None = No
         co_np = np.zeros(64, np.int32); co_np[0] = min(plan.pairs, tokens); co = Tensor(co_np).realize()
         out = Tensor.empty(plan.pairs * n, dtype=dtypes.float).realize()
         plan.prime(x, rm, sl, co, out)
+      plan.program()      # build now: realizing the params tensor is forbidden inside a capture
       row.append(plan)
     blk._npu_prefill = tuple(row)
     count += 1

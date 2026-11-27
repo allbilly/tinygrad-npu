@@ -414,10 +414,18 @@ shapes (896x1280 and 1280x896) alternate for as many rounds as tested, each writ
 process**: 2.036e-02 / 2.74 ms (48 pairs), 2.643e-02 / 6.72 ms (768 pairs), 3.736e-02 / 6.16 ms (down).
 `NpuPrefillPlan.prime()` is that pass; it costs one soft reset per chain per process.
 
-**The model hook cannot be a host call.** `_feed_forward` runs inside the JIT capture, where touching a
-buffer raises `usage of device CPU disallowed`, so the NPU experts have to be a PROGRAM UOp with the
-plan's parameters as an input - exactly the shape of `moe_npu.program()`. That program plus the
-per-layer params tensor is the remaining wiring step.
+**The model hook is a PROGRAM now, and it runs - but its output is wrong.** `NpuPrefillPlan.program()`
+is the `moe_npu.program()` construction (placeholders for out/x/rowmap/slots/counts/templates/wsc/
+params, the compiled binary, a per-plan params tensor built at install). Two things had to be true and
+are: the params tensor is realized at install (not inside the capture), and no ROCKCHIP buffer rides as
+a program argument - the weight codes' device address lives in `params[15]`, because a CPU program
+asked to take a device buffer raises `need map`. With `--npu-prefill` the model prefills through it.
+
+It is **not valid**: an 8-token prefill returns token 46292 where the Q8 path returns 160, so something
+between the kernel-level gate (which passes at 2.0-2.6e-2) and the model differs. The hook is opt-in
+(`blk._npu_prefill` exists only when `install_npu_prefill` ran) and the default path is unchanged. The
+next step is the one this project always uses: compute the NPU plan and the Q8 grouped body on the same
+`x` inside `_feed_forward` and diff them there, rather than reasoning from the standalone gate.
 
 **A single shape-agnostic chain was attempted and wedges the NPU.** The chain is shape-independent in
 principle (body length 108, link words and task descriptors depend only on that), so one plan was made
