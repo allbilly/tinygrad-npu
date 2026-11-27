@@ -17,6 +17,9 @@ if MODE != "decode-nothreads":
     import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.install()
+# The docstring's premise: one emitted call per C segment. It was never set here, so the tool measured
+# 16 segment groups and attributed every call inside a group to one name.
+RC.MAX_CALLS_PER_SEG = 1
 from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
@@ -24,11 +27,16 @@ from tinygrad.llm.tokenizer import SimpleTokenizer
 from tinygrad.uop.ops import UOp
 import npu_linear as NL
 
-CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
+# argv: [mode] [checkpoint] [output name] - defaults keep the Qwen3.5-4B table this tool was written
+# for. The per-model table is what `attr_fused_phases.py` needs to split fused vs non-fused vs outside.
+CKPT = sys.argv[2] if len(sys.argv) > 2 else "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
+OUT_NAME = sys.argv[3] if len(sys.argv) > 3 else "inmodel_by_name.json"
 PROMPT = ("The history of the printing press begins with movable type in East Asia. " * 12)
 kv, _ = gguf_parse(CKPT)
-tok = SimpleTokenizer.from_gguf_kv(kv)
-ids = tok.encode(PROMPT)[:128]
+try:
+  ids = SimpleTokenizer.from_gguf_kv(kv).encode(PROMPT)[:128]
+except KeyError:      # some GGUFs (Gemma4) carry no `tokenizer.ggml.pre`; only the shapes matter here
+  ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(127)]
 model, _ = Transformer.from_gguf(CKPT, max_context=160)
 NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
 pt = Tensor(ids, dtype="int32").reshape(1, 128)
@@ -80,7 +88,7 @@ import json
 out = pathlib.Path(__file__).resolve().parent.parent.parent / "docs/rknpu/results/attr-by-name"
 out.mkdir(parents=True, exist_ok=True)
 lin = sum(ms for name, ms in per.items() if name.startswith("rockchip_linear"))
-(out / "inmodel_by_name.json").write_text(json.dumps({
+(out / OUT_NAME).write_text(json.dumps({
     "wall_ms": wall, "segments_c_ms": RC.stats["c_ms"], "segments": RC.stats["segs"],
     "total_by_name_ms": total, "outside_run_linear_ms": wall - total,
     "fused_linear_ms": lin,
@@ -88,4 +96,4 @@ lin = sum(ms for name, ms in per.items() if name.startswith("rockchip_linear"))
     "non_linear_ms": total - lin,
     "by_name": {n: {"ms": round(ms, 3), "calls": cnt[n]} for n, ms in per.most_common()},
 }, indent=1))
-print(f"wrote {out/'inmodel_by_name.json'}")
+print(f"wrote {out/OUT_NAME}")

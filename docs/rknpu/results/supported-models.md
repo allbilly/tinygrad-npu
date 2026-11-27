@@ -1254,8 +1254,29 @@ Two measurements price it, and they point away from the GEMM:
 Re-tiling down so the K tiles are 2048 deep (m=128, which the recipe allows at k<=2048) was measured
 before changing any code: the same MACs run **1.176x** faster (`0.491 -> 0.418 ms`, 1.93 TFLOP/s), which
 across 82 calls is ~6 ms of the 606 - 1%. The extra tiles cost more than that in submit fixed cost, so
-it is not a lever. The remaining ~16% is the per-call host sequence, which is architectural (the fused
-call quantises, syncs, submits, syncs and dequantises per Linear).
+it is not a lever.
+
+**The per-call host hypothesis is measured and dead.** The `sync_mem` pair was the candidate; timed
+directly on this board it is 7.9 us for a 0.25 MB payload and 13.7 us for a 0.5 MB plane (140.6 us for
+6 MB, 44.8 GB/s), i.e. ~20 us per down call against the 0.87 ms the subtraction suggested. Batching or
+dropping it is worth <=2% of the class.
+
+A valid in-model by-name table (`attr_by_name.py prefill <gemma4> inmodel_by_name_gemma4.json`, now with
+`MAX_CALLS_PER_SEG = 1` actually set - without it the tool measured 16 segment groups and attributed
+every call in a group to one name, which is what produced the bogus 224 ms 'outside' figure):
+
+| class | ms | calls |
+| --- | --: | --: |
+| fused Linears | **379.78** | 297 |
+| attention | 93.24 | |
+| all other kernels | 157.56 | |
+| outside `run_linear` | 10.01 | |
+| wall | 640.58 | |
+
+The fused counters from the same prefill account for 352.35 ms inside those calls, so the uncounted
+host work is **27.4 ms over 297 calls (4% of the wall)** - consistent with the 20 us of syncs plus the
+loops. Prefill is therefore 59% fused Linears at the device's efficiency (gate/up 1.49 TFLOP/s), 15%
+attention, 25% other kernels; there is no cheap host or batching lever.
 
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
