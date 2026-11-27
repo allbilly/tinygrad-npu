@@ -175,7 +175,37 @@ Those three account for 4.75 ms of waste, i.e. the whole gap - but removing it m
 activations on-device between ops (the reference's fused norm/quant chains) or moving the two smallest
 onto the CPU, which changes the packing rule for every model and would need all 12 rows re-measured.
 
-## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
+### The offload experiment: the device lever is real, the CPU replacement is not
+
+The model above says the two sub-0.5 MB Linears cost 39 us of latency each and stream at 22%/34% of DDR,
+so leaving them on the CPU should remove 70 submits. Measured directly (`MIN_PACK_BYTES = 1 MiB`, then
+reverted):
+
+| | baseline | two small Linears on CPU | delta |
+| --- | --: | --: | --: |
+| submits per token | 297 | **227** | -70 |
+| device (`submit.user`) | 86.86 ms | **79.84 ms** | **-7.02 ms** |
+| CPU outside the fused calls | 24.00 ms | **55.10 ms** | **+31.10 ms** |
+| wall | 114.62 ms | **138.21 ms** | +23.59 ms |
+| rate | 8.73 tok/s | **7.24 tok/s** | **-17%** |
+
+The device half behaved exactly as predicted - 70 x 38.99 us of latency plus 4.2 ms of low-efficiency
+streaming is 6.9 ms against 7.02 measured - so the cost model and the lever are both confirmed.
+
+**The CPU half is what fails.** The replacement reads 55 MB per token (two f16 weights per block) in
+31 ms, i.e. **1.8 GB/s, about 20x off DDR**. tinygrad's generated GEMV for a (1,1536)x(1536,256) f16
+product is scalar, so the offload trades 7 ms of NPU time for 31 ms of CPU time and is reverted.
+
+Two ways to collect the 7 ms, both requiring work that does not exist yet:
+
+1. **An int8 CPU GEMV over the packed layout.** `q8_experts.py` already carries the `vdotq_s32` pattern
+   for a (pairs, n, k) expert tensor; the same body for one Linear reads 27.5 MB instead of 55 MB and
+   would run at DRAM speed (~1 ms), making the trade about -6 ms net. Needs its own parity gate.
+2. **Fewer submits without leaving the NPU**, i.e. keeping activations on-device between ops so the CPU
+   does not have to quantise in between. That is the reference's fused norm/quant chain design and a
+   larger change.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
