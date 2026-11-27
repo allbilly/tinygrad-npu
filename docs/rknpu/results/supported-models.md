@@ -62,7 +62,46 @@ NPU ioctls while running an `.rkllm` model, which the IOVA leak currently blocks
 losing row: on Gemma4 we already beat RKLLM's prefill (593.85 vs 599.06) and lose only decode, which is our
 dispatch overhead, not a register recipe; on DSOCR the missing piece is our own NPU expert path, not RKLLM's.
 
-## The reference, run live on this board## The reference, run live on this board
+## Where the published reference rows came from (provenance audit)
+
+Every published oNPU row, for every one of the 12 models, was measured from **one tree:
+`/home/orangepi/tinygrad`** - not from any `tg-*` worktree and not from
+`tinygrad-release-rk3588-20261115`. Every source manifest pins that tree (299-307 files) plus
+`/home/orangepi/oNPU` (15-18 files). No note anywhere in the Codex or opencode history claims a tree was
+"tuned for a model"; the claims are about configuration (`oNPU/.codex/skills/onpu-rkllm-performance/
+references/gemma4-deepseek.md:25`: *"The successful change keeps shared CPU workers active across prefill...
+A fresh backend pair reduced TTFT from 601.23 to 453.02 ms with unchanged decode."*).
+
+What is and is not recoverable from that tree:
+
+| item | state |
+| --- | --- |
+| the Nov 5 Gemma4/DeepSeek cohort | commit `98bb0f65d` (Oct 30) **plus 37 uncommitted files**; 270/307 pinned files match that commit, 37 do not |
+| `rockchip_shared_pool.py` | survives (`~/tinygrad`, hash `d9fa2361...`) |
+| `rockchip_cpu.py` at the pinned hash | **gone from disk entirely** - not in any `tg-*` tree, not in `tinygrad-won.zip`, no commit |
+| `onpu/worker.py`, `onpu/rockchip_options.py` at their pinned hashes | gone (`oNPU-won.zip` holds later hashes) |
+
+So 479.08/617.63 cannot be rebuilt byte-for-byte today. Worse for comparison, the published runs used
+**adaptive governors**: the Gemma4 cohort's first trial recorded `dmc 528000000` and `policy4/policy6
+408000`, DeepSeek `policy4 2256000 / policy6 408000`, NPU 1 GHz. Those are not pinned-clock numbers, which is
+why the live engine disagrees with them in both directions (Qwen2 live 30% faster on TTFT, Gemma4 live 70%
+slower).
+
+Protocol for the published rows: 128 uncached input / 64 output, context 512, `temperature 0`,
+`speculation off`, 0.2 s idle, 3 warm-ups + 10 measured; probe pinned to cores 0-3, worker affinity [4,5,6,7].
+
+**Two rows change under this audit.** Qwen3-VL-2B's published decode is **16.08**, not 15.88
+(`benchmark.md:948,1176`; the 356.35/15.88 block at `:2144` is a different ABBA cohort), so our 355.24 /
+15.899 is **ahead on prefill and behind on decode** (15.899 vs 16.08). And Qwen3.5-4B's 1689.74/6.29 for the
+Nov 2 cohort is superseded by 1263.09/6.48, which is what the table already uses.
+
+**The decode gap has a named cause.** The reference registers `rockchip_decode.py` (absent from this tree),
+whose `ScalarDecoder` runs `loop(token, position, min(count,32))` - up to **32 tokens per call**
+(`stream_batch 4`, `nonstream_batch 32` in the load placement). Our harness re-enters the graph once per
+token. That is a loop-structure difference, not a kernel difference, and it is the same 3-5% class that the
+decode-only rows sit in.
+
+## The reference, run live on this board## The reference, run live on this board## The reference, run live on this board
 
 The published table is a frozen artifact whose staged probe no longer exists, but the server that produced
 it does. `~/oNPU/.venv/bin/python -m onpu --backend ~/tinygrad` starts it; the models are already registered
@@ -107,7 +146,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 4 | Qwen3.5-0.8B | **356.71 ms** | **31.154 tok/s** | 427.96 ms | 30.94 tok/s | **both ahead** |
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
-| 8 | Qwen3-VL-2B | **355.24 ms** | **16.008 / 16.061 tok/s** (paired ABBA) | 356.25 ms warmed (its own tree, 63 tokens) | 15.878 / 15.542 tok/s (same ABBA) | **both ahead**: prefill +1.8%; decode wins both pairs (+0.8%, +3.3%) |
+| 8 | Qwen3-VL-2B | **355.24 ms** | 15.899 tok/s | **361.86 ms** (raw report; 356.25 was a different cohort) | **16.08 tok/s** | prefill **ahead 1.8%**, decode **behind 1.1%** (16.08 corrected from 15.88) |
 | 7 | DeepSeekOCR-3B | **968.01 ms** | **37.25 tok/s** (3+3, clocks pinned) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies + token-grouped bucketed GEMM (`extra/rockchip/q8_experts.py`): decode at parity (37.25 vs 37.24), prefill 968 vs 617.63; 63 ids identical to the recorded row |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **193 ms** (`qwen3-06b-recheck`, 3+3, pinned clocks) - reproduces the published 194.69 within 1%; the old `qwen3-06b` 232.32 was a slow session | **38.45 tok/s** | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
