@@ -435,7 +435,30 @@ So the 13 s was one blocking ioctl call per expert GEMM, and each takes ~1.06 s.
 work - 768 pairs x 1280 x 896 is 1.76 GFLOP, ~1 ms at this board's 1.97 TFLOP/s - **the submit is ~1000x
 the compute it should be doing**.
 
-**It is a fault, not over-work.** The driver's reset counter rose **38 -> 88 across the two instrumented
+**Split of the submit.** Reading the driver's own elapsed field (`Submit.user`, the same one
+`npu_linear` reports as device time) separates the device from the wait:
+
+| | total | per call | share |
+| --- | --: | --: | --: |
+| submit ioctl | 6,364.93 ms | 530.41 ms | 99.0% |
+| **NPU elapsed** (`submit.user`) | **142.86 ms** | **11.90 ms** | **2.2%** |
+| **wait** (submit - NPU) | **6,222.07 ms** | **518.51 ms** | **97%** |
+
+So the NPU does the expert GEMM in **11.90 ms per call** - the expected order - and the blocking ioctl
+then waits ~0.5-1.0 s for a completion. **It is a wait, not compute, and not an icotl error** (the C returns
+early on `err`, and the dequantise ran on all 12 calls).
+
+The obvious cause is interrupt-wake latency: with the worker pinned to the A76 cluster CPU0 idles, and the
+reference keeps a parked spinner on the interrupt CPU for exactly this (`ONPU_ASYNC_IRQ_WAKE` /
+`idle_helper`, a module this tree carries and never used). **It was tested and does not explain it**:
+activating `idle_helper()` for the chains changed the wait from 518.51 to 1,049.53 ms per call against
+11.01 ms of NPU time, i.e. no improvement. Reverted.
+
+What remains is a driver-level wait with no in-tree lever: the ioctl blocks ~1 s after the device is done,
+and neither the IRQ helper nor the phase ordering changes it. Confirming it needs the driver's own trace of
+what the completion waits on, which this tree does not expose.
+
+**Earlier reading, superseded.** The driver's reset counter rose **38 -> 88 across the two instrumented
 runs**, i.e. ~25 `RKNPU: soft reset, num: 6` per run for 12 measured calls plus priming. Each call is
 therefore faulting and paying the driver's recovery, and ~1.06 s is what that recovery costs. This is the
 same failure the C body documents: the plane buffer is invalidated by the previous `FROM_DEVICE`, and a

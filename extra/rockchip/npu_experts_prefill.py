@@ -145,6 +145,7 @@ void npu_experts_prefill(void *args) {{
     NOW(t5a); NOW(t5b);
     err = ioctl((int)fd, {NL._SUBMIT_REQUEST}UL, &submit);
     clock_gettime(1,t5b); tm[5] += NS(t5a,t5b);
+    tm[9] += submit.user;   /* the NPU's own elapsed ns, as npu_linear reads it: device vs wait */
     if (err) {{ *(int*)(params[7]) = 30; return; }}
   }}
   NOW(t6a); NOW(t6b);
@@ -181,6 +182,7 @@ def route(sel: Tensor) -> tuple[Tensor, Tensor]:
 
 PHASES = ("quantise", "sync_payload", "cmd_build", "sync_cmd", "sync_planes_to", "submit",
           "sync_planes_from", "dequantise")
+DEVICE_SLOT = 9   # Submit.user: NPU elapsed, so submit - device is the wait, not the work
 CHAINS: list = []
 
 
@@ -188,7 +190,7 @@ def _report_phases() -> None:
   """Print where a DSOCR NPU expert prefill spends its time, from the C's own clock_gettime brackets."""
   if not CHAINS:
     return
-  tot = [sum(c.tm[i] for c in CHAINS) for i in range(9)]
+  tot = [sum(c.tm[i] for c in CHAINS) for i in range(10)]
   if not tot[8]:
     return
   span = sum(tot[:8]) or 1
@@ -197,6 +199,11 @@ def _report_phases() -> None:
     print(f"  {name:18}{tot[i] / 1e6:9.2f} ms{tot[i] / tot[8] / 1e6:9.2f} ms/call"
           f"{100 * tot[i] / span:6.1f}%", flush=True)
   print(f"  {'sum of phases':18}{span / 1e6:9.2f} ms", flush=True)
+  dev = tot[DEVICE_SLOT]
+  print(f"  {'NPU elapsed (user)':18}{dev / 1e6:9.2f} ms{dev / tot[8] / 1e6:9.2f} ms/call"
+        f"{100 * dev / span:6.1f}%", flush=True)
+  print(f"  {'wait = submit - NPU':18}{(tot[5] - dev) / 1e6:9.2f} ms"
+        f"{(tot[5] - dev) / tot[8] / 1e6:9.2f} ms/call", flush=True)
 
 
 atexit.register(_report_phases)
@@ -218,7 +225,7 @@ class NpuPrefillChain:
     self.expert_bytes = n * self.padded
     self.pairs = tokens * 6
     self.dev = dev
-    self.tm = (ctypes.c_uint64 * 9)()
+    self.tm = (ctypes.c_uint64 * 10)()
     CHAINS.append(self)
     self.cmd, self.task, self.tasks, self.core_mask, self.subcores = _encode_task_chain(
       dev, tuple(_int8_matmul_body(1, n, self.padded, 0, 0, 0, n) for _ in range(SLOTS)), 3)
