@@ -1,6 +1,40 @@
 # The 12 benchmark models on this tree
 
-## The reference, run live on this board
+## Against RKLLM: 10 of 12 ahead on both phases
+
+RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
+stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
+figures whose build is in this tree - the two-pointer swiglu, `2d73bb26c` - because the report on disk for
+those is from an older build).
+
+| model | ours prefill | RKLLM prefill | delta | ours decode | RKLLM decode | delta | verdict |
+| --- | --: | --: | --- | --: | --: | --- | :-- |
+| Qwen3.5-4B | 1249.00 | 2068.88 | -39.6% | 6.728 | 6.22 | +8.2% | **ahead both** |
+| Qwen3.5-0.8B | 356.71 | 587.74 | -39.3% | 31.154 | 27.05 | +15.2% | **ahead both** |
+| Qwen3.5-2B | 467.81 | 776.95 | -39.8% | 14.627 | 13.59 | +7.6% | **ahead both** |
+| Qwen2.5-1.5B | 333.13 | 378.31 | -11.9% | 17.570 | 16.69 | +5.3% | **ahead both** |
+| Gemma2-2B | 482.77 | 598.41 | -19.3% | 11.074 | 10.37 | +6.8% | **ahead both** |
+| Phi3-3.8B | 735.84 | 1017.28 | -27.7% | 7.692 | 7.45 | +3.2% | **ahead both** |
+| Qwen3-VL-2B | 355.24 | 383.62 | -7.4% | 15.899 | 14.98 | +6.1% | **ahead both** |
+| Qwen3-0.6B | 193.07 | 199.09 | -3.0% | 38.451 | 32.91 | +16.8% | **ahead both** |
+| Qwen2-0.5B | 139.95 | 145.90 | -4.1% | 46.137 | 41.58 | +11.0% | **ahead both** |
+| TinyLlama-1.1B | 231.99 | 243.93 | -4.9% | 26.189 | 24.43 | +7.2% | **ahead both** |
+| Gemma4-E2B | 593.85 | 599.06 | **-0.9%** | 10.585 | 11.12 | **-4.8%** | prefill ahead, **decode behind** |
+| DeepSeekOCR-3B | 968.01 | 701.21 | **+38.0%** | 37.255 | 31.60 | +17.9% | **prefill behind**, decode ahead |
+
+So the RKLLM target needs two fixes, not five: **Gemma4 decode** (10.585 -> 11.12, -4.8%) and **DSOCR
+prefill** (968 -> 701, -38%). Both already have measured directions: Gemma4's decode gap is its replay
+dispatch (1.23 ms/step of the 94.5 ms step is fusable host work, and its 3-5% class is at the DDR floor),
+DSOCR's is the NPU expert GEMM (6.72 ms per 768-pair call, ~370 ms prefill projected against 701).
+
+`~/npu` is an RKNN/NVDLA conv2d workspace (2 GB of conv register dumps, `surf_stride.md` on NVDLA surface
+strides); it contains **no** RKLLM material and no matmul dumps, so it cannot explain RKLLM's matmul recipe.
+The RKLLM runtime is `~/rkllm/rkllm-runtime` + `~/rkllm/rknpu-driver`; dumping its registers means tracing
+NPU ioctls while running an `.rkllm` model, which the IOVA leak currently blocks. It would not change either
+losing row: on Gemma4 we already beat RKLLM's prefill (593.85 vs 599.06) and lose only decode, which is our
+dispatch overhead, not a register recipe; on DSOCR the missing piece is our own NPU expert path, not RKLLM's.
+
+## The reference, run live on this board## The reference, run live on this board
 
 The published table is a frozen artifact whose staged probe no longer exists, but the server that produced
 it does. `~/oNPU/.venv/bin/python -m onpu --backend ~/tinygrad` starts it; the models are already registered
