@@ -14,7 +14,9 @@ first arm's kernel.
 from __future__ import annotations
 
 import pathlib
+import statistics as _st
 import sys
+import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -35,6 +37,16 @@ N, K, E = 896, 1280, 64
 PAIRS, TOKENS = 768, 128
 
 
+def _sample_freq(core: int, stop: threading.Event, out: list) -> None:
+  path = f"/sys/devices/system/cpu/cpufreq/policy{core}/scaling_cur_freq"
+  while not stop.is_set():
+    try:
+      out.append(int(pathlib.Path(path).read_text()))
+    except OSError:
+      pass
+    time.sleep(0.005)
+
+
 def bench(threads: int, reps: int = 20) -> tuple[float, float]:
   """threads=0 means no split at all; 1..4 is the pool split with that many workers."""
   if threads:
@@ -53,22 +65,31 @@ def bench(threads: int, reps: int = 20) -> tuple[float, float]:
   plan.grouped(s, xt, rm).realize()
   for _ in range(2):
     plan.grouped(s, xt, rm).realize()
+  stop, freqs = threading.Event(), []
+  sampler = threading.Thread(target=_sample_freq, args=(6, stop, freqs), daemon=True)
+  sampler.start()
   t0 = time.perf_counter()
   for _ in range(reps):
     plan.grouped(s, xt, rm).realize()
   ms = (time.perf_counter() - t0) / reps * 1e3
+  stop.set(); sampler.join(timeout=1)
+  bench.freq = (max(freqs) if freqs else 0, _st.median(freqs) if freqs else 0)
   mac = PAIRS * N * K
   return ms, 2 * mac / ms / 1e6          # GFLOP/s
 
 
 def main() -> int:
   print(f"one grouped projection: {PAIRS} pairs x {N} x {K} = {2 * PAIRS * N * K / 1e9:.2f} GFLOP")
-  print(f"{'arm':14}{'ms':>9}{'GFLOP/s':>10}{'per worker':>12}{'speedup':>9}")
+  print(f"{'arm':14}{'ms':>9}{'GFLOP/s':>10}{'per worker':>12}{'speedup':>9}{'':>3}{'clock':>26}")
   serial_ms, serial_gbs = bench(0)
-  print(f"{'serial':14}{serial_ms:9.2f}{serial_gbs:10.1f}{'-':>12}{1.0:9.3f}x")
+  hi, med = bench.freq
+  print(f"{'serial':14}{serial_ms:9.2f}{serial_gbs:10.1f}{'-':>12}{1.0:9.3f}x"
+        f"   cpu6 {med/1e6:.2f} GHz (max {hi/1e6:.2f})")
   for t in (1, 2, 4):
     ms, gbs = bench(t)
-    print(f"{'split x' + str(t):14}{ms:9.2f}{gbs:10.1f}{gbs / t:12.1f}{serial_ms / ms:8.3f}x")
+    hi, med = bench.freq
+    print(f"{'split x' + str(t):14}{ms:9.2f}{gbs:10.1f}{gbs / t:12.1f}{serial_ms / ms:8.3f}x"
+          f"   cpu6 {med/1e6:.2f} GHz (max {hi/1e6:.2f})")
   print("\nreading: if 'per worker' is flat the limit is contention; if it falls with t, handoff/imbalance;")
   print("if split x1 ~ serial the wrapper costs little and the gap is in the body.")
   return 0

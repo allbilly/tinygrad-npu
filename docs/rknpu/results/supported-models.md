@@ -516,7 +516,24 @@ Fixed and re-run:
 Placement was not the cause - the contention survives pinning - but the probe now measures the same
 protocol as the model.
 
-**What it probably is: all-core clock scaling, not contention in the usual sense.** The aggregate stream is
+**Clock scaling is refuted: CPU6 holds 2.26 GHz in every arm**, including four workers (sampled every 5 ms
+during the timed loop):
+
+| arm | ms | GFLOP/s | per worker | speedup | cpu6 clock |
+| --- | --: | --: | --: | --: | --- |
+| serial | 70.71 | 24.9 | - | 1.000x | 2.26 GHz |
+| split x1 | 71.97 | 24.5 | 24.5 | 0.983x | 2.26 GHz |
+| split x2 | 46.62 | 37.8 | 18.9 | 1.517x | 2.26 GHz |
+| split x4 | 36.14 | 48.7 | 12.2 | 1.957x | 2.26 GHz |
+
+So the limit is a genuine shared **memory-hierarchy** effect: per-worker throughput halves at constant clock,
+and the aggregate weight stream is only **2.0 GB/s of the 33.79 GB/s ceiling**. That is L2-miss latency with
+insufficient memory-level parallelism - the kernel issues one 34-byte block per row per group with no
+independent rows in flight - not bandwidth and not power. The candidate fix is therefore to block over `j`
+(process 2-4 rows at once so several weight streams are outstanding per worker), which is a kernel change
+with no counter to guide it beyond this measurement.
+
+The earlier guess that it was all-core clock scaling is withdrawn: the sampler shows 2.26 GHz throughout. The aggregate stream is
 2.2 GB/s of a 33.79 GB/s ceiling, so it is not bandwidth; handoff is free (x1 = 1.019x); and four workers
 delivering 2.12x while each falls from 25.7 to 13.4 GFLOP/s is what one core boosting and four not looks
 like. If that is the mechanism, a 4x split is **not attainable** and the ~248 ms figure is not available -
