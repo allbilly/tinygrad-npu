@@ -500,7 +500,22 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The DSOCR expert GEMM runs at 30% of sdot peak, and 2x flips the row
+### The per-core gap is neither alignment nor activation locality
+
+Two explanations for 21.7 GFLOP/s per core against the isolated body's 42.1 have now been measured and both
+failed:
+
+| hypothesis | test | result |
+| --- | --- | --- |
+| weight loads 2-byte misaligned (34-byte blocks, inline scale) | `align_bench.c`, aligned vs `+2` | **1.023x** - 2%, not 2x |
+| activation rows gathered, c interleaved streams | stage each expert's c rows into one contiguous buffer (parity identical, 2.404e-07) | **943.2 -> 946.2 ms wall**, kernel 447.03 -> 452.84 |
+
+Both changes were reverted. So the 2x is inside the loop's own structure rather than its memory layout: the
+`acc[{pairs}]`/`facc[{pairs}]` arrays indexed by a runtime `c`, and the variable-trip-count inner loop, are
+the remaining candidates - both of which prevent the compiler from keeping accumulators in registers, and
+neither of which a packing or staging change can touch.
+
+### The DSOCR expert GEMM runs at 30% of sdot peak, and 2x flips the row### The DSOCR expert GEMM runs at 30% of sdot peak, and 2x flips the row
 
 The 100%-attributed table puts 682 ms of the 943 ms prefill in the expert grouped GEMM, so its arithmetic is
 worth stating: each projection does 768 pairs x 896 x 1280 = 881 M MAC = 1.76 GFLOP, in **20.3 ms** (gate/up)
