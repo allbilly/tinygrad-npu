@@ -1301,6 +1301,22 @@ three cores, six tasks) - ~18 ms of the 114.8 ms gap, and it needs `len(_cols) >
 fused gate/up does not currently produce. The SDK k=1536 path does not apply either: its qualified widths
 are 4096/1888/1856, not 12288.
 
+The 1.16x was then tried in model, because an isolated plan ratio is not a result. Three edits were needed
+and all three were made:
+
+1. `__init__` evaluated `part_tables[i + len(col_tiles)]` **before** testing `regions == 2`, so a
+   single-region (128-row) chain indexed past the table - `IndexError` (a latent defect, only reachable
+   without a row merge);
+2. the `split_at` block (how a fused gate/up is handed over) read `pieces`, which the fused branch never
+   bound - `UnboundLocalError`; fixed by binding `pieces` to views of the fused output's column slices;
+3. `width = 6144` for exactly 128 rows, 12288 columns, k<=2048, so `_cols` has two pieces.
+
+Measured with the replay harness at pinned clocks, 3+3, same session: **baseline 591 ms (10.80 tok/s) vs
+two-piece 595 ms (10.57)** - neutral to worse, i.e. the 1.16x did **not** transfer in model. Six tasks of
+2048 over three cores do not beat three tasks of 4096 once the chain and per-call costs are included. The
+edits were reverted; the two latent defects above are worth knowing for anyone who needs the fused-cols
+path at 128 rows.
+
 Even taking every optimistic column at once (18 + 46.6 + 10) leaves ~40 ms of the 114.8 ms, and the 46.6
 requires a 2x attention kernel that the fp32 peak says is not available. Gemma4 is therefore not closable
 by class-level kernel work: it needs a different GEMM recipe (fp16 or SDK-qualified prefill shapes) or
