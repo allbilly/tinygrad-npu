@@ -437,6 +437,19 @@ against the Q8 path's 160, and the same bad addresses faulted the *driver*: four
 11 n, 12 k, 13 expert_bytes, 14 pairs, 15 codes.dma) and the installer refuses to run
 (`ALLOW_UNSAFE_NPU_PREFILL = False`) until the driver state has been cleared by a boot.
 
+**Two blockers were found and only the first is fixed.** The fifth oops was `params[12]` in the submit: pinning
+the layout moved the task object to `params[10]`, so the driver was handed `k` = 1280 = **0x500**, which is
+exactly the fault address in `Unable to handle kernel NULL pointer dereference at ... 0x500`. Every params
+index the C uses is now checked against the layout and the submit reads `params[10]` (`d1a8a4d66`).
+
+With that fixed, the install now fails earlier and for a different reason: `DRM_IOCTL_RKNPU_MEM_CREATE`
+returns **EFAULT**. Measured on a fresh process, one IOMMU domain holds at most **~1.5 GB** (512 MB chunks:
+1536 MB then EFAULT; a single 1024 MB request fails immediately), while the model needs **2.4 GB of Q8 packs
+for decode plus 2.4 GB of CNA codes for the NPU prefill**. The reference's DSOCR recipe sets
+`ONPU_NPU_DOMAINS=3` with 3 GB each (`~/oNPU/onpu/rockchip_options.py:98`), which is how it fits. So the NPU
+prefill needs either multi-domain allocation in this port (codes in domain 1/2, submit with that
+`iommu_domain_id`) or fewer resident NPU bytes; it cannot run in the single default domain.
+
 **The two shared chains are built.** `NpuPrefillChain` owns one cmd/task allocation, payload, planes and
 template table per shape; `NpuPrefillPlan` is the per-(layer, projection) binding that carries only its
 packed codes, scales and 16-word params block, and the PROGRAM is shared per chain with params as an
