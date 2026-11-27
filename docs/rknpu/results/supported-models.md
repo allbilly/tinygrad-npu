@@ -500,7 +500,37 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The per-core gap is neither alignment nor activation locality
+### Three loop-level causes refuted; what is left is the split's scaling
+
+The runtime-`c`/register hypothesis was the third, and it is refuted in the same harness
+(`align_bench.c`, added arm: identical arithmetic with the pair count as a runtime value and the
+accumulators in an array):
+
+| arm | ms | GFLOP/s |
+| --- | --: | --: |
+| compile-time c (12) | 15.34 | 40.1 |
+| runtime c | 17.82 | 34.5 |
+| ratio | **1.161x** | |
+
+So all three loop-level explanations are measured and small:
+
+| hypothesis | effect | verdict |
+| --- | --: | --- |
+| weight loads 2-byte misaligned | 1.023x | 2% |
+| activation rows gathered | 943.2 -> 946.2 ms | 0 |
+| accumulators indexed by runtime `c` | 1.161x | 16% |
+
+That is ~0.2x of a ~1.85x gap (isolated compile-time body 40.1 GFLOP/s against the kernel's 86.8/4 =
+21.7 per core), so the body is not where the rest of it is.
+
+**The remaining candidate is the thing the 21.7 assumes: that the four-way split actually gives 4x.** It has
+never been measured for this kernel - `q8_grouped` is in `THREAD_SPLIT` and the transform fires
+(`transforms applied: {'q8_grouped': 2}`), but the aggregate 86.8 GFLOP/s is divided by 4 to get "per core"
+without checking that one thread achieves 21.7 and four achieve 86.8 rather than, say, 34 and 86.8 (2.5x).
+The measurement is one projection with `thread_split.THREAD_SPLIT` emptied of `q8_grouped`, against the same
+case with it present - two runs of `check_q8_experts.py`'s grouped case, which already prints per-case ms.
+
+### The per-core gap is neither alignment nor activation locality### The per-core gap is neither alignment nor activation locality
 
 Two explanations for 21.7 GFLOP/s per core against the isolated body's 42.1 have now been measured and both
 failed:
