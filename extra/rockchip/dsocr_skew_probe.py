@@ -38,7 +38,7 @@ def phases(reset: bool = False) -> dict:
   tot = [sum(c.tm[i] for c in NP.CHAINS) for i in range(10)]
   if reset:
     for c in NP.CHAINS:
-      for i in range(10):
+      for i in range(len(c.tm)):
         c.tm[i] = 0
   return {"calls": tot[8], "submit_ms": tot[5] / 1e6, "npu_ms": tot[9] / 1e6,
           "wait_ms": (tot[5] - tot[9]) / 1e6, "sum_ms": sum(tot[:8]) / 1e6}
@@ -71,6 +71,11 @@ def main() -> int:
     p = phases()
     print(f"{name:11} calls {p['calls']:3.0f}  submit {p['submit_ms']:9.1f} ms  "
           f"npu {p['npu_ms']:8.1f} ms  wait {p['wait_ms']:9.1f} ms", flush=True)
+    for ci, c in enumerate(NP.CHAINS):
+      log = [(i, c.tm[10 + 2 * i] / 1e6, c.tm[11 + 2 * i] / 1e6) for i in range(NP.CALL_LOG)
+             if c.tm[10 + 2 * i]]
+      print(f"  chain{ci} (n={c.n},k={c.k}): " +
+            "  ".join(f"#{i} {sub:.1f}/{np_:.2f} ms" for i, sub, np_ in log), flush=True)
   return 0
 
 

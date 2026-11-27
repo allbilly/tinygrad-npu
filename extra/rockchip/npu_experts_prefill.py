@@ -87,6 +87,7 @@ void npu_experts_prefill(void *args) {{
      5 submit ioctl, 6 sync planes FROM, 7 dequantise, 8 calls. The counted loops are 70-226 ms for a
      6-block prefill and the four syncs measure 1.9 ms, so whatever the 13 s is, it is in one of these. */
   U64 *tm = (U64*)params[16];
+  const int cslot = (int)(tm[8] % {CALL_LOG});
   tm[8] += 1;
 
   int start_of[{EXPERTS}], start = 0;
@@ -146,6 +147,8 @@ void npu_experts_prefill(void *args) {{
     err = ioctl((int)fd, {NL._SUBMIT_REQUEST}UL, &submit);
     clock_gettime(1,t5b); tm[5] += NS(t5a,t5b);
     tm[9] += submit.user;   /* the NPU's own elapsed ns, as npu_linear reads it: device vs wait */
+    tm[10 + 2*cslot] = NS(t5a,t5b);   /* this call's submit wall */
+    tm[11 + 2*cslot] = submit.user;   /* and the NPU's share of it */
     if (err) {{ *(int*)(params[7]) = 30; return; }}
   }}
   NOW(t6a); NOW(t6b);
@@ -183,6 +186,7 @@ def route(sel: Tensor) -> tuple[Tensor, Tensor]:
 PHASES = ("quantise", "sync_payload", "cmd_build", "sync_cmd", "sync_planes_to", "submit",
           "sync_planes_from", "dequantise")
 DEVICE_SLOT = 9   # Submit.user: NPU elapsed, so submit - device is the wait, not the work
+CALL_LOG = 32          # per-call (submit_ns, user_ns) ring, so the failing transition is named
 CHAINS: list = []
 
 
@@ -204,6 +208,13 @@ def _report_phases() -> None:
         f"{100 * dev / span:6.1f}%", flush=True)
   print(f"  {'wait = submit - NPU':18}{(tot[5] - dev) / 1e6:9.2f} ms"
         f"{(tot[5] - dev) / tot[8] / 1e6:9.2f} ms/call", flush=True)
+  log = [sum(c.tm[10 + 2 * i] for c in CHAINS) for i in range(CALL_LOG)]
+  usr = [sum(c.tm[11 + 2 * i] for c in CHAINS) for i in range(CALL_LOG)]
+  if any(log):
+    print("  per-call (call id: submit ms / NPU ms)", flush=True)
+    for i, ns in enumerate(log):
+      if ns:
+        print(f"    {i:2d}: {ns / 1e6:9.2f} / {usr[i] / 1e6:8.2f}", flush=True)
 
 
 atexit.register(_report_phases)
@@ -225,7 +236,7 @@ class NpuPrefillChain:
     self.expert_bytes = n * self.padded
     self.pairs = tokens * 6
     self.dev = dev
-    self.tm = (ctypes.c_uint64 * 10)()
+    self.tm = (ctypes.c_uint64 * (10 + 2 * CALL_LOG))()
     CHAINS.append(self)
     self.cmd, self.task, self.tasks, self.core_mask, self.subcores = _encode_task_chain(
       dev, tuple(_int8_matmul_body(1, n, self.padded, 0, 0, 0, n) for _ in range(SLOTS)), 3)

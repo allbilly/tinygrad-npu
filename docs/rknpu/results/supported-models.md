@@ -525,7 +525,38 @@ That makes the task count dynamic (the chain is currently built for a fixed 66),
 `_encode_task_chain`'s use here, not a constant. The device work itself is already inside budget: 11.90 ms
 per call is ~286 ms for a 12-layer expert prefill.
 
-### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
+### DSOCR NPU prefill: the failing submit is named - first call to the `ffn_down` chain
+
+A per-call ring in the C (call id, submit wall, `Submit.user`) replaces the averages with the sequence:
+
+```
+chain0 (n=896, k=1280):  #0 10.9/10.91  #1 10.8/10.80  #2 11.9/11.91  #3 12.0/12.03 ms
+chain1 (n=1280, k=896):  #0 6336.9/0.00  #1 11.4/11.40 ms
+```
+
+Format is `submit wall / NPU elapsed`. **The first submit to `chain1` - the `ffn_down` chain - after a
+switch times out at 6,336.9 ms, and its next submit is clean at 11.4 ms.** Every other submit in the
+forward is 10.5-12.0 ms with NPU almost exactly equal to the wall, i.e. no wait at all. The `0.00` NPU on
+the timeout is the driver not writing `hw_elapse_time` on the failure path, not the job being empty.
+
+That is the same pattern the C body documents - *"alternating two chains, the first submit after a switch
+failed with status=30 and the retry wrote the full plane"* - now located precisely: the down chain, first
+call, every forward, both prompts.
+
+**Why it matters for the row.** The five healthy submits are 11 ms, so the expert prefill's own submit cost
+is `12 layers x 3 matrices x 11 ms = 396 ms`, inside the 701 ms budget. Removing the one 6 s timeout per
+forward is the entire difference between 968 ms and something under 701.
+
+**Two candidate fixes**, both cheaper than they look:
+
+1. **Re-prime on switch rather than once per chain.** `prime()` already settles a chain with a throwaway
+   submit at install; the fault returns after the chain has been switched away from, so the settle has to
+   happen at the switch, not at install.
+2. **Find what the switch invalidates.** The code re-syncs the payload, cmd and planes TO_DEVICE before
+   every submit, so the stale state is not one of those three - which leaves the task array, built once at
+   chain creation and never re-synced.
+
+### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
 The obvious explanation for 2 layers running at baseline (3205 ms) while 6 layers cost 28.2/22.0/13.3 s -
 superlinear, and non-convergent - was IOMMU domain exhaustion: all expert packs are hard-coded to
