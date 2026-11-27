@@ -556,10 +556,25 @@ reading, since both are submitted after the same transition.
 (payload, cmd and planes all are), so it was flushed immediately before the submit; the timeout persisted
 (and on one run both down submits timed out). Reverted.
 
-So the target is now: **compare layer 0's `ffn_down` plan against layer 1's** - both use the same chain, the
-same geometry and the same templates, so the difference must be in the per-plan values: `codes.dma`
-(`params[15]`), its `expert_bytes` bounds, or the `scales` pointer. Reading those two param blocks side by**
-side is a few lines of output and does not touch the device.
+**The per-plan values are fine.** Diffing the three `ffn_down` plans (MoE blocks 1, 2, 3) without submitting:
+
+| param | result |
+| --- | --- |
+| payload / planes / cmd addr + obj, fd, payload.dma, planes.dma, task.obj | **identical** (one shared chain) |
+| n=1280, padded=896, expert_bytes=0x118000, pairs=768 | **identical** |
+| `params[7]` status pointer | differs - expected, one `ctypes.c_int` per plan |
+| `params[15]` codes.dma | differs - expected, per-plan weight buffer |
+| codes buffer vs need | 73.4 MB each against 73.4 MB required, **fit = yes**, all three |
+
+So there is no bad per-plan value and no out-of-bounds packing: the plans are structurally identical and
+valid. That leaves a **per-forward** effect - the probe ran two forwards (repetitive then random) and **each**
+one lost exactly one submit, at its first use of the down chain, with everything after it clean. So the
+chain is not permanently broken and the plan is not misconfigured; the first submit to that chain in a
+forward faults, and the driver's reset makes the next one work.
+
+The cheapest test of that reading is to settle the chain **at the start of each forward** rather than only at
+install (`prime()` currently runs once, in `install_npu_prefill`), which needs one throwaway submit per
+chain per forward - and would cost ~11 ms if it replaces a 6 s timeout.
 
 ### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
