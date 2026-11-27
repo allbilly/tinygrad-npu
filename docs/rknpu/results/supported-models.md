@@ -1226,6 +1226,29 @@ Qwen2.5-1.5B is now the closest row on the board: **prefill 352.68** (354.95/352
 355.97, i.e. **0.9% ahead**, and decode **17.321** against 17.42, i.e. 0.6% behind -- the aligned tile
 costs ~1.5% of decode (17.593 on the old grid), which is what separates this row from a full flip.
 
+## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
+
+`probe_prefill_sites.py`, 128-token prefill, pinned clocks:
+
+| class | ms | calls | speed-of-light |
+| --- | --: | --: | --- |
+| `rockchip_attn_128_512` | **68.16** | 28 | 0.95 GFLOP -> **13.9 GFLOP/s, 9% of the 153.6 GFLOP/s fp32 peak** |
+| `rockchip_linear_128_6144_1024` (gate/up) | 36.46 | 28 | 45 GFLOP -> 1.24 TFLOP/s |
+| `rockchip_linear_128_4096_1024` (qkv) | 21.45 | 28 | 0.60 TFLOP/s |
+| `rockchip_linear_64_1024_3072` (down) | 18.78 | 28 | 0.60 TFLOP/s |
+| `rockchip_swiglu_128_3072` | 13.36 | 28 | |
+| `rockchip_linear_128_1024_2048` (attn out) | 12.90 | 28 | |
+| `rockchip_linear_1_24384_1024` (lm_head) | 4.88 | 6 | |
+| **TOTAL sites** | **193.57** | | |
+| outside every site | 5.46 | | |
+
+`attn_native.supported()` accepts any GQA geometry, so this is the same kernel Gemma4 runs at D=256; the
+D=64 shape reaches only 9% of the fp32 peak against Gemma4's 33%. At Gemma4's efficiency it would be
+18.6 ms, i.e. ~50 ms off the prefill (194.69 -> ~145, ahead of 184.83 by ~21%).
+
+It does **not** flip the row: Qwen3-0.6B is also behind on decode (38.731 vs 40.48), and that side is at the
+replay-dispatch floor (~400 calls, 1.2 ms gap). A prefill-only win leaves the row behind on the other phase.
+
 ## Gemma4-E2B prefill: the GEMM is near peak, the per-call host half is not
 
 `probe_prefill_sites.py` on `google_gemma-4-E2B-it-Q8_0.gguf`, 128-token prefill, clocks pinned:
