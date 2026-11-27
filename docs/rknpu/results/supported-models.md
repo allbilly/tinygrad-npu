@@ -1477,7 +1477,26 @@ opposite of the published comparison. Caveat: the two arms are not from one wind
 row and the live arm ran with `ondemand` governors - so the decode margin needs a same-window pair to be
 conclusive. What the measurement does settle is that 16.08 is not the target; 15.272 is.
 
-## Gemma4 decode: the effect is real, the absolute level is not
+### `E_512_3` in the split: applied, bit-identical, and neutral
+
+The remaining host half is 15.57 ms after the fused attention. Of the two identified serial classes,
+`E_512_3` (213 calls, 1.83 ms) is provably splittable - its captured source writes
+`val0 + Lidx0*3 + {0,1,2}` and reads `val3 + Lidx0*12 .. +11`, so `Lidx0` owns disjoint output - while
+`r_384_4` (1.72 ms) is a reduction (`buf0[0] += ...` over all 384 iterations, then `sqrtf`) and cannot be.
+
+Added to `THREAD_SPLIT` and measured:
+
+| | before | with `E_512_3` split |
+| --- | --: | --: |
+| `rest` (host outside the fused calls) | 15.57 ms | **15.60 ms** |
+| wall | 104.43 | 101.94 (device variation) |
+| logits | `42f4aeb81c1ef81f` | **`42f4aeb81c1ef81f`** (bit-identical) |
+
+The transform fired (8 hits) and the numerics are identical, but the host half did not move. So those
+1.83 ms were already covered, and the remaining 15.6 ms is not in either of the two classes the ledger
+named. Reverted, since it is unproven and adds a transform keyed to one model's kernel name.
+
+## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not
 
 Current build, 3+3, affinity `[4,5,6,7]`, with clocks sampled at the end of the run:
 
