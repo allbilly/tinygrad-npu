@@ -421,8 +421,16 @@ are: the params tensor is realized at install (not inside the capture), and no R
 a program argument - the weight codes' device address lives in `params[15]`, because a CPU program
 asked to take a device buffer raises `need map`. With `--npu-prefill` the model prefills through it.
 
-It is **not valid**: an 8-token prefill returns token 46292 where the Q8 path returns 160, so something
-between the kernel-level gate (which passes at 2.0-2.6e-2) and the model differs. The hook is opt-in
+It is **not valid**, and the cause is found: the params layout was inconsistent. The C read the status
+word from `params[9]` **and** the planes dma from `params[9]`, the weight address from `params[7]`, and
+the array had 14 entries while the C read `params[15]`. That is why an 8-token prefill returned 46292
+against the Q8 path's 160, and the same bad addresses faulted the *driver*: four
+`Unable to handle kernel NULL pointer dereference at ... 0x500` oopses (the board recovered and
+`smoke_matmul.py` still reads 0.0000). The layout is now pinned to one table (0 payload.addr, 1 obj,
+2 planes.addr, 3 obj, 4 cmd.addr, 5 obj, 6 fd, 7 status, 8 payload.dma, 9 planes.dma, 10 task.obj,
+11 n, 12 k, 13 expert_bytes, 14 pairs, 15 codes.dma) and the installer refuses to run
+(`ALLOW_UNSAFE_NPU_PREFILL = False`) until the two shared chains replace the 33 and the driver state has
+been cleared by a boot. The hook is opt-in
 (`blk._npu_prefill` exists only when `install_npu_prefill` ran) and the default path is unchanged. The
 next step is the one this project always uses: compute the NPU plan and the Q8 grouped body on the same
 `x` inside `_feed_forward` and diff them there, rather than reasoning from the standalone gate.

@@ -30,6 +30,13 @@ from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _int8_matmul_body, Device, int8_task_plan_multi
 import npu_linear as NL
 
+# QUARANTINED. The params layout was inconsistent (status and the planes dma both read params[9], the
+# weight address read params[7], and the array had 14 entries while the C read params[15]). Those runs
+# produced `Unable to handle kernel NULL pointer dereference at ... 0x500` in the driver (four oopses,
+# board recovered). The indices are fixed below, but the path must not run again until the two shared
+# chains replace the 33 and a fresh boot has cleared the driver state.
+ALLOW_UNSAFE_NPU_PREFILL = False
+
 EXPERTS = 64
 SLOTS = 66            # 64 experts + 2 repeats: tasks % 3 == 0
 BODY = 108
@@ -54,7 +61,10 @@ static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 o
 static inline void patch(U64 *w, int word, U64 value) {{
   w[word] = (w[word] & 0xffff00000000ffffULL) | ((value >> 16) & 0xffff) << 32 | (value & 0xffff) << 16;
 }}
-/* args: out, x, rowmap, slots, counts, templates, codes, wsc, params */
+/* args: out, x, rowmap, slots, counts, templates, wsc, params
+   params: 0 payload.addr, 1 payload.obj, 2 planes.addr, 3 planes.obj, 4 cmd.addr, 5 cmd.obj, 6 fd,
+           7 status, 8 payload.dma, 9 planes.dma, 10 task.obj, 11 n, 12 k, 13 expert_bytes,
+           14 pairs, 15 codes.dma */
 void npu_experts_prefill(void *args) {{
   float *out = *(float**)args;
   const float *x = *((const float**)args + 1);
@@ -91,7 +101,7 @@ void npu_experts_prefill(void *args) {{
   }}
 
   int err = sync_mem((int)fd, 1, params[1], {payload_size}ULL);
-  if (err) {{ *(int*)(params[9]) = 10; return; }}
+  if (err) {{ *(int*)(params[7]) = 10; return; }}
   /* 2. per slot: the template for this expert's count, then the three addresses. Empty experts point
      at the scratch row so their task is a legal 1-row job that nobody reads. */
   for (int slot = 0; slot < {tasks}; slot++) {{
@@ -101,24 +111,24 @@ void npu_experts_prefill(void *args) {{
     const long row = c > 0 ? start_of[e] : {pairs};
     U64 *w = cmdw + (long)slot * {STRIDE_WORDS};
     __builtin_memcpy(w, tmpl + (long)(m - 1) * {BODY}, {BODY} * 8);
-    patch(w, {LHS_WORD}, params[10] + {header} + (U64)row * {k});
-    patch(w, {RHS_WORD}, params[7] + (U64)e * {expert_bytes});
-    patch(w, {DST_WORD}, params[11] + (U64)row * {n} * 4);
+    patch(w, {LHS_WORD}, params[8] + {header} + (U64)row * {k});
+    patch(w, {RHS_WORD}, params[15] + (U64)e * {expert_bytes});
+    patch(w, {DST_WORD}, params[9] + (U64)row * {n} * 4);
   }}
   err = sync_mem((int)fd, 1, params[5], {cmd_size}ULL);
   /* the plane buffer is invalidated by the previous FROM_DEVICE; without cleaning it again the next
      submit to a chain faults and the driver soft-resets (measured: alternating two chains, the first
      submit after a switch failed with status=30 and the retry wrote the full plane) */
   err |= sync_mem((int)fd, 1, params[3], {planes_bytes}ULL);
-  if (err) {{ *(int*)(params[9]) = 20; return; }}
+  if (err) {{ *(int*)(params[7]) = 20; return; }}
   if (!err) {{
     struct Submit submit = {{5,6000,0,{tasks},0,0,params[12],0,0,0,{core_mask},-1,{{{subs}}}}};
     err = ioctl((int)fd, {NL._SUBMIT_REQUEST}UL, &submit);
-    if (err) {{ *(int*)(params[9]) = 30; return; }}
+    if (err) {{ *(int*)(params[7]) = 30; return; }}
   }}
   err = sync_mem((int)fd, 2, params[3], {planes_bytes}ULL);
-  if (err) {{ *(int*)(params[9]) = 40; return; }}
-  *(int*)(params[9]) = 0;
+  if (err) {{ *(int*)(params[7]) = 40; return; }}
+  *(int*)(params[7]) = 0;
   if (err) return;
 
   /* 3. dequantise slot rows into pair order */
@@ -168,12 +178,13 @@ class NpuPrefillPlan:
       tmpl[m - 1] = np.array(_int8_matmul_body(m, n, self.padded, 0, 0, 0, n), dtype=np.uint64)
     self.tmpl = Tensor(tmpl.reshape(-1).copy(), dtype=dtypes.uint64, device="CPU").realize()
     self.status = ctypes.c_int(0)
-    self.params = (ctypes.c_uint64 * 14)(
+    self.params = (ctypes.c_uint64 * 16)(
       self.payload.addr, self.payload.meta.obj_addr,
       self.planes.addr, self.planes.meta.obj_addr,
       self.cmd.addr, self.cmd.meta.obj_addr,
-      dev.fd.fd, self.codes.uop.buffer._buf.dma, self.wsc_addr(), ctypes.addressof(self.status),
-      self.payload.dma, self.planes.dma, self.task.meta.obj_addr, 0)
+      dev.fd.fd, ctypes.addressof(self.status),
+      self.payload.dma, self.planes.dma, self.task.meta.obj_addr,
+      n, self.padded, self.expert_bytes, self.pairs, self.codes.uop.buffer._buf.dma)
     self.src = _source(n, self.padded, self.pairs, self.expert_bytes, self.header,
                        self.header + (self.pairs + 1) * self.padded,
                        (self.pairs + 1) * n * 4, self.tasks, self.core_mask, self.subcores, self.cmd.size)
@@ -267,6 +278,8 @@ class NpuPrefillPlan:
 
 
 def install_npu_prefill(model, dev: Device, tokens: int, layers: int | None = None) -> int:
+  if not ALLOW_UNSAFE_NPU_PREFILL:
+    raise RuntimeError("npu prefill is quarantined after driver oopses; see ALLOW_UNSAFE_NPU_PREFILL")
   """One plan per (block, projection) for the prefill shape; gate/up share nothing but the shape."""
   from tinygrad.llm.kernels.amd import ExpertWeights
   count = 0
