@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import sys
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -65,11 +66,23 @@ def main() -> int:
   }
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   tp = Tensor([0.0])
+  # One throwaway submit per chain per forward, testing the per-forward reading of the 6 s fault.
+  reps = {}
+  for b in model.blk:
+    for plan in getattr(b, "_npu_prefill", ()):
+      reps.setdefault(plan.chain, plan)      # first plan per chain; every plan shares its chain's buffers
   for name, ids in cases.items():
+    for c, plan in reps.items():
+      try:
+        print(f"  prime {c.n}x{c.k}: {c.prime(plan, 128)} attempt(s)", flush=True)
+      except RuntimeError as exc:
+        print(f"  prime {c.n}x{c.k}: FAILED {exc}", flush=True)
     phases(reset=True)
+    t0 = time.perf_counter()
     model(ids.reshape(1, 128), (vs,), tp).realize()
+    wall = (time.perf_counter() - t0) * 1e3
     p = phases()
-    print(f"{name:11} calls {p['calls']:3.0f}  submit {p['submit_ms']:9.1f} ms  "
+    print(f"{name:11} wall {wall:8.1f} ms  calls {p['calls']:3.0f}  submit {p['submit_ms']:9.1f} ms  "
           f"npu {p['npu_ms']:8.1f} ms  wait {p['wait_ms']:9.1f} ms", flush=True)
     for ci, c in enumerate(NP.CHAINS):
       log = [(i, c.tm[10 + 2 * i] / 1e6, c.tm[11 + 2 * i] / 1e6) for i in range(NP.CALL_LOG)

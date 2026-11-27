@@ -572,9 +572,27 @@ one lost exactly one submit, at its first use of the down chain, with everything
 chain is not permanently broken and the plan is not misconfigured; the first submit to that chain in a
 forward faults, and the driver's reset makes the next one work.
 
-The cheapest test of that reading is to settle the chain **at the start of each forward** rather than only at
-install (`prime()` currently runs once, in `install_npu_prefill`), which needs one throwaway submit per
-chain per forward - and would cost ~11 ms if it replaces a 6 s timeout.
+**Priming per forward works at 2 layers and fails at 6.** Settling both chains before each forward removed
+the fault completely on the 2-layer arm:
+
+| layers | case | submit | NPU | wait |
+| --: | --- | --: | --: | --: |
+| 2 | repetitive | **64.9 ms** | 64.8 ms | **0.1 ms** |
+| 2 | random | 6,397.3 ms | 56.1 ms | 6,341.2 ms |
+
+At 2 layers the six submits run at 10.4-11.4 ms each with no wait at all - against 6,394 ms before - which
+confirms the fault is a first-submit effect that a throwaway submit absorbs.
+
+**But it does not scale**: at 6 layers the timeout returns (repetitive 6,260.4 ms of wait, random 12,588.4
+ms, i.e. one and two timeouts), with walls of 12.5 s and 15.8 s against a 3.2 s CPU baseline. Since
+`prime()` settles each *chain* once and 6 layers add four more plans per chain, the fault tracks the number
+of distinct **per-plan `codes` buffers**, not the chain: each plan's weight buffer is synced once at install
+and its first submit afterwards is the one that fails.
+
+So the fix has to be per plan - settle every plan's `codes` buffer, not every chain - and the measurement to
+prove it is one 6-layer run with a prime per plan. That is cheap and it is the next step; what this turn
+established is that the 6 s is fully absorbable (2-layer: 6,394 ms -> 64.9 ms) and that the unit that needs
+settling is the plan.
 
 ### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
