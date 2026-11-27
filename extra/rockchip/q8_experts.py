@@ -163,6 +163,13 @@ void q8_grouped(unsigned char *restrict args) {
          by the next block instead of stalling (blocks is 40 or 28, both divisible by four) */
       for (int b = 0; b < {blocks}; b += 4) {
         const U8 *p0 = row + b * 34, *p1 = p0 + 34, *p2 = p1 + 34, *p3 = p2 + 34;
+        /* The stream runs at 2.0 GB/s of 33.79 with the core at only 30% of sdot peak, i.e. it waits on
+           loads. Pull the next block-group in while the current one computes - prefetch cannot change a
+           value, so parity is untouched. */
+        if (b + 8 < {blocks}) {
+          __builtin_prefetch(row + (b + 8) * 34, 0, 3);
+          __builtin_prefetch(row + (b + 8) * 34 + 64, 0, 3);
+        }
         const float s0 = q8_scale(p0), s1 = q8_scale(p1), s2 = q8_scale(p2), s3 = q8_scale(p3);
         for (int i = 0; i < c; i++) {
           const I8 *v = src[i] + b * 32;

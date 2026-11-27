@@ -500,7 +500,27 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### Hoisting the duplicate quantise: 11 calls removed, no time saved
+### Software prefetch: ~1%, confirming the stream is latency-bound with little left
+
+The expert stream moves 2.0 GB/s of the 33.79 ceiling with the core at ~30% of sdot peak, i.e. it waits on
+loads. Pulling the next block-group in during the current one - `__builtin_prefetch`, which cannot change a
+value, so parity is untouched (2.404e-07 / 2.910e-07):
+
+| | before | with prefetch |
+| --- | --: | --: |
+| `q8_grouped_768_896_1280` | 326.97 ms | **317.27** |
+| `q8_grouped_768_1280_896` | 173.12 | 172.37 |
+| prefill wall | 758.5 ms | **749.8 ms** |
+
+About 1% on the row (3% on gate/up). It confirms the diagnosis - the kernel is waiting on loads, not
+bandwidth and not clocks - and it also shows how little latency headroom a prefetch can recover: the
+distance is already one block-group, and the L2 cannot hide more without more independent streams, which is
+what j-blocking tried and what cost 14%.
+
+Kept (no risk, parity identical) but at its true size: the DSOCR row stands at **749.8 ms**, 6.9% above
+701.21.
+
+### Hoisting the duplicate quantise: 11 calls removed, no time saved### Hoisting the duplicate quantise: 11 calls removed, no time saved
 
 `prepare_grouped` was added so gate and up share one route + one `quantize_rows(xf)` + one allocation,
 with `grouped(..., pre=...)` taking the result; `model.py` computes it once for the pair. Parity held
