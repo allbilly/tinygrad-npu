@@ -34,6 +34,12 @@ from tinygrad.uop.ops import Ops, UOp
 # A wrong address in the emitted C is a segfault; a mismatch here names it instead.
 VALIDATE_ONLY = False
 MEMSET_FILLS = False   # ABBA-only; see ab_fills.py
+# Profiling counters are OPT-IN. `run()` used to update them on every emitted call even with
+# TRACE/CALL_TRACE off: two `perf_counter()` reads, a `Device["ROCKCHIP:0"]` lookup with a
+# `fused_stats[0]` read inside a try/except, and three dict updates. Gemma4 emits 297 calls per
+# decode token, so that bookkeeping sat in the shipped hot path. A tool that reads `stats`
+# (attr_by_name, attr_replay, probe_step_overhead, ...) sets this True; benchmarks leave it False.
+COLLECT_STATS = False
 mismatch: list[str] = []
 # One dossier per runtime type that has no usable code address, so the correct attribute
 # can be found without guessing (rt.addr covered only a minority of calls).
@@ -115,6 +121,9 @@ class Compiled:
     self.bound = dict(bound or {})    # capture-time bound variables
     self.names = tuple(names)         # kernel name per emitted call index
     self.call_sites = {} if call_sites is None else call_sites
+    # Resolved (function, payload) list in plan order, built once on the first fast run so the
+    # shipped loop does no dict lookups per emitted call.
+    self._fast: tuple | None = None
     # Resolve each segment's C entry point once. The 2B decode calls this 131 times per step; the
     # `getattr(self.lib, ...)` + `restype` assignment per call is pure overhead in the shipped path.
     # Measured 69.53 -> 69.42 ms/token, and the 70.37 outlier disappeared.
@@ -140,6 +149,29 @@ class Compiled:
     if call_trace is not None and len(self.call_sites) != len(self.seg_names):
       raise RuntimeError("CALL_TRACE requires one operation per compiled segment")
     stats["arr_ms"] += (_t.perf_counter() - _t0) * 1e3
+    # Shipped path: one ctypes call per segment and nothing else (see COLLECT_STATS). The plan and
+    # its argument arrays are identical for every segment in a token, so the only per-segment work
+    # left is the call itself.
+    if not COLLECT_STATS and call_trace is None and TRACE is None:
+      fast = self._fast
+      if fast is None:
+        resolved = []
+        for kind, payload in self.plan:
+          if kind != "c":
+            resolved.append((None, payload))
+            continue
+          fn = self._fns.get(payload)
+          if fn is None:
+            fn = self._fns[payload] = getattr(self.lib, payload)
+            fn.restype = ctypes.c_int
+          resolved.append((fn, payload))
+        fast = self._fast = tuple(resolved)
+      for fn, payload in fast:
+        if fn is None:
+          opaque_runner(payload)
+        elif fn(in_arr, v_arr) != 0:
+          return False
+      return True
     for kind, payload in self.plan:
       if kind == "c":
         _c0 = _t.perf_counter()

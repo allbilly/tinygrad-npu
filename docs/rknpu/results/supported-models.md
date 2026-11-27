@@ -1,33 +1,80 @@
 # The 12 benchmark models on this tree
 
-## DSOCR NPU prefill, two layers: a measured host-side regression
+## DSOCR NPU prefill: a measured regression, and it faults the NPU
 
 With the `params[12]` oops fixed and the domain restored by the 17:35 reboot, the NPU expert plan was
-installed for **two** blocks (the layer-limit avoids holding 2.4 GB of CNA codes beside the 2.4 GB Q8 pack)
-and measured against the Q8 path in the same unpinned-clock window:
+installed on a subset of blocks and measured against the Q8 path in one unpinned-clock window:
 
-| arm | prefill | decode | NPU time in prefill |
+| arm | prefill | decode | NPU device time in prefill |
 | --- | --: | --: | --: |
 | Q8 expert path (baseline) | **3168 ms** | 32.31 tok/s | 0.1 s |
-| Q8 + NPU prefill on 2 of 12 blocks, per-call `UOp.alloc` | **9626 ms** | 29.59 tok/s | 0.1 s |
+| NPU prefill, 2 of 12 blocks, per-call `UOp.alloc` | **9626 ms** | 29.59 tok/s | 0.1 s |
 | same, output **preallocated per plan** | **3205 ms** | 25.91 tok/s | 0.1 s |
-| same preallocated, **6** of 12 blocks | **28296 ms** | 33.88 tok/s | 0.1 s |
+| same preallocated, **6** of 12 blocks, 1 warm-up | **28296 ms** | 33.88 tok/s | 0.1 s |
+| same, **6** of 12 blocks, 2 warm-ups (28.2 / 22.0 / 13.3 s) | **13324 ms** | 34.67 tok/s | 0.0 s |
 
-Two results, both measured in the same unpinned-clock window.
+**Preallocating the plan's output removes the whole host regression** (`9626 -> 3205 ms`), because a
+per-call `Tensor(UOp.alloc(...))` split the capture into a segment per call. That bug is fixed.
 
-**Preallocating the plan's output removes the whole host regression.** `Tensor(UOp.alloc(...))` per call
-split the capture into a segment per call; a persistent per-plan buffer takes the 2-layer arm from 9626 ms
-back to 3205 ms, i.e. equal to the 3168 ms baseline. That bug is fixed (`a2f6e7c8a` followed by this change).
+**The wiring is not a working path.** Two layers show no saving (3205 vs 3168 is noise), and the 6-layer
+arm does not converge: with two warm-ups it reads 28.2, then 22.0, then 13.3 s. That is not a steady
+cost and not a size effect - it is a one-time fault cost per run. The trigger is in the C body's own
+comment: the plane buffer is invalidated by the previous `FROM_DEVICE`, so a submit that follows a chain
+switch faults and the driver soft-resets.
 
-**The wiring still does not scale**: at 6 of 12 blocks the same code reads 28.3 s. With the NPU device time
-still 0.1 s, the extra cost is again host-side (capture/memory), and 2 layers showed no saving at all
-(3205 vs 3168 is noise). So the NPU prefill delivers **no measurable row-level gain** in this form and the
-kernel-level 6.72 ms/768-pair figure must not be extrapolated to a row - the second time that exact
-multiplication has failed (the first was Gemma4's 1.16x K-shape). What is needed is one captured segment for
-the whole expert step (a single plan covering all layers, like the reference's `DecodeLoop` shape), not a
-per-layer program call.
+**Measured consequence: 33 `RKNPU: soft reset, num: 6` lines in dmesg**, timestamped inside these runs.
+The path does not merely underperform, it resets the device, and any measurement taken beside it is
+invalid - a replay A/B run in the same period had a **55.5% spread** and changed sign between two
+invocations. Do not re-run this arm until the chain-switch fault is fixed. The kernel-level
+6.72 ms/768-pair figure must still not be extrapolated to a row.
 
-## The reference run live: Gemma4## The reference run live: Gemma4
+**DSOCR prefill: 968 ms is the real number, and it is not a re-read.** The published row was measured at
+pinned clocks; the same code reads **3168 ms** in the 528 MHz-DDR window, a ratio of 3.27 against a DDR clock
+ratio of 4.00, so most of the time tracks memory clock and the rest is fixed CPU work. What it is *not*: the
+grouped kernel (`q8_experts.py:139-181`) loops experts outermost and reads each expert's weight rows once,
+dotting them against every pair that chose that expert, so the older "31 GB of per-token re-reads" note does
+not describe this path. Removing that explanation leaves the expert GEMM's own arithmetic plus the CPU
+elementwise work, and the only measured path under RKLLM's 701.21 is the reference's NPU expert GEMM
+(617.63 ms) - which is the arm that currently faults (above).
+
+## Gemma4 decode: the device is at 80% of DDR SOL, the gap is the host half
+
+Fresh in-model ledger at the current build (`attr-by-name/gemma4-decode-current.json`, `attr_by_name.py
+decode`, one call per segment so the wall is instrumented and reads high):
+
+| quantity | value |
+| --- | --: |
+| C segments per token (shipped path) | **18** |
+| fused INT8 Linear calls per token | **297** |
+| packed weight bytes | **2.293 GB** - the reference's own load reports 2,293,235,712, i.e. identical |
+| NPU device time per token | **84.8 ms** |
+| implied device bandwidth | **27.0 GB/s = 80% of the 33.79 GB/s DDR ceiling** |
+
+So the device is near its physical wall and cannot be the lever: beating RKLLM's 11.12 tok/s
+(89.93 ms/token) needs the host half at **<= 5.1 ms**, and it measures **9.7 ms** (94.47 - 84.8).
+
+Per-call host cost inside the fused C body, from the 4B in-model capture of the same emitter:
+quantise 6.8 us, two cache syncs 6.4 us, dequantise 9.6 us, call entry 3.8 us. Three consequences:
+
+- **The dequantise pool cannot help decode as written.** Its split is over `regions * key.m` rows, which
+  is **1** at m=1, so three of four threads get no work. The pool stays off; making it useful needs a
+  column split, and at Gemma4's widths that is worth under 1 ms.
+- **Python dispatch is not the gap.** `MAX_CALLS_PER_SEG` already groups the 297 calls into 18 C segments,
+  so the instrumented `outside_run_linear_ms` of 27.30 ms is an artefact of the one-call-per-segment
+  variant, not a shipped cost.
+- **No single fusion closes 4.5 ms.** q/k/v concatenation (35 layers x 2 extra calls removed) is worth
+  ~1.1 ms at the measured per-call cost. The only lever that reaches 5.1 ms is the reference's C
+  `DecodeLoop`, which runs the whole plan inside C - that is a port, not a tweak.
+
+**One real hot-path bug fixed on the way**: `replay_c.Compiled.run` updated its profiling counters on
+every emitted call even with `TRACE`/`CALL_TRACE` off (two `perf_counter()` reads, a `Device[...]` lookup
+with a `fused_stats[0]` read in a try/except, three dict updates). That work is now opt-in
+(`COLLECT_STATS`, set by the six tools that read `stats`). Verified **bit-identical** logits through both
+paths, interleaved four times: `42f4aeb81c1ef81f` on all four. Its own timing A/B measured 0.9910x in one
+run and 1.3603x in the next with a 55.5% spread, so **no speed claim is made for it** - the pairs were
+taken while the NPU was soft-resetting from the DSOCR arm above.
+
+## The reference run live: Gemma4
 
 oNPU's server can run Gemma4 on this board - the GGUF is not in its registry, but
 `POST /api/models/import {"path": ...}` registers it and the ROCKCHIP load takes **353 s** (placement:

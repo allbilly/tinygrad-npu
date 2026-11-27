@@ -21,6 +21,7 @@ thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.REPLAY_SOURCE_OUT = None
 RC.install()
+RC.COLLECT_STATS = True   # this tool reads RC.stats
 
 from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse

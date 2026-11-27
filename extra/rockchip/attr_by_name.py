@@ -17,6 +17,7 @@ if MODE != "decode-nothreads":
     import thread_split; thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC
 RC.install()
+RC.COLLECT_STATS = True   # this tool reads RC.stats
 # The docstring's premise: one emitted call per C segment. It was never set here, so the tool measured
 # 16 segment groups and attributed every call inside a group to one name.
 RC.MAX_CALLS_PER_SEG = 1
