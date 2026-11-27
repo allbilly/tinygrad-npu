@@ -454,7 +454,28 @@ no Gemma4 `.rkllm`), so its column is its published row and nothing more.
 | **device (NPU)** | **86.02 ms** (`submit.user`, 297 submits) | not separable | not available |
 | **host (CPU)** | **23.84 ms** | not separable | not available |
 
-### The three-way class table, with the reference decomposed
+### RKLLM: kernel-level data is not obtainable, and that is now proven
+
+Its own API fixes the floor. `RKLLMPerfStat` (`rkllm.h:282-291`) carries **prefill and generate totals,
+token counts and VmHWM** - two stages, no operators - and is delivered via `RKLLMResult.perf` (`:302`). The
+shared object exports four undeclared helpers (`rkllm_print_timings`, `rkllm_get_timings`,
+`rkllm_print_memorys`, `rkllm_accuracy_analysis`), and disassembly plus its format strings
+(`0x5f67f0`-`0x5f6930`) show `print_timings` emits a **two-row Prefill/Generate table** only.
+`RKLLM_LOG_LEVEL=1|2` is documented as TTFT/TPS/memory. A search of the 17 GB codex store (1411 JSONL, 315
+mentioning rkllm, 23 with perf-table signatures) and the opencode store found only header echoes, llama.cpp
+`eval time=` matches and narrative - no captured per-op table. The reference project's own skill states the
+same limit from the other direction: *"the ioctl trace carries only dom/core_mask/task_number/hw_ns/t0_ns/
+t1_ns. There is no kernel name in it"* and *"RKLLM exposes no per-phase labels (closed library)"*.
+
+Ten `.rkllm` files exist on disk (Qwen3 0.6B x3, LFM2.5-VL, ChatGLM3-6B, MiniCPM3-4B, a synthetic model,
+two text models) - **none is Gemma4**, and its toolkit is `linux_x86_64`-only on this aarch64 host. So for
+those ten models RKLLM's per-stage numbers are reproducible but never per-op; for Gemma4 it is neither.
+
+One protocol fact worth carrying: `benchmark.md:3-5` records **max CPU/NPU clocks** and
+`optimization_level=0` for the published table, and nothing about warm-up or repeats - so its `11.12 tok/s`
+is a max-clock number with no stated trial count, and our pinned row (10.585) is the fair comparison to it.
+
+### The three-way class table, with the reference decomposed### The three-way class table, with the reference decomposed
 
 A per-kernel Gemma4 decode profile **does exist** in the reference archive:
 `~/oNPU/docs/benchmark-gemma4-current-profile-20261104.json` -> `phase_profile.decode.profile`, 42 kernels
