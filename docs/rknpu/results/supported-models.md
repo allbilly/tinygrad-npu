@@ -500,7 +500,28 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The float-lane accumulator: DSOCR prefill 943.2 -> 755.9 ms (kept)
+### The runtime-c specialisation is refuted, and it is 3.7x worse
+
+The isolated body measured a compile-time pair bound at 1.19x over a runtime one (35.3 -> 42.1 GFLOP/s), so
+the kernel got three specialised bodies (`c <= 8`, `c <= 16`, generic) with padded lanes pre-defined and the
+store loop still bounded by the real `c` (an out-of-range `slots[]` write would corrupt the next expert's
+rows, which parity cannot see). Parity held exactly (2.404e-07 / 2.910e-07) and the result was:
+
+| kernel | float-lane | + specialisation |
+| --- | --: | --: |
+| `q8_grouped_768_896_1280` | 325.12 ms | **1207.15** |
+| `q8_grouped_768_1280_896` | 172.00 | **655.09** |
+| prefill wall | **755.9 ms** | **2195.3** |
+
+3.7x slower. The padded lanes compute 16 pairs for a `c` of ~12, which is only 33% more work, and three
+bodies is 3x the code - but neither explains 3.7x, so the accumulators did not reach registers and the
+isolated body's 1.19x does not transfer. Reverted; the kept version remains 755.9 ms.
+
+The lesson is narrower than "specialisation is bad": the 1.19x in `align_bench.c` compared bodies whose
+accumulator was a single scalar, not a 16-lane array, so the benchmark never measured the thing the
+specialisation was supposed to fix.
+
+### The float-lane accumulator: DSOCR prefill 943.2 -> 755.9 ms (kept)### The float-lane accumulator: DSOCR prefill 943.2 -> 755.9 ms (kept)
 
 The isolated body said the four-scale tail costs **1.40x** (35.3 -> 25.3 GFLOP/s), and it is 39 of the 40
 `vaddvq` per (row, pair). Replacing the four cross-lane reductions with four `vfmaq_f32` lanes and one
