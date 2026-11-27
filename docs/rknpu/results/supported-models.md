@@ -1,6 +1,34 @@
 # The 12 benchmark models on this tree
 
-## Against RKLLM: 10 of 12 ahead on both phases
+## The reference run live: Gemma4
+
+oNPU's server can run Gemma4 on this board - the GGUF is not in its registry, but
+`POST /api/models/import {"path": ...}` registers it and the ROCKCHIP load takes **353 s** (placement:
+`precision int8`, `packed_weight_bytes 2,293,235,712`, `fused_gelu_ffn_blocks 35` with SDK prefill,
+`cpu_attention_blocks 35`, `cpu_norms 71`, `scalar_decode_loop` ready at stream_batch 4 / nonstream_batch
+32, `shared_host_pool`, `cpu_q8_embedding` + `cpu_q8_side_embedding`). Measurement harness:
+`docs/rknpu/results/reference-live/measure_ref.py`.
+
+The board rebooted at 17:35 and the clocks are **not pinned** (governors `ondemand`, NPU min 300 MHz, DDR
+528 MHz), so absolute numbers are not comparable to the ledger - but a comparison taken in the same window
+is, because both arms see the same clock state.
+
+| Gemma4-E2B | prefill | decode |
+| --- | --: | --: |
+| oNPU live (3+10, 130-token prompt) | **813.08 ms** | **11.411 tok/s** |
+| ours (3+3, 128-token prompt), same window | **613.50 ms** | 9.88 tok/s |
+| published oNPU | 479.08 ms | 11.37 tok/s |
+| published RKLLM | 599.06 ms | 11.12 tok/s |
+
+Three conclusions. (1) **Our prefill beats the live reference by 25%**; the published 479.08 is not
+reproducible (live is 70% slower), just as Qwen2's published 141.62 was not (live was 30% faster) - the
+published TTFT column is unreliable in both directions, and the live engine is the reference. (2) **Decode
+is where we lose, by 13% against the live engine** (9.88 vs 11.411), which is consistent with the pinned-clock
+row (10.585 vs 11.12 for RKLLM, -4.8%). (3) The decode difference is structural, not a kernel: the reference
+runs a `scalar_decode_loop` (batched scalar decoder) with a shared host pool and 18,209 NPU submissions per
+request, while ours issues 297 submits/token plus ~1100 replay calls.
+
+## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
