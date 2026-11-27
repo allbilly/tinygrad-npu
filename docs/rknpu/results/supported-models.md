@@ -693,7 +693,29 @@ So **one Gemma4 reference load per boot**: each run allocates 2.29 GB and does n
 second load cannot allocate. Any comparison that needs two reference loads (for example an
 `npu_decode off` arm to measure its host cost) needs a reboot between them.
 
-### Why two of the three columns stop at totals### Why two of the three columns stop at totals
+### Per-call cost is not comparable across the two profilers
+
+Dividing the profiled class table by call count looks like it reveals a lever, and does not:
+
+| class | ours ms / calls | us per call | oNPU ms / calls | us per call |
+| --- | --: | --: | --: | --: |
+| GEMM | 89.81 / 297 | **302.4** | 88.86 / 277 | 320.8 |
+| attention | 22.83 / 383 | 59.6 | 7.89 / 35 | 225.4 |
+| elementwise / norm | 11.01 / 441 | 25.0 | 5.56 / 555 | 10.0 |
+| other | 0.36 / 1 | 360.0 | 12.85 / 1230 | 10.4 |
+| **non-GEMM total** | **34.20 / 825** | **41.5** | **28.60 / 2374** | **12.0** |
+
+Ours looks 3.5x more expensive per non-GEMM call, which would be worth 441 x 15 us = 6.6 ms on the
+elementwise class alone - more than the 4.5 ms the row needs. **It is an artefact of the two profilers
+counting differently**: our by-name ledger runs the one-call-per-segment variant, whose `by_seg` bookkeeping
+does two `perf_counter()` reads and three dict updates *per emitted call*, and that is exactly the cost this
+table is dividing by. The reference's profiler labels calls inside its own replay and adds no per-call timer.
+
+So per-call cost cannot be compared across engines, and equal totals at the same instrumentation level are
+the only fair use of this table. A per-call claim would need both engines timed by the same mechanism, which
+neither exposes.
+
+### Why two of the three columns stop at totals### Why two of the three columns stop at totals### Why two of the three columns stop at totals
 
 - **RKLLM has no per-kernel artefact.** A full search of `~/rkllm` finds `benchmark.md` (TTFT / Tokens/s /
   memory) and converter logs; no profile, no per-op timing, and its toolkit ships `linux_x86_64` wheels
