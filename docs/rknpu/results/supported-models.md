@@ -433,9 +433,14 @@ forwards). Two blocks, one warm-up and one trial, 12 calls:
 
 So the 13 s was one blocking ioctl call per expert GEMM, and each takes ~1.06 s. Against the task's actual
 work - 768 pairs x 1280 x 896 is 1.76 GFLOP, ~1 ms at this board's 1.97 TFLOP/s - **the submit is ~1000x
-the compute it should be doing**. That is not a scheduling margin or a driver wait that a timeout could
-explain: the task program is asking the NPU for far more work than the GEMM requires, which puts the fault
-in the patched register words rather than in the host path, the syncs, or the loops.
+the compute it should be doing**.
+
+**It is a fault, not over-work.** The driver's reset counter rose **38 -> 88 across the two instrumented
+runs**, i.e. ~25 `RKNPU: soft reset, num: 6` per run for 12 measured calls plus priming. Each call is
+therefore faulting and paying the driver's recovery, and ~1.06 s is what that recovery costs. This is the
+same failure the C body documents: the plane buffer is invalidated by the previous `FROM_DEVICE`, and a
+submit that follows a chain switch fails with `status=30`. The phase counter now puts a number on it -
+1.06 s per faulted submit - which no timing estimate had before.
 
 The same patch machinery is known-good elsewhere: the fused INT8 Linear builds its bodies with
 `_int8_matmul_body` and patches them per call, and it runs at 89.6% of DDR. So the fix is an audit of
