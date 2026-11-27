@@ -416,7 +416,38 @@ not yet established whether that is NPU execution, a wait in the blocking ioctl,
 path - the instrumentation that would separate them is five `uint64` accumulators passed like `params[7]`
 already passes `self.status`, bracketing the four ioctl sites and the whole call.
 
-### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
+### DSOCR NPU prefill: 99.5% of the time is the submit ioctl, at ~1.06 s per call
+
+Phase counters are now in the emitted C (nine `uint64` accumulators in a slot the params block already
+passed like `params[7]`/`self.status`, reset after priming so retries are not attributed to the measured
+forwards). Two blocks, one warm-up and one trial, 12 calls:
+
+| phase | total | per call | share |
+| --- | --: | --: | --: |
+| **submit ioctl** | **12,690.50 ms** | **1,057.54 ms** | **99.5%** |
+| quantise | 38.43 ms | 3.20 ms | 0.3% |
+| dequantise | 18.08 ms | 1.51 ms | 0.1% |
+| four `sync_mem` (payload, cmd, planes TO, planes FROM) | 2.07 ms | 0.17 ms | 0.0% |
+| cmd build (66 slots) | 0.22 ms | 0.02 ms | 0.0% |
+| **sum of phases** | **12,749.30 ms** | 1,062 ms | 100% |
+
+So the 13 s was one blocking ioctl call per expert GEMM, and each takes ~1.06 s. Against the task's actual
+work - 768 pairs x 1280 x 896 is 1.76 GFLOP, ~1 ms at this board's 1.97 TFLOP/s - **the submit is ~1000x
+the compute it should be doing**. That is not a scheduling margin or a driver wait that a timeout could
+explain: the task program is asking the NPU for far more work than the GEMM requires, which puts the fault
+in the patched register words rather than in the host path, the syncs, or the loops.
+
+The same patch machinery is known-good elsewhere: the fused INT8 Linear builds its bodies with
+`_int8_matmul_body` and patches them per call, and it runs at 89.6% of DDR. So the fix is an audit of
+`npu_experts_prefill`'s patch words (`LHS_WORD`, `RHS_WORD`, `DST_WORD`, and the `tmpl + (m-1)*BODY`
+template selection) against the working `npu_linear` path - with the caution that a malformed submit on
+this board has soft-reset it before, so it should be diffed and checked at m=1 against a known output
+before any further 6-block run.
+
+This also explains why the 2-block arm read 9.6 s against a 3.2 s CPU baseline: the NPU path is doing
+~1000x the necessary work per submit, so more layers only add more of the same.
+
+### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
 The obvious explanation for 2 layers running at baseline (3205 ms) while 6 layers cost 28.2/22.0/13.3 s -
 superlinear, and non-convergent - was IOMMU domain exhaustion: all expert packs are hard-coded to

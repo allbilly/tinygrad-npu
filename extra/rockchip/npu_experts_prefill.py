@@ -21,6 +21,7 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass, replace
 
+import atexit
 import numpy as np
 
 from tinygrad import Context, Tensor, dtypes
@@ -51,6 +52,9 @@ def _source(n: int, k: int, pairs: int, expert_bytes: int, header: int, payload_
   return f"""
 typedef unsigned char U8; typedef signed char I8; typedef unsigned int U32; typedef unsigned long long U64;
 extern int ioctl(int,unsigned long,...);
+extern int clock_gettime(int,void*);
+#define NS(a,b) ((U64)((b)[0]-(a)[0])*1000000000ULL+(U64)((b)[1]-(a)[1]))
+#define NOW(v) long v[2]; clock_gettime(1,v);
 struct Sync {{U32 flags,reserved;U64 object,offset,size;}} __attribute__((packed));
 struct Submit {{U32 flags,timeout,start,number,counter;int priority;U64 object,regcfg,base,user;
                U32 mask;int fence;U32 subcores[10];}} __attribute__((packed));
@@ -79,11 +83,17 @@ void npu_experts_prefill(void *args) {{
   I8 *pc = (I8*)(params[0] + {header});
   const int *planes = (const int*)params[2];
   U64 *cmdw = (U64*)params[4];
+  /* Phase counters. Slots: 0 quantise, 1 sync payload, 2 cmd build, 3 sync cmd, 4 sync planes TO,
+     5 submit ioctl, 6 sync planes FROM, 7 dequantise, 8 calls. The counted loops are 70-226 ms for a
+     6-block prefill and the four syncs measure 1.9 ms, so whatever the 13 s is, it is in one of these. */
+  U64 *tm = (U64*)params[16];
+  tm[8] += 1;
 
   int start_of[{EXPERTS}], start = 0;
   for (int e = 0; e < {EXPERTS}; e++) {{ start_of[e] = start; start += counts[e]; }}
 
   /* 1. quantise every pair row into expert-major slot order, so expert e owns rows [start, start+c) */
+  NOW(tq0); NOW(tq1);
   for (int e = 0; e < {EXPERTS}; e++) {{
     const int c = counts[e], base = start_of[e];
     for (int r = 0; r < c; r++) {{
@@ -99,11 +109,15 @@ void npu_experts_prefill(void *args) {{
       }}
     }}
   }}
+  clock_gettime(1,tq1); tm[0] += NS(tq0,tq1);
 
+  NOW(t1a); NOW(t1b);
   int err = sync_mem((int)fd, 1, params[1], {payload_size}ULL);
+  clock_gettime(1,t1b); tm[1] += NS(t1a,t1b);
   if (err) {{ *(int*)(params[7]) = 10; return; }}
   /* 2. per slot: the template for this expert's count, then the three addresses. Empty experts point
      at the scratch row so their task is a legal 1-row job that nobody reads. */
+  NOW(t2a); NOW(t2b);
   for (int slot = 0; slot < {tasks}; slot++) {{
     const int e = slot % {EXPERTS};
     const int c = counts[e];
@@ -115,23 +129,33 @@ void npu_experts_prefill(void *args) {{
     patch(w, {RHS_WORD}, params[15] + (U64)e * {expert_bytes});
     patch(w, {DST_WORD}, params[9] + (U64)row * {n} * 4);
   }}
+  clock_gettime(1,t2b); tm[2] += NS(t2a,t2b);
+  NOW(t3a); NOW(t3b);
   err = sync_mem((int)fd, 1, params[5], {cmd_size}ULL);
+  clock_gettime(1,t3b); tm[3] += NS(t3a,t3b);
   /* the plane buffer is invalidated by the previous FROM_DEVICE; without cleaning it again the next
      submit to a chain faults and the driver soft-resets (measured: alternating two chains, the first
      submit after a switch failed with status=30 and the retry wrote the full plane) */
+  NOW(t4a); NOW(t4b);
   err |= sync_mem((int)fd, 1, params[3], {planes_bytes}ULL);
+  clock_gettime(1,t4b); tm[4] += NS(t4a,t4b);
   if (err) {{ *(int*)(params[7]) = 20; return; }}
   if (!err) {{
     struct Submit submit = {{5,6000,0,{tasks},0,0,params[10],0,0,0,{core_mask},-1,{{{subs}}}}};
+    NOW(t5a); NOW(t5b);
     err = ioctl((int)fd, {NL._SUBMIT_REQUEST}UL, &submit);
+    clock_gettime(1,t5b); tm[5] += NS(t5a,t5b);
     if (err) {{ *(int*)(params[7]) = 30; return; }}
   }}
+  NOW(t6a); NOW(t6b);
   err = sync_mem((int)fd, 2, params[3], {planes_bytes}ULL);
+  clock_gettime(1,t6b); tm[6] += NS(t6a,t6b);
   if (err) {{ *(int*)(params[7]) = 40; return; }}
   *(int*)(params[7]) = 0;
   if (err) return;
 
   /* 3. dequantise slot rows into pair order */
+  NOW(t7a); NOW(t7b);
   for (int e = 0; e < {EXPERTS}; e++) {{
     const int c = counts[e], base = start_of[e];
     for (int r = 0; r < c; r++) {{
@@ -140,6 +164,7 @@ void npu_experts_prefill(void *args) {{
         out[(long)pair * {n} + j] = (float)planes[(long)slot * {n} + j] * xs[slot] * wsc[(long)e * {n} + j];
     }}
   }}
+  clock_gettime(1,t7b); tm[7] += NS(t7a,t7b);
 }}
 """
 
@@ -152,6 +177,29 @@ def route(sel: Tensor) -> tuple[Tensor, Tensor]:
   counts = Tensor.empty(EXPERTS, dtype=dtypes.int32, device=sel.device)
   return tuple(Tensor.custom_kernel(slots, counts, sel.contiguous(),
                                     fxn=lambda s, c, x: _route_program(pairs))[:2])
+
+
+PHASES = ("quantise", "sync_payload", "cmd_build", "sync_cmd", "sync_planes_to", "submit",
+          "sync_planes_from", "dequantise")
+CHAINS: list = []
+
+
+def _report_phases() -> None:
+  """Print where a DSOCR NPU expert prefill spends its time, from the C's own clock_gettime brackets."""
+  if not CHAINS:
+    return
+  tot = [sum(c.tm[i] for c in CHAINS) for i in range(9)]
+  if not tot[8]:
+    return
+  span = sum(tot[:8]) or 1
+  print(f"\n[npu-prefill phases] {tot[8]:.0f} calls", flush=True)
+  for i, name in enumerate(PHASES):
+    print(f"  {name:18}{tot[i] / 1e6:9.2f} ms{tot[i] / tot[8] / 1e6:9.2f} ms/call"
+          f"{100 * tot[i] / span:6.1f}%", flush=True)
+  print(f"  {'sum of phases':18}{span / 1e6:9.2f} ms", flush=True)
+
+
+atexit.register(_report_phases)
 
 
 class NpuPrefillChain:
@@ -170,6 +218,8 @@ class NpuPrefillChain:
     self.expert_bytes = n * self.padded
     self.pairs = tokens * 6
     self.dev = dev
+    self.tm = (ctypes.c_uint64 * 9)()
+    CHAINS.append(self)
     self.cmd, self.task, self.tasks, self.core_mask, self.subcores = _encode_task_chain(
       dev, tuple(_int8_matmul_body(1, n, self.padded, 0, 0, 0, n) for _ in range(SLOTS)), 3)
     self.header = round_up(self.pairs * 4, 64)
@@ -261,14 +311,14 @@ class NpuPrefillPlan:
     self.n, self.k, self.pairs = chain.n, chain.k, chain.pairs
     self.status = ctypes.c_int(0)
     # layout shared with the C, pinned in _source's comment
-    self.params = (ctypes.c_uint64 * 16)(
+    self.params = (ctypes.c_uint64 * 17)(
       chain.payload.addr, chain.payload.meta.obj_addr,
       chain.planes.addr, chain.planes.meta.obj_addr,
       chain.cmd.addr, chain.cmd.meta.obj_addr,
       chain.dev.fd.fd, ctypes.addressof(self.status),
       chain.payload.dma, chain.planes.dma, chain.task.meta.obj_addr,
       chain.n, chain.padded, chain.expert_bytes, chain.pairs,
-      codes.uop.buffer._buf.dma)
+      codes.uop.buffer._buf.dma, ctypes.addressof(chain.tm))
     self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
     # One output buffer per plan, allocated now: a per-call `UOp.alloc` inside the forward split the
     # capture into a segment per call and cost 6.4 s of host time on a two-layer install (9626 vs 3168 ms
@@ -318,4 +368,9 @@ def install_npu_prefill(model, dev: Device, tokens: int, layers: int | None = No
       row.append(plan)
     blk._npu_prefill = tuple(row)
     count += 1
+  # Zero the phase counters AFTER priming: a chain's first submit after a switch faults and is retried
+  # (see `prime`), and those retries would otherwise be attributed to the measured forwards.
+  for chain in chains.values():
+    for i in range(9):
+      chain.tm[i] = 0
   return count
