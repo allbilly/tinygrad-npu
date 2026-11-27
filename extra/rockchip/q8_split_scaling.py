@@ -31,9 +31,11 @@ N, K, E = 896, 1280, 64
 PAIRS, TOKENS = 768, 128
 
 
-def bench(split: bool, reps: int = 20) -> tuple[float, float]:
-  if split:
+def bench(threads: int, reps: int = 20) -> tuple[float, float]:
+  """threads=0 means no split at all; 1..4 is the pool split with that many workers."""
+  if threads:
     thread_split.THREAD_SPLIT["q8_grouped"] = 2
+    thread_split.THREAD_SPLIT_THREADS = threads
   else:
     thread_split.THREAD_SPLIT.pop("q8_grouped", None)
   Q._grouped_program.cache_clear()          # force the emitter to re-see the transform
@@ -52,18 +54,19 @@ def bench(split: bool, reps: int = 20) -> tuple[float, float]:
     plan.grouped(s, xt, rm).realize()
   ms = (time.perf_counter() - t0) / reps * 1e3
   mac = PAIRS * N * K
-  return ms, 2 * mac / ms / 1e9
+  return ms, 2 * mac / ms / 1e6          # GFLOP/s
 
 
 def main() -> int:
   print(f"one grouped projection: {PAIRS} pairs x {N} x {K} = {2 * PAIRS * N * K / 1e9:.2f} GFLOP")
-  print(f"{'arm':16}{'ms':>9}{'GFLOP/s':>10}")
-  serial, s_gbs = bench(False)
-  split, p_gbs = bench(True)
-  print(f"{'serial':16}{serial:9.2f}{s_gbs:10.1f}")
-  print(f"{'4-way split':16}{split:9.2f}{p_gbs:10.1f}")
-  print(f"\nsplit/serial speedup {serial / split:.3f}x   (4x would be 4.000x)")
-  print(f"per-thread rate under split {p_gbs / 4:.1f} GFLOP/s vs {s_gbs:.1f} single-threaded")
+  print(f"{'arm':14}{'ms':>9}{'GFLOP/s':>10}{'per worker':>12}{'speedup':>9}")
+  serial_ms, serial_gbs = bench(0)
+  print(f"{'serial':14}{serial_ms:9.2f}{serial_gbs:10.1f}{'-':>12}{1.0:9.3f}x")
+  for t in (1, 2, 4):
+    ms, gbs = bench(t)
+    print(f"{'split x' + str(t):14}{ms:9.2f}{gbs:10.1f}{gbs / t:12.1f}{serial_ms / ms:8.3f}x")
+  print("\nreading: if 'per worker' is flat the limit is contention; if it falls with t, handoff/imbalance;")
+  print("if split x1 ~ serial the wrapper costs little and the gap is in the body.")
   return 0
 
 

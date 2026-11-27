@@ -500,7 +500,30 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The four-way split gives 2.376x, not 4x - so there are two independent 2x gaps
+### The split's sublinearity is contention, and the wrapper is free
+
+Sweeping the worker count (`q8_split_scaling.py`, same projection, program cache cleared per arm):
+
+| arm | ms | GFLOP/s | per worker | speedup |
+| --- | --: | --: | --: | --: |
+| serial | 94.23 | 18.7 | - | 1.000x |
+| split x1 | 94.27 | 18.7 | 18.7 | **1.000x** |
+| split x2 | 55.95 | 31.5 | 15.7 | 1.684x |
+| split x4 | 37.79 | 46.6 | **11.7** | 2.494x |
+
+1. **The wrapper is free** - one worker is byte-for-byte the serial time (94.27 vs 94.23 ms), so the pool
+   dispatch and the `_part` split cost nothing. That rules out handoff as the cause.
+2. **Per-worker throughput falls monotonically** (18.7 -> 15.7 -> 11.7), which is contention, not load
+   imbalance - the n-slices are equal by construction.
+3. **The x4 aggregate (46.6) is barely above one isolated core (40-45, `align_bench.c`)**, so four workers
+   are buying almost nothing over one. Whatever binds is shared.
+
+That last point is the important one for the target: if ~47 GFLOP/s is a ceiling this access pattern hits
+regardless of worker count, then 2x on the expert GEMM cannot come from the split, and must come from the
+second gap - the serial kernel's 18.7 GFLOP/s against the isolated body's 40-45 on ONE core. Closing that
+would put a single thread at ~40 and the row at 682 -> ~340 ms without touching the split at all.
+
+### The four-way split gives 2.376x, not 4x - so there are two independent 2x gaps### The four-way split gives 2.376x, not 4x - so there are two independent 2x gaps
 
 `q8_split_scaling.py` runs one grouped projection (768 pairs x 896 x 1280 = 1.76 GFLOP) with `q8_grouped`
 present in `THREAD_SPLIT` and removed, clearing `_grouped_program` between arms so the transform actually
