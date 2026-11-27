@@ -521,11 +521,24 @@ So the kernel is at **30% of the hardware's integer dot-product peak**, with 3.3
 | **2.0x -> 341 ms** | **597 ms** | **beats** |
 | 3.0x -> 227 ms | 483 ms | beats |
 
-**A concrete suspect for the 3x.** `pack_q8` stores each 32-code block as 34 bytes with its 2-byte scale
-inline, so every weight vector load in the kernel is at `(const int8_t*)p + 2` - **2-byte misaligned on every
-access**, 8 per block-group per row. Storing the scales in a separate array makes the codes contiguous and
-16-byte aligned, which is the standard fix and costs one pass over the pack. This is a CPU packing change,
-not a driver one, and it has a measured target to beat (2x on 682 ms).
+**The alignment suspect is refuted, and the test produced a better number.** `pack_q8` interleaves a 2-byte
+fp16 scale with the 32 codes, so every weight load sits at `p + 2`. Isolating exactly that variable
+(`extra/rockchip/align_bench.c`: the same 8 x `vdotq` body, aligned versus `+2`, same working set,
+`-march=armv8.2-a+dotprod`, one core):
+
+| arm | ms | GFLOP/s |
+| --- | --: | --: |
+| aligned | 14.60 | 42.1 |
+| `offset+2` | 14.94 | 41.1 |
+| ratio | **1.023x** | |
+
+So misalignment costs **2%**, not 2x - the packing change is not worth making and was dropped before it was
+written.
+
+The benchmark did measure something more useful: **the isolated body reaches 42.1 GFLOP/s on ONE core**, while
+the expert kernel achieves 86.8 GFLOP/s across four cores, i.e. **21.7 per core**. The 2x headroom is real,
+and it lives in what surrounds the loop - the per-pair `src[i]` indirection, the gathered activation rows and
+the `acc`/`facc` arrays - not in the weight addressing. That is where the 2x has to come from.
 
 ### DSOCR's prefill is 79% outside the compiled replay### DSOCR's prefill is 79% outside the compiled replay
 
