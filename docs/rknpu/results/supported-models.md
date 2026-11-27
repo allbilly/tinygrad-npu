@@ -140,7 +140,42 @@ row (10.585 vs 11.12 for RKLLM, -4.8%). (3) The decode difference is structural,
 runs a `scalar_decode_loop` (batched scalar decoder) with a shared host pool and 18,209 NPU submissions per
 request, while ours issues 297 submits/token plus ~1100 replay calls.
 
-## The reference run live: Qwen3-VL 2B
+## Gemma4 decode: the device cost is 87% of DDR plus 39 us per submit
+
+Fitting `time = a + bytes/BW` to the per-shape rows in `attr-by-name/gemma4-decode-current.json` (eight
+geometries, 0.39 to 37.45 MB) gives an essentially exact model:
+
+| term | value |
+| --- | --: |
+| fixed cost per submit | **38.99 us** |
+| marginal | 33.97 us/MB = **29.44 GB/s = 87% of the 33.79 GB/s DDR ceiling** |
+| fit quality | **R^2 = 0.9998** |
+| implied for 2.229 GB over 297 submits | **87.29 ms**, against 86.86 ms measured device time |
+
+So "80% of DDR" is not a streaming wall. It is **87% asymptotic bandwidth plus 11.58 ms of fixed
+per-submit latency** (297 x 38.99 us). The bandwidth side is close to physics and cannot move; the
+latency side is exactly what the remaining 4.5 ms consists of.
+
+**The 297 submits are one per dependent operation, not fat to trim.** `linear_map.py` resolves the call
+graph: every one of the 35 blocks packs exactly six Linears - `ffn_gateup` 12288x1536, `ffn_down`
+1536x6144 (two K tiles, forced by the 4096 wall), `attn_qkv` 2560x1536 (already fused from q/k/v),
+`attn_output`, `inp_gate` 256x1536 and `proj` 1536x256 - and each consumes the previous one's output, so
+the CPU must quantise between them. Moving one of them to the CPU saves its submit latency but not the
+others'.
+
+The three geometries that pay the latency worst are also the smallest:
+
+| geometry | calls | device | at ideal | waste |
+| --- | --: | --: | --: | --: |
+| `inp_gate` 256x1536 | 35 | 1.83 ms | 0.41 ms | **1.42 ms** |
+| `proj` 1536x256 (K padded to 512) | 35 | 2.30 ms | 0.81 ms | **1.48 ms** |
+| `ffn_down` tile 1536x2048 | 35 | 5.10 ms | 3.26 ms | **1.85 ms** |
+
+Those three account for 4.75 ms of waste, i.e. the whole gap - but removing it means either keeping the
+activations on-device between ops (the reference's fused norm/quant chains) or moving the two smallest
+onto the CPU, which changes the packing rule for every model and would need all 12 rows re-measured.
+
+## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 
 Imported `Qwen3VL-2B-Instruct-Q8_0.gguf` into the same server (`POST /api/models/import`, then a ROCKCHIP
 load that reached `ready` in **130 s**) and measured it with the published protocol (128-token prompt,
