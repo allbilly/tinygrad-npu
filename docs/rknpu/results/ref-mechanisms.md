@@ -38,6 +38,15 @@ ONPU_SWIGLU_PACK_STATIC_LAYOUT=1  ONPU_EXP2_FAST_PATH=1           ONPU_CPU_TOKEN
 ONPU_FFN_PACKED_UPLOAD=1          ONPU_CPU_PREFILL_LAYOUT=1       ONPU_PREFILL_CPU_TUNING=1
 ```
 
+**These are the reference's settings, not ours.** Grepping our `tinygrad/` and `extra/rockchip/` for the
+seven vars that matter here (`ONPU_NORM_QUANT`, `ONPU_CPU_DECODE_POOL`, `ONPU_SHARED_HOST_POOL`,
+`ONPU_SWIGLU_*`, `ONPU_INT8_EXPERT_DEPTHS`, `ONPU_EXP2_SCALE_BITS`, `ONPU_STATIC_PREFILL`) returns
+**zero consumers** - every hit is in `run_ref.py` / `ref_kernel_profile.py`, which export them to drive the
+reference. Of that set only `ONPU_NORM_QUANT` is both decode-path and genuinely absent from our tree, and
+its price is measured: our Qwen2-0.5B norm pair is `E_224_4` 0.204 ms (74 calls) + `r_224_4` 0.042 ms
+(49 calls) = **0.246 ms/token**, ~1.1% of a 21.5 ms step against a 4.9% decode gap. Fusing norm into the
+fused Linear's quantise is therefore a ~1% change, not a row lever.
+
 Two of these are the whole answer, because their cost is what our class table shows as our largest
 non-device rows.
 
