@@ -526,7 +526,37 @@ machinery - it is a prefill **running outside the compiled replay**, which is th
 Gemma4's prefill beat the live reference. The reference's own prefill runs through `NativeReplay` with a
 published execution proof; ours does not attach for this model at all.
 
-**Correction after reading the reference's phase handling:** it does not fail to attach - it attaches and
+**Final correction: the replay runs, and the prefill is 943.2 ms, 100% attributed.** Both earlier readings
+were artefacts of the same mistake - taking the baseline before any replay had happened. The counters in the
+compiled lib are cumulative since load, so a cold first call (compile included) reads 4546.7 ms with only
+21% attributed; one warm replay before the baseline gives:
+
+```
+wall 943.2 ms | attributed 938.6 ms (100%) over 445 calls
+```
+
+which matches the published 968.01 ms row. The clean decomposition is:
+
+| class | ms | share |
+| --- | --: | --: |
+| expert grouped GEMM (`q8_grouped_768_896_1280` + `_1280_896`) | **682** | **72%** |
+| elementwise | 115 | 12% |
+| reduction / norm | 53 | 6% |
+| attention | 22 | 2% |
+| everything else | 66 | 7% |
+
+**And that reverses the port decision.** With the real non-expert part at 256 ms rather than the ablation's
+contaminated 436:
+
+```
+256 ms non-expert + 33 x 11.90 ms (our measured NPU projection) = 649 ms  <  701.21
+```
+
+So routing the expert GEMM through the NPU wins by 52 ms, where the earlier reading said it would miss by
+128. The lever is real: the expert GEMM has to go from 682 ms to ~445 ms, and 11.90 ms per projection
+already does that.
+
+**Superseded framing, kept only to mark what was wrong:** it does not fail to attach - it attaches and
 then does not execute. The replay's own accounting, printed alongside the site table, reads:
 
 ```

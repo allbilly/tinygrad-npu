@@ -60,6 +60,8 @@ def main() -> int:
   tp = Tensor([0.0])
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   model(ids, (vs,), tp).realize()        # capture + compile; the segments are emitted on the NEXT call
+  model(ids, (vs,), tp).realize()        # WARM replay: the counters are cumulative since lib load, so the
+                                         # baseline must be taken after a replay has actually happened
   s0, n0 = read_sites()
   t0 = time.perf_counter()
   model(ids, (vs,), tp).realize()
