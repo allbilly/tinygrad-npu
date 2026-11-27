@@ -67,16 +67,23 @@ def main() -> int:
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   tp = Tensor([0.0])
   # One throwaway submit per chain per forward, testing the per-forward reading of the 6 s fault.
-  reps = {}
+  # EVERY plan, not one per chain: each plan owns its own `codes` weight buffer, and the fault follows
+  # the buffer's first use rather than the chain's.
+  reps: dict = {}
   for b in model.blk:
     for plan in getattr(b, "_npu_prefill", ()):
-      reps.setdefault(plan.chain, plan)      # first plan per chain; every plan shares its chain's buffers
+      reps.setdefault(plan.chain, []).append(plan)
   for name, ids in cases.items():
-    for c, plan in reps.items():
-      try:
-        print(f"  prime {c.n}x{c.k}: {c.prime(plan, 128)} attempt(s)", flush=True)
-      except RuntimeError as exc:
-        print(f"  prime {c.n}x{c.k}: FAILED {exc}", flush=True)
+    t_prime = time.perf_counter()
+    settled = 0
+    for c, plans in reps.items():
+      for plan in plans:
+        try:
+          settled += c.prime(plan, 128)
+        except RuntimeError as exc:
+          print(f"  prime {c.n}x{c.k}: FAILED {exc}", flush=True)
+    print(f"  primed {sum(len(v) for v in reps.values())} plans, {settled} submits, "
+          f"{(time.perf_counter() - t_prime) * 1e3:.0f} ms", flush=True)
     phases(reset=True)
     t0 = time.perf_counter()
     model(ids.reshape(1, 128), (vs,), tp).realize()

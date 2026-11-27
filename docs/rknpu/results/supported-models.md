@@ -589,10 +589,32 @@ ms, i.e. one and two timeouts), with walls of 12.5 s and 15.8 s against a 3.2 s 
 of distinct **per-plan `codes` buffers**, not the chain: each plan's weight buffer is synced once at install
 and its first submit afterwards is the one that fails.
 
-So the fix has to be per plan - settle every plan's `codes` buffer, not every chain - and the measurement to
-prove it is one 6-layer run with a prime per plan. That is cheap and it is the next step; what this turn
-established is that the 6 s is fully absorbable (2-layer: 6,394 ms -> 64.9 ms) and that the unit that needs
-settling is the plan.
+**The per-plan hypothesis is then refuted as well, and the refutation is informative.** Priming **every**
+plan (18 of them, not one per chain) before the forward:
+
+| case | priming | forward |
+| --- | --- | --- |
+| repetitive | 18 plans, 18 submits, **336 ms**, no faults | **4 timeouts** on chain1 (#0, #1, #4, #5 at 6,320-6,374 ms) |
+| random | 18 plans, 19 submits, 6,616 ms | 1 timeout on chain1 (#0) |
+
+`prime()` never faults - 18 eager submits in 336 ms - while the very next forward faults four times on the
+same plans and the same buffers. **The difference is the path, not the state**: `prime` calls
+`call_eager` (a direct ctypes call, one submit at a time) and the forward uses `call_graph` (the captured
+replay). So the 6 s fault belongs to the captured path.
+
+That matches the correctness hazard the DSOCR subagent flagged while reading this file: `self.out` and the
+per-chain `planes`/`payload`/`cmd` buffers are **shared by every plan**, so a chain's serialisation rests
+entirely on the `after(call)` edge in `call_graph`. If the capture does not preserve that edge between two
+plans of the same chain, the second submit can target the plane buffer while the first is still in flight -
+which is exactly the "submit after a switch times out" behaviour, and it cannot show up in the eager path
+because there is only ever one submit at a time.
+
+**Next test**: give each plan its own `planes` (and `payload`) instead of sharing one per chain - 6 layers x
+3 matrices x 3.9 MB is ~70 MB, affordable - or force the captured calls onto a single ordered segment, and
+re-run the 6-layer arm. Both are local changes to `install_npu_prefill`/`NpuPrefillPlan`, not to the driver.
+
+What the turn did establish, and it stands: the 6 s is not the device (11.90 ms of NPU per call), not the
+syncs (2.07 ms), not the loops (70-226 ms), not the task array, not the chain priming, and not the routing.
 
 ### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
