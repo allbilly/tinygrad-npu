@@ -500,7 +500,34 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### Three loop-level causes refuted; what is left is the split's scaling
+### The four-way split gives 2.376x, not 4x - so there are two independent 2x gaps
+
+`q8_split_scaling.py` runs one grouped projection (768 pairs x 896 x 1280 = 1.76 GFLOP) with `q8_grouped`
+present in `THREAD_SPLIT` and removed, clearing `_grouped_program` between arms so the transform actually
+recompiles:
+
+| arm | ms | GFLOP/s |
+| --- | --: | --: |
+| serial (no split) | 93.77 | **18.8** |
+| 4-way split | 39.47 | **44.6** |
+| speedup | **2.376x** | (4x would be 4.000x) |
+
+So my "21.7 per core" was wrong in both directions, and the gap is **two gaps**:
+
+1. **The split scales 2.38x, not 4x.** Under split each thread runs at 11.1 GFLOP/s against 18.8 running
+   alone, i.e. a thread is 1.7x slower when sharing - contention or pool handoff, not arithmetic.
+2. **The serial kernel runs at 18.8 GFLOP/s** against the isolated body's 40-45 (`align_bench.c`), a 2.2x
+   difference in the body itself, which none of the three refuted hypotheses (alignment 1.023x, staging 0,
+   runtime-c 1.161x) explains.
+
+Either gap closed is worth ~2x on the expert GEMM, and 2x is what the row needs (682 -> 341 ms, total
+597 ms against 701.21). They are now separate, independently testable targets: the split's scaling for the
+first, and whatever differs between this body and the benchmark's for the second.
+
+(The probe's absolute 39.47 ms is higher than the in-model 20.3 ms because the probe re-quantises the
+activation and re-routes on every call, which the model does once per forward; only the ratio is used.)
+
+### Three loop-level causes refuted; what is left is the split's scaling### Three loop-level causes refuted; what is left is the split's scaling
 
 The runtime-`c`/register hypothesis was the third, and it is refuted in the same harness
 (`align_bench.c`, added arm: identical arithmetic with the pair count as a runtime value and the
