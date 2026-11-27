@@ -68,6 +68,38 @@ quantise 6.8 us, two cache syncs 6.4 us, dequantise 9.6 us, call entry 3.8 us. T
 - **Python dispatch is not the gap.** `MAX_CALLS_PER_SEG` already groups the 297 calls into 18 C segments,
   so the instrumented `outside_run_linear_ms` of 27.30 ms is an artefact of the one-call-per-segment
   variant, not a shipped cost.
+**Shipped-path split, measured from the fused C body's own counters** (`extra/rockchip/fused_breakdown.py`,
+one decode step, same install order as `bench_replay_c.py`):
+
+| phase | ms | share |
+| --- | --: | --: |
+| device (`submit.user`) | 86.86 | 75.8% |
+| **outside the fused calls** | **24.00** | **20.9%** |
+| dequantise | 0.99 | 0.9% |
+| quantise | 0.61 | 0.5% |
+| two cache syncs | 0.59 | 0.5% |
+| ioctl overhead (submit wall - device) | 1.94 | 1.7% |
+
+The host work is **not** in the fused call at all: quantise + syncs + dequantise are 2.20 ms total, because
+at m=1 they run on 1.5 KB and 6 KB buffers. It is 24 ms of CPU kernels and Python. `attr_by_name` puts the
+class shares at fused linear 89.81, attention reductions 20.67, elementwise 11.01 (instrumented, so inflated).
+
+**Every obvious lever on those 24 ms is already taken or measured neutral:**
+
+| lever | state |
+| --- | --- |
+| q/k/v fusion (`attn_qkv`) | already applied; an earlier session measured **-0.71 ms and 283 -> 259 submits** |
+| fused native decode attention (`attn_native`) | **measured neutral**: 9.019 vs 9.012 ms, which is why `gemma4.py` sets `decode_attention = None` |
+| dequantise pool | cannot help at m=1: its split is over `regions * m` = 1 row |
+| quantise pool | gated at `rows*depth >= 32768`; decode is 1536, so serial by design |
+
+So the remaining 4.8% is spread across attention (~9 ms, already A/B-tested against its alternative),
+elementwise (~4 ms), and Python (~3 ms). There is no single remaining lever of 1 ms or more, and the device
+half is at 80% of the DDR ceiling with a pack byte-identical to the reference's.
+
+Fresh current-build 3+3 with the replay change in place: **617 ms / 9.84 tok/s** (`results/gemma4-current`),
+unchanged from 613/9.88 before it, so the replay change neither helps nor regresses the row.
+
 - **No single fusion closes 4.5 ms.** q/k/v concatenation (35 layers x 2 extra calls removed) is worth
   ~1.1 ms at the measured per-call cost. The only lever that reaches 5.1 ms is the reference's C
   `DecodeLoop`, which runs the whole plan inside C - that is a port, not a tweak.
