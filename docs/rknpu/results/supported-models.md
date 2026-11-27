@@ -175,35 +175,37 @@ Those three account for 4.75 ms of waste, i.e. the whole gap - but removing it m
 activations on-device between ops (the reference's fused norm/quant chains) or moving the two smallest
 onto the CPU, which changes the packing rule for every model and would need all 12 rows re-measured.
 
-### The offload experiment: the device lever is real, the CPU replacement is not
+### The offload experiment: both destinations tested, and the lever nets ~1 ms
 
-The model above says the two sub-0.5 MB Linears cost 39 us of latency each and stream at 22%/34% of DDR,
-so leaving them on the CPU should remove 70 submits. Measured directly (`MIN_PACK_BYTES = 1 MiB`, then
-reverted):
+The 38.99 us submit intercept says the two sub-0.5 MB Linears (`inp_gate` 256x1536, `proj` 1536x256) cost
+more in latency than in streaming, so leaving them on the CPU should remove 70 submits. Both possible
+host implementations were built and measured in one window each:
 
-| | baseline | two small Linears on CPU | delta |
-| --- | --: | --: | --: |
-| submits per token | 297 | **227** | -70 |
-| device (`submit.user`) | 86.86 ms | **79.84 ms** | **-7.02 ms** |
-| CPU outside the fused calls | 24.00 ms | **55.10 ms** | **+31.10 ms** |
-| wall | 114.62 ms | **138.21 ms** | +23.59 ms |
-| rate | 8.73 tok/s | **7.24 tok/s** | **-17%** |
+| arm | submits | device | CPU outside | wall | rate | logits |
+| --- | --: | --: | --: | --: | --: | --- |
+| all on NPU (control, `--min-pack 0`) | 297 | 83.81 ms | 23.44 ms | 110.67 ms | 9.036 tok/s | `42f4aeb81c1ef81f` |
+| CPU, **f16** generated matmul | 227 | 79.84 ms | 55.10 ms | 138.21 ms | 7.24 tok/s | - |
+| CPU, **int8** `vdotq_s32` GEMV | 227 | 80.05 ms | 26.09 ms | 109.56 ms | 9.127 tok/s | `a77802d8305178be` |
 
-The device half behaved exactly as predicted - 70 x 38.99 us of latency plus 4.2 ms of low-efficiency
-streaming is 6.9 ms against 7.02 measured - so the cost model and the lever are both confirmed.
+**The int8 destination works exactly as designed** - the host cost falls from 31.10 ms to 2.65 ms, a 12x
+improvement, by reading one byte per weight instead of two. But the net is only **-1.1 ms**: the 70 submits
+are worth **3.76 ms of device time in this window, i.e. ~54 us each**, and the host pays 38 us each to
+replace them. The two sides are the same size, so the lever cannot close 4.5 ms.
 
-**The CPU half is what fails.** The replacement reads 55 MB per token (two f16 weights per block) in
-31 ms, i.e. **1.8 GB/s, about 20x off DDR**. tinygrad's generated GEMV for a (1,1536)x(1536,256) f16
-product is scalar, so the offload trades 7 ms of NPU time for 31 ms of CPU time and is reverted.
+**This retracts the "7.02 ms demonstrated" figure from the f16 run.** That arm's control was 86.86 ms and
+its test arm 79.84 ms, but a control taken in the same window as the test reads **83.81 ms**, so 7.02 ms
+was cross-window drift plus the effect. The same-window device saving for 70 submits is **3.76 ms**.
 
-Two ways to collect the 7 ms, both requiring work that does not exist yet:
+Parity also fails (`a77802d8305178be` vs `42f4aeb81c1ef81f`), and the cause is the multi-row path: it
+dequantises the weights to f16, so the 128-token prefill differs and the KV cache it builds is not the
+NPU's. A shippable version would need the NPU pack kept for prefill and the int8 pack for decode - for a
+1.1 ms gain that also needs `DEVICE_IN_FUNCTION_BUG=1` to compile inside the block's `@function` context.
+Not worth shipping; reverted, and the tree is back to 297 submits.
 
-1. **An int8 CPU GEMV over the packed layout.** `q8_experts.py` already carries the `vdotq_s32` pattern
-   for a (pairs, n, k) expert tensor; the same body for one Linear reads 27.5 MB instead of 55 MB and
-   would run at DRAM speed (~1 ms), making the trade about -6 ms net. Needs its own parity gate.
-2. **Fewer submits without leaving the NPU**, i.e. keeping activations on-device between ops so the CPU
-   does not have to quantise in between. That is the reference's fused norm/quant chain design and a
-   larger change.
+**What this rules out.** The submit-latency lever is real but exactly cancelled by the cost of doing the
+same arithmetic elsewhere. Closing Gemma4's 4.8% needs the per-submit cost itself to fall, which means
+fewer dependent round-trips to the host (the reference's fused norm/quant chain design), not a different
+destination for two small ops.
 
 ## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B## The reference run live: Qwen3-VL 2B
 

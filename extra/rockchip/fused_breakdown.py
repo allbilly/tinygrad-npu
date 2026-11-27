@@ -66,6 +66,7 @@ def main() -> int:
   ap.add_argument("--prompt", type=int, default=128)
   ap.add_argument("--steps", type=int, default=3)
   ap.add_argument("--position", type=int, default=200)
+  ap.add_argument("--logits", action="store_true", help="print the decode step's logits hash")
   args = ap.parse_args()
 
   kv, _ = gguf_parse(args.ckpt)
@@ -75,7 +76,8 @@ def main() -> int:
     ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(args.prompt - 1)]
 
   model, _ = Transformer.from_gguf(args.ckpt, max_context=512)
-  NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
+  NL.fuse_linears(model)
+  NL.replace_linears(model); NL.prepare_linears(model)
   print(f"model {pathlib.Path(args.ckpt).stem}")
   print(f"packed weights {NL.packed_weight_bytes(model)/1e9:.3f} GB", flush=True)
 
@@ -92,7 +94,7 @@ def main() -> int:
   for _ in range(args.steps):
     a = snap()
     t0 = time.perf_counter()
-    model(tok, (vs,), tp).realize()
+    out = model(tok, (vs,), tp).realize()
     wall = (time.perf_counter() - t0) * 1e3
     b = snap()
     d = {name: (b[i] - a[i]) / 1e6 for name, i in SLOTS}
@@ -117,6 +119,9 @@ def main() -> int:
   print(f"device (submit.user)   {med('hw_ns'):6.2f} ms | ioctl overhead "
         f"{med('submit_ns') - med('hw_ns'):6.2f} ms")
   print(f"rate {1e3/med('wall'):.3f} tok/s")
+  if args.logits:
+    import hashlib
+    print(f"logits_sha256_16 {hashlib.sha256(out.numpy().tobytes()).hexdigest()[:16]}")
   return 0
 
 
