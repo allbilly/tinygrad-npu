@@ -454,7 +454,44 @@ no Gemma4 `.rkllm`), so its column is its published row and nothing more.
 | **device (NPU)** | **86.02 ms** (`submit.user`, 297 submits) | not separable | not available |
 | **host (CPU)** | **23.84 ms** | not separable | not available |
 
-### Operational limit found while taking the oNPU column: the reference leaks its IOVA
+### The three-way class table, with the reference decomposed
+
+A per-kernel Gemma4 decode profile **does exist** in the reference archive:
+`~/oNPU/docs/benchmark-gemma4-current-profile-20261104.json` -> `phase_profile.decode.profile`, 42 kernels
+over 126 decode steps. Rolled into the same classes as ours:
+
+| | ours, shipped path (this window) | ours, instrumented by-name | oNPU, profiled artefact |
+| --- | --: | --: | --: |
+| **ms per token** | **113.64** | 151.31 | 117.46 |
+| **NPU device** | **86.02** | - | **88.86** (75.7%) |
+| **CPU host** | **23.84** | - | **26.30** (22.4%) |
+| copies | 1.3 (ioctl) | - | 2.30 |
+| GEMM (`int8_*`) | inside device | 89.81 (297 calls) | **88.86** (277 calls) |
+| attention | inside host | 22.83 (383 calls) | **7.89** (35 calls) |
+| norm / quant / elementwise | inside host | 11.01 (441 calls) | 5.56 + 12.85 other |
+| outside the emitted calls | - | 27.30 | - |
+| calls per token | 297 submits | 1122 | **2651** |
+
+**Three readings, and the first one matters most.**
+
+1. **The GEMMs are at parity: 89.81 vs 88.86 ms.** The reference is not winning on the matrix engine. Every
+   prior analysis here that treated GEMM efficiency as the lever was aimed at the wrong class.
+2. **Attention is where the call counts diverge: 383 calls for us against 35 for the reference**, which
+   runs one fused `rockchip_cpu_attention` per layer (4410 calls / 126 steps = 35, 225 us each). Our real
+   attention time is ~9 ms (the fused-vs-explicit A/B measured 9.019 vs 9.012), so the 22.83 above is
+   instrumentation spread over 10x more kernels - but the *shape* difference is real and is the only class
+   where the two engines' structures differ.
+3. **The total is the caveat that kills the comparison: the profiled reference recipe is 117.46 ms/token,
+   i.e. 8.51 tok/s - slower than ours.** Its `phase_profile` metadata records `shared_host_pool: false`,
+   while the 11.734 tok/s run measured today uses the shared pool. So **the only per-kernel reference data
+   in existence is from a slower recipe**, and there is no kernel-level decomposition of the 11.734 tok/s
+   configuration anywhere on this machine.
+
+That is the honest limit of the three-way comparison: RKLLM has no per-kernel data at all, and oNPU's
+per-kernel data is from a recipe 27% slower than the one we are trying to match. Neither gap can be closed
+by looking harder - the artefacts do not exist.
+
+### Operational limit found while taking the oNPU column: the reference leaks its IOVA### Operational limit found while taking the oNPU column: the reference leaks its IOVA
 
 Loading the reference a second time in the same boot fails. The worker exits before `ready` with
 `OSError: [Errno 14] Bad address` on `DRM_IOCTL_RKNPU_MEM_CREATE`, and dmesg gains one
@@ -480,10 +517,12 @@ second load cannot allocate. Any comparison that needs two reference loads (for 
 - **RKLLM has no per-kernel artefact.** A full search of `~/rkllm` finds `benchmark.md` (TTFT / Tokens/s /
   memory) and converter logs; no profile, no per-op timing, and its toolkit ships `linux_x86_64` wheels
   only, so it cannot be run on this board to produce one.
-- **oNPU's per-call dump does not fire on the Gemma4 path.** `ONPU_REPLAY_CALLS_OUT` is read inside
-  `NativeReplay` (`rockchip_replay.py:580`), but the Gemma4 decode wraps a `RockchipCapturedJit` and never
-  builds a `NativeReplay`, so `--profile` produces no file - and `run_ref.py`'s own docstring records that
-  `profile_ns` is collected but never printed. There is no other channel.
+- **oNPU's per-call dump does not fire for two independent reasons** (corrected - the Gemma4 decode *does*
+  build a `NativeReplay`, 312 of them in the `gemma4-packed-profile-20261104` run): (1)
+  `worker.py:326 os.environ.update(required_environment)` overwrites the inherited `ONPU_REPLAY_PROFILE=1`
+  with the recipe's `"0"` (`rockchip_options.py:145`); and (2) `ONPU_REPLAY_CALLS_OUT` is read only in
+  `NativeReplay.__call__` (`rockchip_replay.py:580`), which the scalar decode loop never enters - it calls
+  the C loop directly (`rockchip_gpt2_decode.py:59`) and accumulates into `profile_ns` instead.
 
 ### What the table does say, and it is the useful part
 
