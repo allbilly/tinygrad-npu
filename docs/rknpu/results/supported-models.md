@@ -500,7 +500,32 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### After the float-lane fix the split is the dominant inefficiency
+### The split blind spot in my own probe, and what the contention probably is
+
+`q8_split_scaling.py` never imported `decode_measure`, so unlike every in-model bench (`bench_llm` ->
+`decode_measure` pins to the A76 cluster) it ran **unpinned** and EAS could park pool workers on the A55s.
+Fixed and re-run:
+
+| arm | unpinned | pinned |
+| --- | --: | --: |
+| serial | 68.05 ms (25.9) | 69.87 ms (25.2) |
+| split x1 | 69.41 (0.980x) | 68.57 (1.019x) |
+| split x2 | 44.02 (1.546x) | 44.14 (1.583x) |
+| split x4 | 32.97 (2.064x) | 32.92 (**2.122x**) |
+
+Placement was not the cause - the contention survives pinning - but the probe now measures the same
+protocol as the model.
+
+**What it probably is: all-core clock scaling, not contention in the usual sense.** The aggregate stream is
+2.2 GB/s of a 33.79 GB/s ceiling, so it is not bandwidth; handoff is free (x1 = 1.019x); and four workers
+delivering 2.12x while each falls from 25.7 to 13.4 GFLOP/s is what one core boosting and four not looks
+like. If that is the mechanism, a 4x split is **not attainable** and the ~248 ms figure is not available -
+which makes the non-expert 259 ms the only remaining place the 54 ms can come from.
+
+Distinguishing the two needs the A76 frequency read during a 1-core and a 4-core run: if the four-core arm
+sits lower, it is power/thermal and structural; if it holds 2.256 GHz, it is a real shared-resource stall.
+
+### After the float-lane fix the split is the dominant inefficiency### After the float-lane fix the split is the dominant inefficiency
 
 Re-running the worker sweep against the kept kernel (`q8_split_scaling.py`, same projection):
 

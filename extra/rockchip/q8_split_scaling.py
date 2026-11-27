@@ -21,6 +21,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import numpy as np  # noqa: E402
+# Pin first: without this EAS can park pool workers on the A55 cluster, which reads as contention (the
+# in-model benches all pin via `bench_llm` -> `decode_measure`). This probe did not, so its first sweep
+# measured placement as much as scaling.
+import decode_measure  # noqa: E402,F401  (affinity side effect)
 import thread_split  # noqa: E402
 thread_split.install()
 
