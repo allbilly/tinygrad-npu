@@ -500,7 +500,27 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The split blind spot in my own probe, and what the contention probably is
+### j-blocking is refuted as well (864.4 vs 755.9 ms)
+
+The four-worker split loses per-worker throughput at a constant 2.26 GHz with the aggregate stream at only
+2.0 GB/s of 33.79, which points at memory-level parallelism. The direct fix - two output rows per iteration,
+each with its own weight stream and accumulator set, the single-row body kept as the odd-row tail - was
+implemented as a full template rewrite (no offset splicing) and gated:
+
+| kernel | float-lane | + j-blocking |
+| --- | --: | --: |
+| `q8_grouped_768_896_1280` | 325.12 ms | **399.88** |
+| `q8_grouped_768_1280_896` | 172.00 | **206.58** |
+| prefill wall | **755.9 ms** | **864.4** |
+
+Parity held exactly (2.404e-07 / 2.910e-07) and it is 14% slower: the second accumulator set and doubled
+load code cost more than the extra outstanding stream buys. Reverted.
+
+That is the seventh DSOCR hypothesis measured and refuted (alignment, staging, runtime-c, specialisation,
+clock scaling, bandwidth, j-blocking), and it is the one the evidence pointed at most directly. The kept
+version stands at 755.9 ms.
+
+### The split blind spot in my own probe, and what the contention probably is### The split blind spot in my own probe, and what the contention probably is
 
 `q8_split_scaling.py` never imported `decode_measure`, so unlike every in-model bench (`bench_llm` ->
 `decode_measure` pins to the A76 cluster) it ran **unpinned** and EAS could park pool workers on the A55s.
