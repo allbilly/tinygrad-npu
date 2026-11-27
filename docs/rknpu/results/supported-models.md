@@ -500,7 +500,35 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The DSOCR lever is the non-expert prefill, not the expert GEMM
+### Two corrections to the DSOCR share, and the instrument that can settle it
+
+**The ablation overstates the non-expert part.** `--ablate-q8` replaces the expert GEMM with
+`Tensor.zeros`, which leaves the gather/scatter and the activation on full-size tensors in the graph - work
+the base arm does not do. With the one-call-per-segment ledger the ablate arm read **1541.6 ms of its
+1717 ms wall outside the emitted calls**, which is how that contamination shows up. So 1745 ms is a **lower
+bound** on the expert GEMM's share, and 436 ms an upper bound on the non-expert part.
+
+**And the one-call-per-segment ledger is the wrong instrument for this model.** On the shipped graph it
+reads wall **3899.3 ms** against **975.6 ms** of emitted kernels - 75% outside - because with 445 segments
+the executor and the non-`c` plan entries dominate. What it does show, cleanly, is the expert GEMM's weight
+inside the emitted work:
+
+| kernel | ms | calls | us/call |
+| --- | --: | --: | --: |
+| `q8_grouped_768_896_1280` | 454.59 | 22 | 20,663 |
+| `q8_grouped_768_1280_896` | 238.77 | 11 | 21,706 |
+| **expert GEMM** | **693.36** | 33 | 21,011 |
+| everything else emitted | 282.2 | 412 | 685 |
+
+So the expert GEMM is **71% of the emitted kernel time** (693 of 976 ms) at ~21 ms per projection
+unpinned, and the non-expert emitted work is 282 ms - i.e. the expert share is between the ablation's 55%
+and this 71%, and the earlier "436 ms non-expert, needs <=308" was built on the contaminated number.
+
+**The instrument that can settle it is `RC.CALL_TRACE`** (the path `census_model.py` uses): it times each
+call *inside* the shipped 64-call segments, so nothing falls outside the measurement and the ablation is
+unnecessary. That is the next measurement, not another ablation arm.
+
+### The DSOCR lever is the non-expert prefill, not the expert GEMM### The DSOCR lever is the non-expert prefill, not the expert GEMM
 
 Two bounds settle where the row can be won.
 
