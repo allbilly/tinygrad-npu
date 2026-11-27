@@ -429,8 +429,15 @@ against the Q8 path's 160, and the same bad addresses faulted the *driver*: four
 `smoke_matmul.py` still reads 0.0000). The layout is now pinned to one table (0 payload.addr, 1 obj,
 2 planes.addr, 3 obj, 4 cmd.addr, 5 obj, 6 fd, 7 status, 8 payload.dma, 9 planes.dma, 10 task.obj,
 11 n, 12 k, 13 expert_bytes, 14 pairs, 15 codes.dma) and the installer refuses to run
-(`ALLOW_UNSAFE_NPU_PREFILL = False`) until the two shared chains replace the 33 and the driver state has
-been cleared by a boot. The hook is opt-in
+(`ALLOW_UNSAFE_NPU_PREFILL = False`) until the driver state has been cleared by a boot.
+
+**The two shared chains are built.** `NpuPrefillChain` owns one cmd/task allocation, payload, planes and
+template table per shape; `NpuPrefillPlan` is the per-(layer, projection) binding that carries only its
+packed codes, scales and 16-word params block, and the PROGRAM is shared per chain with params as an
+input. A construction-only check (no submits) builds both chains and three plans on one block and reads
+back: 2 chains with disjoint cmd/payload/planes, gate/up sharing one chain, and every params index equal
+on both sides of the boundary - `lhs 8, rhs 15, dst 9, status 7`, with `p[11..14]` = n, padded k,
+expert_bytes, pairs. That is two priming resets per process instead of 33. The hook is opt-in
 (`blk._npu_prefill` exists only when `install_npu_prefill` ran) and the default path is unchanged. The
 next step is the one this project always uses: compute the NPU plan and the Q8 grouped body on the same
 `x` inside `_feed_forward` and diff them there, rather than reasoning from the standalone gate.
