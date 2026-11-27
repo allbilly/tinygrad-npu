@@ -329,14 +329,14 @@ class NpuPrefillPlan:
     self.n, self.k, self.pairs = chain.n, chain.k, chain.pairs
     self.status = ctypes.c_int(0)
     # layout shared with the C, pinned in _source's comment
-    self.params = (ctypes.c_uint64 * 17)(
+    self.params = (ctypes.c_uint64 * 18)(
       chain.payload.addr, chain.payload.meta.obj_addr,
       chain.planes.addr, chain.planes.meta.obj_addr,
       chain.cmd.addr, chain.cmd.meta.obj_addr,
       chain.dev.fd.fd, ctypes.addressof(self.status),
       chain.payload.dma, chain.planes.dma, chain.task.meta.obj_addr,
       chain.n, chain.padded, chain.expert_bytes, chain.pairs,
-      codes.uop.buffer._buf.dma, ctypes.addressof(chain.tm))
+      codes.uop.buffer._buf.dma, ctypes.addressof(chain.tm), chain.task.size)
     self._params_uop = Tensor(np.frombuffer(bytes(self.params), dtype=np.uint64).copy()).realize().uop
     # One output buffer per plan, allocated now: a per-call `UOp.alloc` inside the forward split the
     # capture into a segment per call and cost 6.4 s of host time on a two-layer install (9626 vs 3168 ms

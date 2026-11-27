@@ -547,14 +547,19 @@ call, every forward, both prompts.
 is `12 layers x 3 matrices x 11 ms = 396 ms`, inside the 701 ms budget. Removing the one 6 s timeout per
 forward is the entire difference between 968 ms and something under 701.
 
-**Two candidate fixes**, both cheaper than they look:
+**It is the plan, not the switch.** The ring index counts calls per chain, so `#0`/`#1` on chain1 are the
+first and second *plans* (layer 0's `ffn_down` and layer 1's), not two moments in a switch. Layer 0's down
+plan therefore fails on every forward while layer 1's is clean - which also rules out the chain-switch
+reading, since both are submitted after the same transition.
 
-1. **Re-prime on switch rather than once per chain.** `prime()` already settles a chain with a throwaway
-   submit at install; the fault returns after the chain has been switched away from, so the settle has to
-   happen at the switch, not at install.
-2. **Find what the switch invalidates.** The code re-syncs the payload, cmd and planes TO_DEVICE before
-   every submit, so the stale state is not one of those three - which leaves the task array, built once at
-   chain creation and never re-synced.
+**The task-array hypothesis was tested and failed.** It is the one submit input the code never re-synced
+(payload, cmd and planes all are), so it was flushed immediately before the submit; the timeout persisted
+(and on one run both down submits timed out). Reverted.
+
+So the target is now: **compare layer 0's `ffn_down` plan against layer 1's** - both use the same chain, the
+same geometry and the same templates, so the difference must be in the per-plan values: `codes.dma`
+(`params[15]`), its `expert_bytes` bounds, or the `scales` pointer. Reading those two param blocks side by**
+side is a few lines of output and does not touch the device.
 
 ### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted### DSOCR NPU prefill: the capacity hypothesis is refuted
 
