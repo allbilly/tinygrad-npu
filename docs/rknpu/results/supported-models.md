@@ -500,7 +500,33 @@ So the port is worth doing only if one in-model projection beats ~16 ms (532/33)
 published operator times suggest it may not. The cheap pre-check is therefore a **single NPU expert
 projection measured in-model**, not the full 1,700-line port.
 
-### The reference solves this in user space, and its engine is archived in this tree### The reference solves this in user space, and its engine is archived in this tree
+### The per-projection threshold, and why the port misses it
+
+The pre-check needs no new run: the ablation gives the expert share and the phase counters give what one
+NPU projection already costs.
+
+| quantity | value | source |
+| --- | --: | --- |
+| expert GEMM, unpinned | 1745 ms | 3180 minus 1435 (`--ablate-q8`) |
+| pinned scale, 968.01 / 3180 | 0.304 | published row |
+| **expert GEMM, pinned** | **531 ms** | **16.1 ms per projection** (11 expert layers x 3) |
+| **one NPU projection, measured** | **11.90 ms** | phase counters (`Submit.user`) |
+| 33 projections at that rate | 393 ms | plus 436 ms of everything else = **829 ms** |
+| needed for 701.21 | <= 265 ms | **8.03 ms per projection** |
+| the reference's implied rate | ~5.5 ms | (617.63 - 436) / 33 |
+
+**So the port is not justified.** Our own NPU projection already measures 11.90 ms - 26% better than the
+CPU's 16.1 - and at that rate the row lands at **829 ms**: better than 968.01, still 18% short of 701.21.
+Reproducing the reference's engine exactly would have to reach **8.03 ms** just to tie and ~5.5 ms to match
+its own row, i.e. it would need to be 1.5-2.2x faster than the projection this tree already measures. That is
+a kernel-efficiency question about the expert GEMM, not a wiring question, and porting 1,700 lines of wiring
+would not answer it.
+
+What would: the same measurement against a **fixed-shape** NPU expert GEMM (the reference's "Fixed NPU
+40.72 ms" shape is its own best case, and its dynamic variant is slower than its fixed one), to see whether
+8 ms per projection is reachable at all on this recipe.
+
+### The reference solves this in user space, and its engine is archived in this tree### The reference solves this in user space, and its engine is archived in this tree### The reference solves this in user space, and its engine is archived in this tree
 
 No root is needed and none should have been asked for: RKLLM and oNPU both reach their numbers from user
 space, and the reference's DSOCR expert prefill is its own code, which is **already archived here** under
