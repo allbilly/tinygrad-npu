@@ -3105,9 +3105,30 @@ reads **139.9 / 46.4** against 141.62 / 48.78: prefill ahead, decode 4.9% behind
 are DeepSeekOCR's expert K (896 for the down projection, 1280 for gate/up), so its expert bytes drop by
 the same 12-14%.
 
-Qwen2.5-1.5B is now the closest row on the board: **prefill 352.68** (354.95/352.68/352.26) against
-355.97, i.e. **0.9% ahead**, and decode **17.321** against 17.42, i.e. 0.6% behind -- the aligned tile
-costs ~1.5% of decode (17.593 on the old grid), which is what separates this row from a full flip.
+Qwen2.5-1.5B is now the closest row on the board: **prefill 336.1** against 355.97 (**5.6% ahead**), and
+decode **17.29** against 17.42, i.e. **0.7% behind** -- 0.42 ms/token.
+
+That 0.42 ms is the device's DMA efficiency, not a missing trick. `probe_decode_sites.py`, one step,
+175 fused calls:
+
+| site | ms/step | calls | bytes | rate |
+| --- | --: | --: | --: | --: |
+| `rockchip_linear_1_17920_1536` (gate/up) | 25.02 | 28 | 771 MB | 30.8 GB/s (91%) |
+| `rockchip_linear_1_1536_4096` (down, 2 of 3 K tiles) | 12.56 | 56 | 352 MB | 28.0 GB/s |
+| `rockchip_linear_1_24384_1536` (lm_head) | 7.24 | 6 | 225 MB | 31.1 GB/s (92%) |
+| `rockchip_linear_1_2048_1536` (qkv) | 3.44 | 28 | 88 MB | 25.6 GB/s |
+| `rockchip_linear_1_1536_1536` (o_proj) | 2.80 | 28 | 66 MB | 23.6 GB/s |
+| `rockchip_linear_1_1536_768` (down tail) | 1.72 | 28 | 33 MB | 19.2 GB/s |
+| swiglu / attention | 1.14 / 1.09 | 28 each | | |
+
+Device busy is 50.94 ms for 1.535 GB = **30.1 GB/s, 89% of the 33.79 GB/s ceiling**, and the remaining
+6.9 ms is the fused host (0.37 quantise + 0.53 dequantise + 0.37 syncs) plus ~5.7 ms of CPU kernels and
+dispatch. The reference's 17.42 needs 90.5% of the same ceiling, i.e. this row is separated by ~1% of
+DMA efficiency rather than by a lever.
+
+The one structural cost is forced: k=8960 cannot be one submit because the recipe wall is 4096, so the
+down projection is 4096+4096+768 and pays three task setups per layer (84 of the 175 calls). Merging the
+tail would need k>4096, which is the wall that wedged the board at k=9216.
 
 ## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
 
