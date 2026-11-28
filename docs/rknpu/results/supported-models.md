@@ -3385,6 +3385,24 @@ is still fp16, or that the store path does not fill a float cache the way the re
 `_update_cache` casts `stack(k, v)` into the cache dtype, so the read and the write have to be checked
 against each other before this is retried.
 
+**First defect hypothesis, checked and falsified.** `H4` appears ten times in `attn.c` and every one is
+`kj` or `vj` - the cache - so the source transform is rewriting exactly the reads it should, and
+`_update_cache` stores `v.cast(c.dtype)` (model.py:165), which is right for a float cache. So neither
+"an H4 read that is not the cache" nor "the store writes the wrong dtype" is the bug.
+
+What is left, in the order I would check it:
+1. `attention()` passes `kv.dtype is dtypes.float` into `_program`, while the *placeholder* dtype is
+   chosen inside `_build` from the same flag - if those two ever disagree the buffer is interpreted as
+   the wrong type, which produces exactly this (fast, garbage).
+2. `q` in the kernel is fp32 and the cache becomes fp32, so a wrong 16-byte read offset would land on
+   neighbouring lanes rather than fault.
+3. The `sc[MAXG][CAP]` float4 accesses in `attn_headgroup8` are unchanged, but its `kj` loads are the
+   rewritten ones - the Q=8 path is the one the *prefill* PPL exercises.
+
+A cheap discriminator: run `ppl_gate.py --max-tokens 200` (one chunk, no cross-chunk cache) with the
+flag on. If that already reads garbage, the defect is in the read transform or the placeholder dtype;
+if it reads near 7.98, the defect is in the chunked cache write.
+
 The earlier note follows for the record, now known to describe a broken arm. `prefill_sites.py` on the same model and
 geometry, one prefill each, same 460 calls both arms:
 
