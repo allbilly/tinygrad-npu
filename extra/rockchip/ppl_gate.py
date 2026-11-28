@@ -91,7 +91,16 @@ def main() -> int:
     try:
       toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
     except KeyError:
-      toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)], dtype=np.int32)
+      # Gemma4 ships the vocabulary but not `tokenizer.ggml.pre`. Supply a GPT-2-family preset so the
+      # real vocab is used instead of synthetic ids; the segmentation is then this tree's, not Gemma's,
+      # so the absolute PPL is an upper bound - the ratio between two arms is still the gate.
+      kv["tokenizer.ggml.pre"] = "llama3"
+      try:
+        toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
+      except Exception:
+        # last resort only: synthetic ids are random tokens for any vocabulary, so a PPL on them is
+        # meaningless and must never be used as a baseline
+        toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)], dtype=np.int32)
 
   tp = Tensor([0.0])
   nll, n_scored = [], 0

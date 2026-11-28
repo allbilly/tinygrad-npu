@@ -3425,8 +3425,15 @@ returns `self.output(self.output_norm(x))` when `LOGITS_ALL`, so the forward giv
 But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`, so
 `ppl_gate.py` falls back to synthetic ids `[1] + [(i*37+11)%1000+2 ...]` - random tokens for that
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
-**a real token stream for Gemma4**, not a logits path, and the tokenizer fallback in `ppl_gate.py` is
-what has to be replaced (the GGUF carries the vocabulary; only the pre-tokenizer key is missing).
+**a real token stream for Gemma4**, not a logits path.
+
+Supplying a borrowed preset does **not** fix it: `ppl_gate.py` now retries with
+`kv["tokenizer.ggml.pre"] = "llama3"` when the key is missing, and Gemma4's PPL is bit-identical to the
+synthetic run (3,061,230), so `SimpleTokenizer.from_gguf_kv`/`encode` rejects that vocabulary under a
+GPT-2-family preset. Gemma4's vocab is SentencePiece-style; the tree's tokenizer has presets for
+llama3/llama-bpe/qwen2/gpt-4o/tekken/glm4/olmo/joyai/bailingmoe2 and none of them is Gemma's. A real
+gate therefore needs either a SentencePiece preset or `tokenizer.ggml.pre` from the file's metadata
+(the GGUF is a re-export that dropped it).
 
 `KV_FP32` ships off and the hand-off is untested.
 
