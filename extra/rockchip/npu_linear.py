@@ -1563,7 +1563,8 @@ class NPULinear:
         return idx if dbg is None else (idx, logits, best, gidx)
 
 
-    def __call__(self, x: Tensor, residual: Tensor | None = None, split_at: int | None = None) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None, split_at: int | None = None,
+                 norm: tuple | None = None) -> Tensor:
         shape = x.shape
         # One contiguous (rows, depth) view for the whole call: the fused INT8 path bakes the
         # row and K offsets into the kernel instead of materialising a strided tile.
@@ -1574,6 +1575,30 @@ class NPULinear:
         # The grid is the packed-entry key, so it must be one of the two the packer used -- not a
         # width clamped to the columns.
         tile = self.tile if rows > 1 else (TILE if TILE in self.grids else self.tile)
+        if norm is not None:
+            # Norm-fused call: the quantise applies `(x/denom)*w` before its max scan, so the graph's
+            # norm kernel and its pass disappear (see docs/rknpu/results/norm-quant-patch.md). Single
+            # column tile and single K tile only - the arithmetic is elementwise, but the plan has one
+            # slot (3) for the denominator and the row tiling would have to carry it per block.
+            w, dn = norm
+            if self.columns > tile or self.depth > K_TILE:
+                raise ValueError(f"norm fusion needs one column and K tile: {self.columns} wide, "
+                                 f"{self.depth} deep")
+            entry = [e for e in self.packed if e[0] == tile and e[1] == 0]
+            if len(entry) != 1:
+                raise ValueError(f"norm fusion needs exactly one packed entry for grid {tile}, got {len(entry)}")
+            _g, _c0, _k0, weight, scales = entry[0]
+            if w.dtype is not dtypes.half or w.shape[-1] != self.depth:
+                raise ValueError(f"norm weight must be fp16 of depth {self.depth}, got {w.dtype} {w.shape}")
+            plan = _fused_plan(_device(self.device), rows, self.columns, self.depth, self.depth, 3, 0,
+                               self.depth, 0, 0, weight, scales, norm=True)
+            # params[11] = the static fp16 weight; slot 3 carries the per-row denominator.
+            buf = plan.params.buffer._buf
+            base = buf if isinstance(buf, int) else ctypes.addressof(buf)
+            wb = w.uop.buffer._buf
+            ctypes.memmove(base + 11 * 8, ctypes.byref(ctypes.c_uint64(
+                wb if isinstance(wb, int) else ctypes.addressof(wb))), 8)
+            return plan(dense, denom=dn.reshape(-1))
         # `residual` is the block's stream, fused into the dequantise of the plan that produces the
         # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
         # graph adds the dequantised partials and folding the residual into the last one changes the
