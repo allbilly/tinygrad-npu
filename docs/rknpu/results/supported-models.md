@@ -3802,3 +3802,29 @@ Recurring constants: `ONPU_REPLAY_PROFILE=0`, `ONPU_NPU_DOMAINS=3` with 3 GiB do
 24384-24576, 128-token chunk, 3 warm-ups + 3-5 runs, `taskset -c 4-7`. The staged cohorts additionally
 pin every source file and gate on `taskset -c 0-3` (see `probe.py:23`), which is why they cannot be re-run
 today: 19 of 333 pins differ.
+
+### Why the recovered command still cannot be run
+
+The flags are known and recorded above, but the reference's harness cannot execute at the current tree
+state, for two independent reasons that share one cause - **source drift past the pinned epoch**:
+
+1. **The staged cohort refuses before starting.** `probe.py:23` asserts
+   `source_before == manifest.source_sha256` over **333** files, and **19 of them differ today**
+   (including `rockchip.py`, `rockchip_cpu.py`, `rockchip_int8.py`, `rockchip_grouped_int8.py`).
+2. **The general harness crashes on its own tree.** `extra/rockchip/benchmark_inference.py:295` calls
+   `configure(..., decode_tile_columns=args.decode_tile_columns, ...)` unconditionally, while
+   `tinygrad/llm/kernels/rockchip.py:385` no longer has that parameter:
+
+   ```
+   TypeError: configure() got an unexpected keyword argument 'decode_tile_columns'
+   ```
+
+   `rockchip.py` is one of the 19 drifted files, so the runner and the module it drives are from different
+   epochs.
+
+Verified by running the recovered Gemma3n-cohort command line against Gemma4 in `~/tinygrad`
+(`ref-gemma4-flags/`): it loads the model, reports `npu_domain_options {count:3, weight_budget_bytes:
+3221225472}`, and then dies at `configure`. **So "rerun oNPU with the flags" is not blocked by missing
+flags - it is blocked by the backend tree having moved.** The published table remains the only stable
+reference, and the DSOCR cell additionally requires the NPU-expert path (`probe.py:43`: 11 NPU expert
+blocks, 0 CPU expert layers, 2,422,210,560 packed bytes) that this fork does not implement.
