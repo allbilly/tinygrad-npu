@@ -3146,6 +3146,43 @@ The one structural cost is forced: k=8960 cannot be one submit because the recip
 down projection is 4096+4096+768 and pays three task setups per layer (84 of the 175 calls). Merging the
 tail would need k>4096, which is the wall that wedged the board at k=9216.
 
+## The m=1 device ceiling, and why every decode row is host-bound
+
+One real fused plan, device time read from its own submit counters (`probe_our_shape.py`, output in
+`decode-device-ceiling.txt`), pinned clocks, cores=3. The rate is bytes over device time, so it is the
+practical ceiling for a single-row INT8 call rather than the 33.79 GB/s theoretical DDR number:
+
+| call width `n` (k<=1536) | device GB/s | | call width `n` | device GB/s |
+| --: | --: | --- | --: | --: |
+| 2048 | **22.4** | | 9728 | 29.2 |
+| 4096 | 27.2 | | 18432 | 30.8 |
+| 6144 | 28.0 | | 24384 | **30.8-31.2** |
+
+So a decode step cannot exceed ~31 GB/s, and a model whose geometry is dominated by narrow calls
+cannot reach even that. Against it, every row's measured device time:
+
+| row | ms/token | device ms | GB | device GB/s | host ms | gap to beat |
+| --- | --: | --: | --: | --: | --: | --: |
+| `qwen3-vl-2b` | 63.90 | 56.19 | 1.7205 | **30.6** | 7.71 | 1.73 |
+| `qwen25-15b` | 57.84 | 50.94 | 1.535 | **30.1** | 6.90 | 0.42 |
+| `tinyllama` | 38.18 | 34.40 | 1.034 | **30.1** | 3.78 | 1.20 |
+| `qwen3-06b` | 25.66 | 20.94 | 0.596 | 28.5 | 4.72 | 0.96 |
+| `qwen2-05b` | 21.65 | 17.98 | 0.494 | 27.5 | 3.67 | 1.03 |
+
+Three rows are **at** the wide-call ceiling (30.1-30.6 of 31.2), and the other two are within 8-9% of
+it with narrow-call-heavy geometry. **No decode row has device headroom**; the entire remaining gap is
+the 3.7-7.7 ms of host, which is quantise + dequantise + two syncs per call, 1.7-3.2 ms of CPU kernels
+(attention is the largest in four of five) and ~1-2 ms of executor dispatch over 119-175 fused calls.
+
+That also explains an apparent anomaly: `qwen3-06b`'s gate/up reads 16.7 GB/s in the instrumented site
+table but **28.0 GB/s** when the same geometry is measured through the plan's own counters. The site
+table brackets every call in C, and on that model the instrumentation costs ~80 us per call (the same
+run's wall is 35.31 against the row's 25.66). Site rows are for shares, never for rates.
+
+Closing any of these five therefore needs fewer or cheaper *host* operations per token - the
+reference's C `DecodeLoop`, which runs the whole plan in one C call - not a faster kernel. Kernel work
+has been ruled out per row, not by assumption.
+
 ## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
 
 `probe_prefill_sites.py`, 128-token prefill, pinned clocks:

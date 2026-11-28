@@ -1,0 +1,9 @@
+# m=1 INT8 device rate per geometry, from one real fused plan's submit counters
+# extra/rockchip/probe_our_shape.py <n> <k> [m] [cores]   (device us = fused_stats[0]/[1])
+m=1 n=9728 k=896 cores=3 | device us median 298.4 min 296.3 max 303.0 | 29.2 GB/s  0.06 TFLOP/s
+m=1 n=6144 k=1024 cores=3 | device us median 224.9 min 222.2 max 261.6 | 28.0 GB/s  0.06 TFLOP/s
+m=1 n=4096 k=1024 cores=3 | device us median 154.3 min 153.1 max 156.6 | 27.2 GB/s  0.05 TFLOP/s
+m=1 n=2048 k=1024 cores=3 | device us median 93.6 min 87.5 max 97.4 | 22.4 GB/s  0.04 TFLOP/s
+m=1 n=24384 k=1024 cores=3 | device us median 811.8 min 809.7 max 823.7 | 30.8 GB/s  0.06 TFLOP/s
+m=1 n=24384 k=1536 cores=3 | device us median 1199.6 min 1197.0 max 1255.9 | 31.2 GB/s  0.06 TFLOP/s
+m=1 n=18432 k=1536 cores=3 | device us median 918.4 min 914.1 max 934.5 | 30.8 GB/s  0.06 TFLOP/s
