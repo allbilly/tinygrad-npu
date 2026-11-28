@@ -22,6 +22,7 @@ CPU kernel ABI (same as the scan): one packed argument buffer, entry the only no
 from __future__ import annotations
 
 import platform
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -54,12 +55,16 @@ def supported(tokens: int, heads: int, kv_heads: int, dim: int, capacity: int) -
           and dim % 4 == 0 and 4 <= heads and 1 <= kv_heads <= heads and heads % kv_heads == 0)
 
 
-def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> str:
+def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
+            fp32: bool = False) -> str:
   body = (_HERE / "attn.c").read_text()
   if "#ifdef PROBE" in body:
     body = body[:body.index("#ifdef PROBE")]
   from thread_split import pool_address
   body = body.replace("RK_POOL_ADDR_ULL", f"{pool_address()}ULL")
+  if fp32:
+    # The cache holds floats, so every K/V read is a plain 16-byte load - the widen disappears.
+    body = re.sub(r"__builtin_convertvector\(\*\(const H4 \*\)(.*?),[ ]*F4\)", r"*(const F4 *)\1", body)
   # Four threads only pay from a few rows up; decode is TOK=1 and was left serial. SPLIT_DECODE
   # exposes it as an ABBA arm: the four groups write disjoint output rows, so the flip is exact.
   body = body.replace("RK_SPLIT", "1" if (tokens >= 8 or SPLIT_DECODE) else "0")
@@ -77,11 +82,12 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   return body
 
 
-def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> UOp:
-  body = _source(tokens, capacity, heads, kv_heads, dim)
+def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
+           fp32: bool = False) -> UOp:
+  body = _source(tokens, capacity, heads, kv_heads, dim, fp32)
   out = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 0)
   q = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 1)
-  kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.half, 2)
+  kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.float if fp32 else dtypes.half, 2)
   pos = UOp.placeholder((1,), dtypes.float, 3)
   renderer = _renderer()
   sink = UOp.sink(out, q, kv, pos, arg=KernelInfo(f"rockchip_attn_{tokens}_{capacity}"))
@@ -92,10 +98,11 @@ def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, di
                   UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(body))))
 
 
-def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_) -> UOp:
-  key = (tokens, capacity, heads, kv_heads, dim)
+def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
+             fp32: bool = False) -> UOp:
+  key = (tokens, capacity, heads, kv_heads, dim, fp32)
   if (prog := _PROGRAM.get(key)) is None:
-    _PROGRAM[key] = prog = _build(tokens, capacity, heads, kv_heads, dim)
+    _PROGRAM[key] = prog = _build(tokens, capacity, heads, kv_heads, dim, fp32)
   return prog
 
 
@@ -126,5 +133,6 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
   # memory order is already (2,KVH,CAP,D) contiguous and a reshape is a view. `.contiguous()` here
   # cost a full fp16->fp16 copy of the 1M-element cache, 8 per token (E_262144_4, census.py).
   res = out.custom_kernel(q.contiguous().reshape(-1), kv.reshape(-1), pos_buf,
-                          fxn=lambda o, a, b, c: _program(tokens, capacity, heads, kv_heads, dim))[0]
+                          fxn=lambda o, a, b, c: _program(tokens, capacity, heads, kv_heads, dim,
+                                                          kv.dtype is dtypes.float))[0]
   return res.reshape(1, tokens, heads * dim)

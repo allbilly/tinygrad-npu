@@ -228,6 +228,10 @@ GELU_NATIVE = True
 # the C path is bitwise, probe_norm_quant.py 0 of 1024). Off by default: it is wired but unmeasured
 # in-model, and the gate below must stay narrow until it is.
 NORM_IN_QUANT = False
+# Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
+# convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
+# of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
+KV_FP32 = False
 
 
 def _norm_quant_ok(config) -> bool:
@@ -831,7 +835,8 @@ class TransformerBlock(FFNBlock):
     if not hasattr(self, "cache_kv"):
       # zeroed so the flash kernels can safely read whole tiles past the valid region (masked lanes multiply by 0)
       self.cache_kv = Tensor.zeros(2, x.shape[0], self.config.n_kv_heads, self.config.max_context, self.config.head_dim,
-                                   dtype=dtypes.half, device=x.device if isinstance(x.device, str) else None)
+                                   dtype=dtypes.float if KV_FP32 else dtypes.half,
+                                   device=x.device if isinstance(x.device, str) else None)
       if isinstance(x.device, tuple): self.cache_kv = self.cache_kv.shard(x.device, 2).realize()
       # start_pos and T have independent symbolic bounds, the slice can overrun the context by all but one of T
       self.freqs_cis = precompute_freqs_cis(self.config.rope_dim, self.config.max_context + x.max_shape[1]-1, self.config.rope_theta,
