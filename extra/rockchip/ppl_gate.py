@@ -76,6 +76,7 @@ def main() -> int:
   args = ap.parse_args()
 
   M.LOGITS_ALL = True         # full (1, T, vocab) logits, not the last token's row
+  M.LOGITS_OUT = True         # and `_sample_logits` must pass them through, not argmax them
   # The KV cache lives for the whole run (`_init_state` allocates once), so it has to span every
   # chunk: with chunk+8 the second chunk's start_pos indexes past the end of the cache.
   model, _ = M.Transformer.from_gguf(args.ckpt, max_context=args.max_tokens + 8)

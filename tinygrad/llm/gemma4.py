@@ -217,6 +217,9 @@ class Gemma4Transformer(Transformer):
       if not block.shared:
         # The source block call must complete before a sharing layer reads its cache.
         caches[is_swa] = Tensor(block.cache_kv.uop.after(x.uop))
+    if __import__('tinygrad.llm.model', fromlist=['LOGITS_ALL']).LOGITS_ALL:
+      # Perplexity gate: one distribution per position instead of the last token's row.
+      return self.output(self.output_norm(x))
     logits = self.output(self.output_norm(x[:,-1:]))[:,-1,:]
     return self._softcap_logits(logits)
 

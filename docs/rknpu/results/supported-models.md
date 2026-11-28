@@ -3417,8 +3417,18 @@ It cannot be gated on the row it targets: gemma4's forward returns a **single el
 head path that ignores the hook - the same gap the plain `Transformer`s had, now for the one model whose
 gap is prefill-bound. `ppl_gate.py` works on Qwen3-0.6B (7.9798) and Qwen2-0.5B (7.646) but not here.
 
-So `KV_FP32` ships off and the hand-off is untested: a numerics change with a 29 ms target and no
-instrument that can read it. Extending `LOGITS_ALL` to Gemma4's decoder is the prerequisite.
+**The logits path is added and works - the token stream is the remaining gap.** `gemma4.py:220` now
+returns `self.output(self.output_norm(x))` when `LOGITS_ALL`, so the forward gives (1,T,vocab) and
+`ppl_gate.py` scores 128 tokens instead of failing on a size-1 array. (`ppl_gate` also has to set
+`LOGITS_OUT`, since `_sample_logits` would otherwise argmax the tensor it is handed.)
+
+But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`, so
+`ppl_gate.py` falls back to synthetic ids `[1] + [(i*37+11)%1000+2 ...]` - random tokens for that
+vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
+**a real token stream for Gemma4**, not a logits path, and the tokenizer fallback in `ppl_gate.py` is
+what has to be replaced (the GGUF carries the vocabulary; only the pre-tokenizer key is missing).
+
+`KV_FP32` ships off and the hand-off is untested.
 
 **The earlier objection stands for the harness-hook version:** The
 cache is allocated once per block and persists across both phases (`model.py:835`, allocated under
