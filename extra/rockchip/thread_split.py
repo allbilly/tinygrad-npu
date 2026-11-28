@@ -166,6 +166,11 @@ THREAD_SPLIT: dict[str, int] = {
                            # val0 + (Lidx1<<7) + Lidx2, so splitting Lidx2 is exact. Same shape as the
                            # r_8_128_32_4 / r_16_128_32_4 entries. 7.59 ms over 28 calls.
   "r_8_128_128_4": 1,      # the same norm at depth 128; store val0 + (Lidx1<<7) + Lidx2. 3.75 ms.
+  # REJECTED by measurement: E_8_128_128_2 and E_8_128_256_2 (Gemma4 RoPE + KV store, 8 kv heads x 128
+  # tokens, ring ((val0+Lidx1)&511)) are a valid partition - both stores are functions of Lidx1 and the
+  # 512-row ring is injective over a 128-token block - but splitting them measured 599.5 ms against
+  # 577.9 ms without, i.e. +21.6 ms. 28 calls at 275 us each are memory-bound, so the four-way dispatch
+  # costs more than the parallelism returns. Disjointness is necessary, not sufficient.
   # Gemma4's PLE/side residual: `out = x + ((a+b+c)/scale)*gate` over Lidx0(32) x Lidx1(512), 41.86 ms
   # in 175 calls. Store base = Lidx0*6144 + Lidx1*3, and its +1536/+3072/+4608 offsets mean an INNER
   # partition would overlap (Lidx1=128 writes up to 4994, inside the next partition), so the split must
