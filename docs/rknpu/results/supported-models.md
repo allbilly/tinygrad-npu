@@ -3319,6 +3319,29 @@ plan by a fifth. And the fp32 cache is a *numerics* change (K/V stop being round
 it cannot be gated by bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it
 may touch a row.
 
+**No realistic attention speedup flips `qwen3-06b`; hiding it would.** From the measured 3.1 cycles per
+float4 op (load + widen + fma) and the step's 1.807 ms of attention inside a 25.66 ms token:
+
+| attention | step ms | rate | vs 40.48 |
+| --- | --: | --: | --- |
+| as shipped (1.0x) | 25.66 | 38.97 | -3.7% |
+| 1.15x (fp32 load path) | 25.42 | 39.33 | -2.8% |
+| **1.50x** (hoist K/V across the head group - see below) | 25.06 | **39.91** | -1.4% |
+| 2.00x | 24.76 | 40.39 | **-0.2%, still short** |
+| attention removed entirely | 23.85 | 41.92 | flips |
+
+So even a 2x kernel leaves the row 0.06 ms short. The one structural change that clears it is
+**overlap**: attention is 1.807 ms of CPU work in a step whose device busy time is 21.1 ms, and hiding
+it behind a submit would recover more than the 0.96 ms the row needs - which is the same argument as
+the reference's C `DecodeLoop`, now with a number attached.
+
+The concrete >=1.5x kernel candidate, if anyone builds one: `attn_headgroup` runs
+`for j { kj = k + ...; for t in nh { dot(q_t, kj) } }`, and the inner loop re-reads the same K row for
+every query head in the group even though those heads share a KV head (`nh = H_/KVH_ = 2` here). Hoisting
+the K/V load and the widen out of the `t` loop halves the loads and leaves every head's ascending-`d`
+sum untouched, so it is bitwise by construction. Predicted 1.50x, which the table above shows is not
+enough on its own.
+
 **The fp32 KV read path cannot close any of the three rows, even at its full bench ratio.** Taking the
 *measured* in-model attention time per step and the standalone bench's own 1.15x:
 
