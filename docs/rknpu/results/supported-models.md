@@ -3682,8 +3682,12 @@ prediction: parity still prints `edecb43dfe32c17bc5f2c4782ba8642b`, and the 3+3 
 implied 2.5. Decode 11.302/11.315/11.341, zero clock drift, 259 submits/step, 71.2-74.8 C.
 
 So gemma4's prefill is **600.4 -> 552.5 ms** across the session (GELU 579.0, Q=4 tiling 559.3, Q=8
-552.5), all bitwise. The K-reuse lever accounts for ~27 ms of the 100 ms gap and now saturates - Q=16
-would be tested the same way but the array is 4x512 floats per query already.
+552.5), all bitwise. The K-reuse lever accounts for ~27 ms of the 100 ms gap.
+
+**And it peaks at Q=8.** Q=16 is bitwise but the bench reads 3.66 ms/layer against Q=8's 3.52 -
+**1.26x against 1.31x** - because the score state is now `sc[4][16][512]` (128 KB) and starts costing
+cache. So the tiling optimum is Q=8, and the lever is closed with a measured peak rather than a
+saturation guess.
 
 Two corrections to that candidate, both from reading the function rather than the curve:
 

@@ -109,10 +109,10 @@ def main() -> int:
   if OLD_CALL not in base:
     # The tree already ships a tiled caller (Q=4 in attn.c), so rebuild the per-token reference by
     # stripping the inserted function and restoring the original loop.
-    i0 = base.index("static void attn_headgroup4(")
+    i0 = re.search(r"static void attn_headgroup\d+\(", base).start()
     i1 = base.index("static void rockchip_attn_part(void *args, int group) {")
     base = base[:i0] + base[i1:]
-    base = re.sub(r"    for \(int i = 0; i < TOK; i \+= 4\) \{.*?\n    \}", OLD_CALL, base, flags=re.S)
+    base = re.sub(r"    for \(int i = 0; i < TOK; i \+= \d+\) \{.*?\n    \}", OLD_CALL, base, flags=re.S)
   assert OLD_CALL in base, "caller loop text moved"
   patched = base.replace(OLD_CALL, new_call)
   assert "static void rockchip_attn_part(void *args, int group) {" in patched
