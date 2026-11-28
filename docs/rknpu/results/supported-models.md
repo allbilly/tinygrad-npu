@@ -3646,6 +3646,19 @@ updates 4-8 query accumulators at a time would cut the QK half's K traffic by th
 half is where the D=256 dots live. That is the concrete, unbuilt candidate: it is a restructure of
 `attn_headgroup` (and of the `for i` loop in `rockchip_attn_part`), not a flag.
 
+Two corrections to that candidate, both from reading the function rather than the curve:
+
+1. **It is a rewrite, not a loop swap.** `attn_headgroup` (attn.c:140-183) keeps `float sc[MAXG][CAP]`
+   for ONE token and then runs max, exp, normalise and the PV walk over it. Q=4 needs `sc[MAXG][4][CAP]`
+   (16 KB), four output rows in flight through all four stages, and the caller in
+   `rockchip_attn_part` restructured to match. That is a rewrite of a 44-line function into roughly
+   120, in the kernel every model's prefill and decode both use.
+2. **The flat per-query curve is a serial measurement.** In model the same class is 2.67 ms for 128
+   tokens = **20.9 us/query**, against the bench's 144 us/query at TOK=128 - the bench arm runs without
+   the four-way pool. So the "no cross-query reuse" finding is sound (it is a property of the loop
+   nest), but the headroom factor must be measured pooled: the tiling has to beat 20.9 us/query, not
+   144.
+
 Even so, priced at 2x attention it saves 46.7 ms:
 2x would need 66% - leaves 53 ms. The classes that could hold that 53 are device (273.7 ms at 72% of
 the 6 TOPS peak, so ~77 ms of theoretical headroom but no known way to reach it), quantise (22.7) and
