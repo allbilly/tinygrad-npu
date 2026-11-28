@@ -3301,11 +3301,17 @@ rather than shared - gives:
 | item | ms/token |
 | --- | --: |
 | rope q + k (`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143) | 0.363 |
-| the three small per-layer elementwise passes (`E_256_4`, 9.0 us each) | 0.252 |
 | norms (`r_512_4`) | 0.109 |
 | fused activation pack, including its swiglu kernel | 0.170 |
-| **total recoverable** | **0.894** |
+| **total recoverable** | **0.642** |
 | gap to 40.48 tok/s | 0.960 |
+
+The 0.252 formerly listed here for "residual adds" is **void**: the decode source dump
+(`probe_decode_src.py` -> `qwen3-06b-decode-src/`) shows `E_256_4` reads a byte buffer in 4-byte
+groups, rebuilds packed 2-byte values and multiplies by a scalar block scale - it is a **Q8
+dequantisation pass**, not a residual add, and it consumes a different buffer from the fused Linear's
+int32 planes, so it cannot fold into that dequantise epilogue. With it removed the four-fusion plan is
+0.642 against 0.960, i.e. **0.32 ms (1.2%) short**, and the 0.894 figure is withdrawn.
 
 That lands the row at 24.77 ms = **40.37 tok/s, 0.27% under the reference and inside its own 0.1-0.5%
 noise band** - parity-in-band at best, from a perfect execution of everything identified. The remainder
