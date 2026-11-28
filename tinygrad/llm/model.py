@@ -223,6 +223,16 @@ SWIGLU_NATIVE = True
 # two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
 # with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
 GELU_NATIVE = True
+# Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x/denom)*w` before its
+# max scan, so the graph's norm kernel and its pass disappear (docs/rknpu/results/norm-quant-patch.md;
+# the C path is bitwise, probe_norm_quant.py 0 of 1024). Off by default: it is wired but unmeasured
+# in-model, and the gate below must stay narrow until it is.
+NORM_IN_QUANT = False
+
+
+def _norm_quant_ok(config) -> bool:
+  # Among the twelve rows this selects Qwen3-0.6B only: qk_norm plus a 1024-wide hidden state.
+  return bool(NORM_IN_QUANT) and bool(config.qk_norm) and config.hidden_dim == 1024
 # Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
@@ -491,7 +501,8 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=False)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None,
+                    norm:tuple|None=None) -> Tensor:
     def _down(t:Tensor) -> Tensor:
       # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
       # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
@@ -643,7 +654,7 @@ class FFNBlock:
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
       # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
-      gateup = self.ffn_gateup(x)
+      gateup = self.ffn_gateup(x, norm=norm) if norm is not None else self.ffn_gateup(x)
       w = self._gateup_width
       if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
         return _down(_swiglu_gated(gateup, w))
@@ -669,16 +680,24 @@ class FFNBlock:
     @function(precompile=True, allow_implicit=True)
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
+      _nq = _norm_quant_ok(self.config) and hasattr(self, "attn_qkv")
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
-        h = self.attn_norm(h)
+        nrm = None
+        if _nq:
+          nrm = (self.attn_norm.weight,
+                 (h.pow(2).sum(-1, keepdim=True) * (1.0/self.config.hidden_dim) + 1e-6).sqrt())
+        else:
+          h = self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
         # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
         # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
         # and their `_attention` still takes the 3-argument form. Passing it unconditionally is a
         # TypeError on every Qwen3.5 model, which is why those rows had never run on this bench path.
         if residual is None:
-          return self._attention(h, start_pos, mask), mask
-        return self._attention(h, start_pos, mask, residual), mask
+          return (self._attention(h, start_pos, mask, norm=nrm) if _nq
+                  else self._attention(h, start_pos, mask)), mask
+        return (self._attention(h, start_pos, mask, residual, norm=nrm) if _nq
+                else self._attention(h, start_pos, mask, residual)), mask
       if self.fused_residual_attn:
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
         # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
@@ -696,7 +715,12 @@ class FFNBlock:
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      out = res_ffn(x, lambda h, r=None: (self._feed_forward(self.ffn_norm(h), tokens, r), None))[0].contiguous()
+      def _ffn(h, r=None):
+        if _nq:
+          dn = (h.pow(2).sum(-1, keepdim=True) * (1.0/self.config.hidden_dim) + 1e-6).sqrt()
+          return (self._feed_forward(h, tokens, r, norm=(self.ffn_norm.weight, dn)), None)
+        return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
     return out if isinstance(out, tuple) else (out, None)
@@ -719,7 +743,7 @@ class TransformerBlock(FFNBlock):
     self.indexer = Indexer(config) if config.indexer else None
 
   def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None,
-                 residual:Tensor|None=None) -> Tensor:
+                 residual:Tensor|None=None, norm:tuple|None=None) -> Tensor:
     def project(t:Tensor) -> Tensor:
       # `attn_output` is an NPULinear when the fused offload is installed; it accepts a residual and
       # adds it inside its dequantise. Any other Linear (or a declined plan) adds it here instead.
@@ -730,7 +754,7 @@ class TransformerBlock(FFNBlock):
       # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
       # and one activation quantisation instead of three. Exact: the weight scales are per output
       # row, so the concatenated GEMM reproduces each column bit for bit.
-      qkv = self.attn_qkv(x)
+      qkv = self.attn_qkv(x, norm=norm) if norm is not None else self.attn_qkv(x)
       qw, kw, vw = self._qkv_widths
       q, k, v = qkv[..., :qw], qkv[..., qw:qw+kw], qkv[..., qw+kw:qw+kw+vw]
     else:

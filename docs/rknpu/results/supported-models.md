@@ -3319,6 +3319,21 @@ plan by a fifth. And the fp32 cache is a *numerics* change (K/V stop being round
 it cannot be gated by bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it
 may touch a row.
 
+**Norm-into-quantise is implemented, bitwise, and worth nothing: 0.002 ms/token.** The whole chain
+exists now - `qz_row_n` applies `(x/denom)*w` inside the quantise, the plan takes the denominator as a
+4th input, `NPULinear.__call__(norm=…)` builds it, and `model.py` computes the denominator and skips
+`attn_norm`/`ffn_norm` behind `NORM_IN_QUANT` gated to `qwen3-06b` - and it gates clean:
+
+| | decode tok/s | TTFT ms | band | device ms/token |
+| --- | --: | --: | --- | --: |
+| `cool-qwen3-06b` (control) | 38.974 | 196.9 | 73.9-75.8 C | 21.1 |
+| `qwen3-06b-normquant` (enabled) | **38.977** | 193.6 | 67.5-69.3 C | 21.1 |
+
+and `parity_split.py` prints `cb30e91817239109...` in both arms, so the fusion is exactly bitwise. The
+0.17 ms it was priced at came from the instrumented site table, where `E_256_4` reads 9 us/call; at
+steady state the norm's *apply* moves into the quantise rather than disappearing from the token, and
+the reduce still runs to produce the denominator. The flag ships **off** because the row did not move.
+
 So the four trailing rows are not reachable by the fusions plus the cache change, and the remaining
 0.23 ms would have to come from the device side (fewer bytes per token), not from host work.
 
