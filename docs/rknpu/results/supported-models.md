@@ -3225,8 +3225,24 @@ host at quantise 0.20 + dequantise 0.28 + syncs 0.22 = **0.70 ms/token**. The pa
 gate/up dequantise (~0.13), the `rockchip_swiglu_1_3072` kernel (**0.408**) and the down projection's
 quantise (~0.06), and it must still read the same int32 planes, so its net worth is **~0.55-0.60 ms**.
 The gap is 0.96. Adding the only other fusable item on that row - the two rope/mask kernels
-(`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143) into the attention call - reaches ~0.9, i.e. still ~0.06 short
-and inside the noise band. So the pack is worth building for the three SiLU rows, but not as a flip.
+(`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143) into the attention call and the separate residual adds
+(`E_256_4`, 0.252 over 86 calls) - totals ~1.08 ms, which does clear 0.96 and 1.03 and leaves
+TinyLlama 0.12 short. So all three have to land; none of them alone is a flip.
+
+The seams for the pack already exist in this tree, which is why it is a build rather than a design:
+
+- `params[9]` is a **skip-quantise** word: `if ((int)params[9] == 0) { ...quantize... }` in the fused C
+  body, today driven by `PAYLOAD_REUSE` (`npu_linear.py:991-1000`). A plan can therefore consume a
+  payload somebody else wrote.
+- `raw_out=True` stops a plan after the int32 planes (used by the head), and `_raw_view` exposes them;
+  `buffer_slot=n` gives a plan its own plane buffer instead of the shared pool, so gate and up can both
+  stay readable.
+- `_payload_buffer(dev, m, stride)` is the pooled payload (64-aligned scale header, then codes), i.e.
+  exactly the buffer the pack should write and the down plan should read.
+- `_FUSED_PLANS` is keyed on the geometry plus `raw_out`/`buffer_slot`/`residual`, so adding a
+  `prequantised` flag to `_FusedKey` gives the new route its own plan without touching existing ones.
+- The activation expression to transcribe is `gl_exp2`/`gl_row` in `gelu_native.py` (bitwise against the
+  graph on the real geometry) and `sw2_row` in `swiglu_native.py` for the SiLU form.
 
 **Decode attention is at its per-query floor, not 3x off prefill.** `probe_attn_marginal.py` runs the
 real kernel with no model load at TOK = 1/2/4/8 on Qwen3-0.6B's geometry (16/8/128, cap 512):
