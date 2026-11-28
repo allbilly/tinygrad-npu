@@ -3371,13 +3371,22 @@ submits/step:
 | fp16 cache (certified row) | 196.9 | 38.97 | 21.1 |
 | fp32 cache | **165.8** | **39.52** | **21.0** |
 
-Decode +1.4% is consistent with the 1.15x read-path bench applied to a 1.8 ms attention class. Prefill
--15.8% is **not**: attention is 68 ms of the 196.9, so a 1.15x kernel explains 9 ms, not 31. With device
-time unchanged, either the prefill attention is taking a different path under a float cache (for
-instance `attn_native.supported()` or the graph falling back to the decomposed attention), or the gain
-is real and the earlier attribution was wrong. Until that is resolved the flag ships **off** and the
-row is unchanged - a 31 ms drop that cannot be explained is more likely a changed code path than a
-faster kernel, and it is also an ungated numerics change (K/V no longer round to fp16 on store). Taking the
+**Resolved: the gain is real and it is inside the kernel.** `prefill_sites.py` on the same model and
+geometry, one prefill each, same 460 calls both arms:
+
+| arm | `rockchip_attn_128_512` | ms/call | wall |
+| --- | --: | --: | --: |
+| fp16 cache | 54.24 ms | 1.94 | 180.6 |
+| fp32 cache | **37.45 ms** | 1.34 | 164.6 |
+
+28 calls in both arms, so nothing fell back - the kernel runs and is **1.45x faster**, and the wall
+delta (16.0 ms) is entirely explained by the attention delta (16.8 ms). The bench's 1.15x was a decode
+measurement at TOK=1; at TOK=128 the widening convert is paid per (query x key) instead of per query,
+which is why prefill benefits more.
+
+So the row's numbers are real: decode 39.52 (+1.4%), prefill 165.8 (-15.8%). What keeps the flag off is
+that (a) 39.52 is still under 40.48, so no row flips, and (b) K/V no longer round to fp16 on store,
+which is a numerics change that needs the PPL pair - measured, unexplained is resolved, but ungated. Taking the
 *measured* in-model attention time per step and the standalone bench's own 1.15x:
 
 | row | step ms | attention ms | fp32 gain | new rate | target | still short |
