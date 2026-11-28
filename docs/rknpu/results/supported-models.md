@@ -3619,12 +3619,24 @@ Checked by construction: `_matmul_body(43, 4096, 1536, ...)` is refused, `42` is
 128 rows therefore needs four row chunks (42+42+42+2), i.e. 4x the tasks, on top of fp16's two bytes per
 weight and roughly half the per-byte throughput. fp16 cannot win a prefill GEMM on this part.
 
-The five columns together are 122.6 ms against a 105.0 ms gap, so the row *is* reachable, but only if
-every one of them lands - including the 2x attention kernel that the fp32 peak says is not available.
-Without that one, the rest (18 + 30 + 20 + 8 = 76) leaves ~508 ms (+6.0%). The largest single
-unimplemented piece is the reference's fused INT8 pack (dequantise + activation + requantise in one
-pass, their `rockchip_int8_gelu_pack`), which removes both the dequantise row and the activation's own
-output traffic; this tree has never implemented it.
+**That column plan is superseded by measurement, and the row is not reachable from it.** The pack was
+built and is **1.00x** (`bench_pack_vec.py`: bitwise, 8.45 against 8.46 ms serial), so its -30 ms is
+zero; the 2-tile GEMM split was measured neutral in model earlier; the "rest of the elementwise" priced
+at -20 has no candidate above 2.5 ms. What is left, priced against the 100 ms gap:
+
+| attention speedup | saves | new prefill | target |
+| --: | --: | --: | --: |
+| 1.2x | 15.6 | 563.4 | 479.1 |
+| 1.4x | 26.7 | 552.3 | 479.1 |
+| **2.0x** | 46.7 | **532.3** | 479.1 |
+
+So even a 2x attention kernel - at 50.8 GFLOP/s the class is 33% of the 153.6 GFLOP/s fp32 peak, so
+2x would need 66% - leaves 53 ms. The classes that could hold that 53 are device (273.7 ms at 72% of
+the 6 TOPS peak, so ~77 ms of theoretical headroom but no known way to reach it), quantise (22.7) and
+syncs (28.1), both measured at their loop rates. There is no identified 53 ms.
+
+The one piece never implemented here remains the reference's fused INT8 pack, and its value is now
+known to be ~0 at these shapes, so it is not the answer either.
 
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
