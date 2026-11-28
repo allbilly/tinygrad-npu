@@ -172,6 +172,11 @@ THREAD_SPLIT: dict[str, int] = {
                            # disjoint triple. Same rule as E_229376_3. 6.0 ms per call.
   "E_128_1536_4": 0,       # Lidx0(128 rows) x Lidx1(1536), store at Lidx0*6144 + alu0, float4 - each row
                            # owns a disjoint 6144-float block. 2.5 ms per call.
+  "E_32_512_3_4": 0,       # 13.7 ms over 175 calls, and FIVE distinct sources share this name. All five
+                           # were checked in docs/rknpu/results/gemma4-src3/ and are structurally identical:
+                           # alu1 = Lidx0*6144 + Lidx1*3, stores at alu1+{0,1,2} and +{1536,1537,1538}, so
+                           # the largest in-iteration offset is 1540 < 6144 and each Lidx0 owns a disjoint
+                           # block. 32 rows / 4 threads = 8 each, balanced.
   # REJECTED by measurement: E_8_128_128_2 and E_8_128_256_2 (Gemma4 RoPE + KV store, 8 kv heads x 128
   # tokens, ring ((val0+Lidx1)&511)) are a valid partition - both stores are functions of Lidx1 and the
   # 512-row ring is injective over a 128-token block - but splitting them measured 599.5 ms against
