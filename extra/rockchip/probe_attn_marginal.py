@@ -28,6 +28,8 @@ thread_split.install()
 from tinygrad import Tensor  # noqa: E402
 import attn_native as AN  # noqa: E402
 
+SERIAL = "--serial" in sys.argv
+sys.argv = [a for a in sys.argv if a != "--serial"]
 H = int(sys.argv[1]) if len(sys.argv) > 1 else 16
 KVH = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 D = int(sys.argv[3]) if len(sys.argv) > 3 else 128
@@ -35,6 +37,9 @@ CAP, POS = 512, 200
 
 
 def main() -> int:
+  if SERIAL:
+    AN.SPLIT_DECODE = False
+    AN._PROGRAM.clear()
   print(f"heads={H} kv_heads={KVH} dim={D} cap={CAP} split_decode={AN.SPLIT_DECODE}")
   print(f"{'TOK':>4}{'ms/call':>10}{'us/query':>10}{'us/q vs TOK=1':>15}")
   base = None

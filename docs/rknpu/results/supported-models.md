@@ -3251,6 +3251,21 @@ For a *prefill* build the seams already exist, so it stays mechanical rather tha
 - The activation transcriptions are already bitwise: `gelu_native.py` (`gl_exp2`/`gl_row`) and
   `swiglu_native.py` (`sw2_row`).
 
+**The excursion check is now applied to every trailing decode row, and it rescues none of them.**
+The two rows that flipped (Qwen2.5-1.5B, Qwen3-VL-2B) were invalid for a specific reason - one 82.4 ms
+and one 113.1 ms step in a 63-interval mean. The three rows still behind have no such step, in their
+own certified artefacts:
+
+| row | artefact | tps per trial | step median | step max | steps >1.15x | band |
+| --- | --- | --- | --: | --: | --: | --- |
+| `qwen3-06b` | `cool-qwen3-06b` | 39.021 / 38.974 / 38.97 | 25.60 | 26.2-28.0 | 0 | 73.9-75.8 |
+| `qwen2-05b` | `pinned-qwen2-05b` | 46.157 / 46.187 / 46.484 | 21.53 | 24.7 | 0 | 66.5-68.4 |
+| `tinyllama` | `pinned-tinyllama` | 26.208 / 26.195 / 26.058 | 38.15 | 49.0 (1 step) | 1 | 76.7-79.5 |
+
+So their deficits are code, not measurement: 0.96, 1.03 and 1.18 ms/token at spreads of 0.1-0.5%.
+Re-running them would reproduce these numbers, and the two rows that did flip were the only two with
+that defect. This is what makes the remaining gaps different in kind from the two that closed.
+
 **Decode attention is at its per-query floor, not 3x off prefill.** `probe_attn_marginal.py` runs the
 real kernel with no model load at TOK = 1/2/4/8 on Qwen3-0.6B's geometry (16/8/128, cap 512):
 
@@ -3260,6 +3275,11 @@ real kernel with no model load at TOK = 1/2/4/8 on Qwen3-0.6B's geometry (16/8/1
 | 2 | 3.441 | 50 us |
 | 4 | 3.578 | 69 us |
 | 8 | 3.838 | 65 us |
+
+The four-way split does engage at this geometry: serial reads 3.609 ms against 3.348 split, a 4x
+kernel speedup under the same ~3.33 ms of Python. At 64 us/layer the kernel is ~45% of the FMA-only
+bound for 4 heads x 128 keys x 128 dims per part (softmax and loads included), so there is no 2-4x
+left there either.
 
 The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
 cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
