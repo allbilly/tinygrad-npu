@@ -3371,7 +3371,21 @@ submits/step:
 | fp16 cache (certified row) | 196.9 | 38.97 | 21.1 |
 | fp32 cache | **165.8** | **39.52** | **21.0** |
 
-**Resolved: the gain is real and it is inside the kernel.** `prefill_sites.py` on the same model and
+**Retracted: the gain was a broken kernel, and the PPL gate caught it.** The same fp16/fp32 pair that
+timed 1.45x measures **PPL 129,287,964 against a 7.9798 baseline** (ratio 1.6e7, limit 1.005) on
+Qwen3-0.6B with `KV_FP32=True`. So the "1.45x faster attention" was a kernel reading the wrong data:
+the speed was real, the output was not. The 3+3 that read 165.8 ms / 39.52 tok/s was produced by a
+model with no valid output and must not be certified - and this is the first time in the session that a
+lever looked good on *both* the bench and the wall clock and still failed.
+
+`KV_FP32` therefore ships off, the row is unchanged (196.9 / 38.97), and the fp32 path is **open but
+broken**: the transform rewrites every `H4`+widen read to a float load, which is correct only if every
+such read is on the cache. The likely defect is that `attn.c` also uses `H4` loads for something that
+is still fp16, or that the store path does not fill a float cache the way the read expects -
+`_update_cache` casts `stack(k, v)` into the cache dtype, so the read and the write have to be checked
+against each other before this is retried.
+
+The earlier note follows for the record, now known to describe a broken arm. `prefill_sites.py` on the same model and
 geometry, one prefill each, same 460 calls both arms:
 
 | arm | `rockchip_attn_128_512` | ms/call | wall |
