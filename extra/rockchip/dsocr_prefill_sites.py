@@ -21,6 +21,10 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import decode_measure  # noqa: E402,F401  - pins the A76 cluster (4-7) at import. It MUST come before
+                          # thread_split.install(): workers inherit the creating thread's affinity, so a
+                          # later import leaves the pool unpinned and this script reads ~15% high
+                          # (749.1 ms where the pinned bench reads 649.6).
 import thread_split  # noqa: E402
 thread_split.install()
 from tinygrad.llm.kernels import replay_c as RC  # noqa: E402
@@ -114,7 +118,21 @@ def main() -> int:
   print(f"\n{'class':16}{'ms':>9}{'calls':>7}{'%':>7}")
   for name, ms in by.most_common():
     print(f"{name:16}{ms:9.2f}{byc[name]:7}{100 * ms / max(total, 1e-9):6.1f}%")
+  # The top-16 print hides the tail: 434 calls here and the first 16 are 91% of the wall, so the
+  # remaining 160 ms lives in kernels too small to show. Dump every site with its call count so the
+  # tail can be analyzed without re-running the model.
+  import json
+  out = HERE.parents[1] / "docs/rknpu/results/dsocr-sites.json"
+  out.write_text(json.dumps({"wall_ms": round(wall, 2), "band_c": _TEMP(),
+                             "sites": [{"kernel": n, "ms": round(ms, 3), "calls": cnt[n]}
+                                       for n, ms in per.most_common()]}, indent=1))
+  print(f"wrote {out} ({len(per)} sites)", flush=True)
   return 0
+
+
+def _TEMP() -> float | None:
+  try: return float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+  except OSError: return None
 
 
 if __name__ == "__main__":
