@@ -555,11 +555,12 @@ SKIP_SYNCS = False
 SKIP_SUBMIT = False
 QZ_THREADS = 4
 QZ_MIN_ELEMS = 32768
-# DISABLED by measurement: unlike quantise, this loop is bandwidth-bound (it writes m*n floats),
-# so four threads only add handoff. In-model, one warm prefill, same process and probe:
-#   serial 62.46 ms / 1,220.68 ms wall  ->  parallel 67.85 ms / 1,233.23 ms wall (+12.55 ms)
-# The pool did run (248/355 calls dispatched, 0 refused), so this is the loop, not the dispatch.
-# Kept so the experiment and its verdict are not lost, the same way _row_key is kept.
+# DISABLED, and measured neutral rather than harmful. An early comparison read 62.46 -> 67.85 ms of
+# dequantise and 1,220.68 -> 1,233.23 ms of wall, but it was not interleaved, so it priced thermal
+# drift. The in-process ABBA (`ab_fused_host.py --which dequant`, 3 rounds, Gemma4 prefill) reads
+# **1.0017x (926.10 off vs 927.68 on), on faster in 1 of 3 paired rounds, 0.9% spread** - i.e. no
+# effect. The pool stays off because it buys nothing; the loop is not a target either way.
+# What would pay is fusing the dequantise into the consumer (dequantise + activation in one pass).
 PARALLEL_DEQUANT = False
 DQ_MIN_ELEMS = 32768
 

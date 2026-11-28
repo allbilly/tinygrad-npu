@@ -3132,30 +3132,48 @@ D=64 shape reaches only 9% of the fp32 peak against Gemma4's 33%. At Gemma4's ef
 It does **not** flip the row: Qwen3-0.6B is also behind on decode (38.731 vs 40.48), and that side is at the
 replay-dispatch floor (~400 calls, 1.2 ms gap). A prefill-only win leaves the row behind on the other phase.
 
-## Gemma4-E2B prefill: the GEMM is near peak, the per-call host half is not
+## Gemma4-E2B prefill: the phase split, measured from the fused C body's own counters
 
-`probe_prefill_sites.py` on `google_gemma-4-E2B-it-Q8_0.gguf`, 128-token prefill, clocks pinned:
+`fused_breakdown.py --prefill` on `google_gemma-4-E2B-it-Q8_0.gguf` - 128-token prefill, clocks
+pinned, median of 3, after the native tanh-GELU landed (`gemma4-gelunative`):
 
-| class | ms | calls | share |
-| --- | --: | --: | --: |
-| `rockchip_linear_128_12288_1536` (gate/up) | **177.79** | 55 | 29% |
-| `rockchip_linear_64_1536_4096` (down, three K tiles) | **111.90** | 82 | 18% |
-| `rockchip_attn_128_512` | 92.91 | 35 | 15% |
-| `rockchip_swiglu2_128_12288` | 36.67 | 20 | 6% |
-| `rockchip_linear_128_1536_2048` | 31.71 | 43 | 5% |
-| `rockchip_linear_128_1536_512` | 17.98 | 35 | 3% |
-| swiglu 6144 + lm_head + small | 36.0 | | 6% |
-| **TOTAL sites** | **606.10** | | |
-| outside every site | 8.92 | | 1.5% |
+| phase | ms | share | nature |
+| --- | --: | --: | --- |
+| **wall** | **584.9** | 100% | |
+| device (`submit.user`) | 273.7 | 46.8% | NPU, 297 submits / 1137 tasks |
+| ioctl overhead | 2.1 | 0.4% | host, blocked outside the device |
+| **dequantise** | **49.1** | 8.4% | CPU, serial, inside the fused call |
+| quantise | 22.7 | 3.9% | CPU, pooled |
+| two cache syncs | 28.1 | 4.8% | CPU, 2 `RKNPU_MEM_SYNC` per call |
+| **CPU kernels** | **209.5** | 35.8% | outside every fused call |
 
-Two measurements price it, and they point away from the GEMM:
+The 209.5 ms of CPU kernels is attention 93.4 (`rockchip_attn_128_512`), the gated activation 47.9
+(the native float4 GELU on the fused layout plus the captured kernel on the two-buffer one), other
+elementwise ~48, reductions/norms 16.7. So the three addressable blocks, in order, are attention
+(93.4), the dequantise inside the fused call (49.1) and the remaining elementwise (~48).
+
+**What the first pass at the gated activation was worth.** Two captured kernels carry it, and they
+are not the same code: `E_128_1536_4` (15 blocks, gate/up halves of one 2*half buffer) measured
+**12.49 ns/element** from its own source, while `E_524288_3` (20 blocks, two buffers) measured
+**3.67 ns/element** (`bench_gelu_vec.py`, 12 paired runs). The vector transcription is 2.34x on the
+slow one and bitwise (0 of 786432 outputs differ); on the fast one it is 0.69x, so only the fused
+layout was replaced. In model the CPU-kernel class went 229.4 -> 209.5 ms and the row 600.4 -> 584.1.
+The rest of the elementwise class is mostly `E_32_512_3_4` (18.5 ms, 175 calls) and the lm_head
+(`E_32_35_8_8_4_4` 8.3), neither yet rewritten.
+
+Two measurements price the GEMM half, and they point away from it:
 
 1. **Gate/up is already at the device's efficiency**: 128 x 12288 x 1536 x 2 x 55 = 266 GFLOP in
-   177.79 ms, i.e. **1.49 TFLOP/s**.
+   177.79 ms, i.e. **1.49 TFLOP/s** over the in-model wall (1.97 TFLOP/s bare, host-inclusive 1.49).
 2. **Down is not GEMM-bound**: the same class is 111.90 ms over 82 calls = **1.36 ms/call**, while the
    identical submit measured bare (`int8_task_plan` at m=64, n=1536, k=4096, three cores) is **0.491 ms**
    = 1.64 TFLOP/s. So ~0.87 ms of every call is host work (quantise, two `sync_mem` ioctls, dequantise),
    not the matmul.
+
+**The dequantise pool is neutral, measured in process.** `ab_fused_host.py --which dequant`, three
+ABBA rounds on this model: off median 926.10 ms, on median 927.68 ms, ratio 1.0017x, on faster in 1 of
+3 paired rounds, on-arm spread 0.9%. The earlier "+12.55 ms worse" verdict was two separate processes
+compared wall-to-wall, and is withdrawn; the constant still ships off, but the loop is not a target.
 
 Re-tiling down so the K tiles are 2048 deep (m=128, which the recipe allows at k<=2048) was measured
 before changing any code: the same MACs run **1.176x** faster (`0.491 -> 0.418 ms`, 1.93 TFLOP/s), which
@@ -3184,15 +3202,16 @@ host work is **27.4 ms over 297 calls (4% of the wall)** - consistent with the 2
 loops. Prefill is therefore 59% fused Linears at the device's efficiency (gate/up 1.49 TFLOP/s), 15%
 attention, 25% other kernels; there is no cheap host or batching lever.
 
-**Why no class yields the Gemma4 gap.** The gap to the reference is 114.8 ms (593.85 vs 479.08). Against the
-classes above:
+**What is left of the Gemma4 gap.** The gap to the reference is 105.0 ms (584.1 vs 479.08), down from
+114.8 before the native GELU. Against the current classes:
 
 | class | ms | headroom measured | best case |
 | --- | --: | --- | --- |
-| fused Linears | 379.78 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
-| attention | 93.24 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
-| other kernels | 157.56 | swiglu is exp-bound on the native vector path, lm_head at 91% of DDR | -0 |
-| outside `run_linear` | 10.01 | whole class | -10 ms |
+| fused Linears | 371.57 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
+| attention | 93.4 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
+| dequantise inside the fused call | 49.1 | serial, 0.72 ns/element; the row-split pool is measured neutral | ~-30 ms only by fusing it into the activation kernel |
+| rest of the elementwise | ~48 | `E_32_512_3_4` 18.5, lm_head 8.3 at 91% of DDR | ~-20 ms via the same float4 transcription |
+| outside `run_linear` | ~8 | whole class | -8 ms |
 
 Direct timing of the shapes themselves (bare `int8_task_plan`, three cores, pinned clocks):
 
@@ -3236,10 +3255,12 @@ Checked by construction: `_matmul_body(43, 4096, 1536, ...)` is refused, `42` is
 128 rows therefore needs four row chunks (42+42+42+2), i.e. 4x the tasks, on top of fp16's two bytes per
 weight and roughly half the per-byte throughput. fp16 cannot win a prefill GEMM on this part.
 
-Even taking every optimistic column at once (18 + 46.6 + 10) leaves ~40 ms of the 114.8 ms, and the 46.6
-requires a 2x attention kernel that the fp32 peak says is not available. Gemma4 is therefore not closable
-by class-level kernel work: it needs a different GEMM recipe (fp16 or SDK-qualified prefill shapes) or
-fewer calls per forward, both structural.
+The five columns together are 122.6 ms against a 105.0 ms gap, so the row *is* reachable, but only if
+every one of them lands - including the 2x attention kernel that the fp32 peak says is not available.
+Without that one, the rest (18 + 30 + 20 + 8 = 76) leaves ~508 ms (+6.0%). The largest single
+unimplemented piece is the reference's fused INT8 pack (dequantise + activation + requantise in one
+pass, their `rockchip_int8_gelu_pack`), which removes both the dequantise row and the activation's own
+output traffic; this tree has never implemented it.
 
 ## TinyLlama's decode bound: every remaining millisecond is at a floor
 
