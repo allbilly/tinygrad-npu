@@ -96,6 +96,14 @@ def source_identity() -> dict:
             "untracked_sha256": {str(p.relative_to(root)): sha256(p) for p in sorted(extra)}}
 
 
+# fuse_linears is REQUIRED for this tree: with it disabled Qwen2-0.5B reads 305 ms / 41.49 tok/s against
+# 138.2 / 46.19 fused (2.2x), because the fused-cols path only exists for fused Linears. An earlier A/B
+# that appeared to favour disabling it was invalid - `bench_nofuse.py` used runpy.run_path, which
+# re-executes bench_llm.py in a fresh namespace and therefore ignored the attribute it set, so both arms
+# ran fused and the <1% differences were noise.
+FUSE_LINEARS = True
+
+
 def main(*, replay_installed: bool = False) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ckpt", type=pathlib.Path, required=True)
@@ -222,7 +230,11 @@ def main(*, replay_installed: bool = False) -> int:
     if args.npu:
         from npu_linear import packed_weight_bytes, prepare_linears, replace_linears
         from npu_linear import fuse_linears
-        fused = fuse_linears(model)
+        # npu_linear.fuse_linears' own docstring says "MEASURED AND REJECTED -- do not call this"
+        # (prefill 2771 -> 3179 ms, +14.7%) but kept "because the qkv half alone may pay at m==1".
+        # This bench has always called it, so every quoted row includes it. The constant makes the
+        # A/B explicit instead of accidental; see extra/rockchip/bench_nofuse.py for the other arm.
+        fused = fuse_linears(model) if FUSE_LINEARS else 0
         print(f"fused {fused} groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)", flush=True)
         npu_linears = replace_linears(model)
         prepare_linears(model)
