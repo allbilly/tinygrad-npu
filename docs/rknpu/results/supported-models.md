@@ -3203,9 +3203,26 @@ of the measured curve", so the obvious suspect was the 18 executor entries a tok
 segment launch costs about 0.12 us and the current cap is harmless. Raising it is worthless; the
 residual ~1 ms is per-step scheduling, not per-launch dispatch.
 
-Closing any of these five therefore needs fewer or cheaper *host* operations per token - the
-reference's C `DecodeLoop`, which runs the whole plan in one C call - not a faster kernel. Kernel work
-has been ruled out per row, not by assumption.
+**The per-step scheduling residual is 0.15-0.78 ms, so a C `DecodeLoop` cannot close these rows.** The
+in-run report carries both the step and the device time (`decode_npu_ms_per_token`), so the host budget
+is exact and does not have to be paired across runs:
+
+| row | step ms | device ms | host ms | fused host | ioctl | CPU kernels | **unaccounted** |
+| --- | --: | --: | --: | --: | --: | --: | --: |
+| `qwen2-05b` | 21.53 | 18.70 | 2.83 | 0.72 | 0.52 | 1.45 | **0.15** |
+| `qwen3-06b` | 26.82 | 22.80 | 4.02 | 0.48 | 0.31 | 2.85 | **0.38** |
+| `tinyllama` | 38.16 | 34.40 | 3.76 | 0.68 | 0.31 | 1.99 | **0.78** |
+
+**Retracted: "~1 ms of per-step scheduling".** That figure came from subtracting a device time measured
+in one run (17.98 ms) from a step measured in another (21.65); the certified run's own device figure is
+18.70, which leaves 0.15 ms. A C `DecodeLoop` therefore recovers at most 0.15-0.78 ms/token against gaps
+of 0.96-1.23, and cannot flip any of the three rows. It is not the lever, and the remaining host is
+*work* - quantise, two syncs, dequantise and the CPU kernels - each already at its measured floor.
+
+Closing these rows needs either fewer host *operations* per token (the reference's fused INT8
+activation pack: dequantise + activation + requantise in one pass, which removes an activation kernel
+and its re-quantise) or a device recipe that streams fewer bytes. Kernel work has been ruled out per
+row, not by assumption.
 
 ## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
 
