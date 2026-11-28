@@ -3348,12 +3348,21 @@ the graph skipping `r_16_32_4`/`E_16_64_2` for q and the matching pair for k (wh
 written straight into the fp16 cache). That is a signature and graph change on the decoder's hot path,
 not an in-place tweak, and it is why this item stayed unexecuted rather than landing as a fusion.
 
-The 0.252 formerly listed here for "residual adds" is **void**: the decode source dump
-(`probe_decode_src.py` -> `qwen3-06b-decode-src/`) shows `E_256_4` reads a byte buffer in 4-byte
-groups, rebuilds packed 2-byte values and multiplies by a scalar block scale - it is a **Q8
-dequantisation pass**, not a residual add, and it consumes a different buffer from the fused Linear's
-int32 planes, so it cannot fold into that dequantise epilogue. With it removed the four-fusion plan is
-0.642 against 0.960, i.e. **0.32 ms (1.2%) short**, and the 0.894 figure is withdrawn.
+The 0.252 formerly listed here for "residual adds" is **not a residual add, and not a Q8 dequant
+either** - both of my earlier labels were wrong. Read from the bodies in `qwen3-06b-decode-src/`:
+
+- `r_256_4` sums the squares of one 1024-element row and writes a **single** scalar,
+  `sqrt(sum * (1/1024) + 1e-6)` - the rmsnorm denominator.
+- `E_256_4` then reads x from one fp32 buffer, that denominator from a second, and a **packed 2-byte
+  per-element weight** from a third, and writes `(x / denom) * w[j]`. It *is* the rmsnorm
+  application, which makes it the one item here that **can** fold into the fused Linear's quantise:
+  the reference does exactly that (`ONPU_NORM_QUANT`), and the arithmetic is reproducible elementwise
+  (`(x/denom)*w`, one division then one multiply, no contraction).
+
+Three of these run per layer, so two of them are the block's attn/ffn norms and the third is
+unidentified; only the two are fusable against the Linear's quantise, i.e. ~0.17 of the 0.252. That
+puts norm-into-quantise at **0.17 ms**, not 0.109, and it is the only fusion with no new kernel
+signature - a `norm` flag, the weight address and the denominator in the params block.
 
 That lands the row at 24.77 ms = **40.37 tok/s, 0.27% under the reference and inside its own 0.1-0.5%
 noise band** - parity-in-band at best, from a perfect execution of everything identified. The remainder
