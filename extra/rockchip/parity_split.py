@@ -55,8 +55,12 @@ def main() -> int:
   tp = Tensor([0.0])
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   model(ids, (vs,), tp).realize()        # capture + compile
-  out = model(ids, (vs,), tp).realize()  # the replay
-  arr = out.numpy()
+  model(ids, (vs,), tp).realize()        # warm replay
+  # The forward returns the SAMPLED ID (shape (1,1) i32), so hashing it is a one-token gate. Every decoder
+  # here also exposes `.logits(tokens, pos)`; hashing that is the gate that can actually see a corrupted
+  # intermediate, which is what a wrong split produces.
+  logits = model.logits(ids, 0).realize() if hasattr(model, "logits") else model(ids, (vs,), tp).realize()
+  arr = logits.numpy() if hasattr(logits, "numpy") else logits
   h = hashlib.sha256(arr.tobytes()).hexdigest()
   print(f"policy={'without-new' if DROP else 'with-new'} arch={kv.get('general.architecture')} moe={has_moe} "
         f"logits_sha256={h[:32]} sum={float(arr.sum()):.6f} nbytes={arr.nbytes}")
