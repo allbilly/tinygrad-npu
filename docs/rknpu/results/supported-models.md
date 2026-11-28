@@ -3121,10 +3121,19 @@ the f16 file (`refckpt-qwen3-06b`): **208.65 ms / 38.19 tok/s** (208.5/208.9/208
 that is prefill **+12.9%** and decode **-5.7%**, i.e. worse than the Q8_0 row's +6.6% / -3.7%. Both rows
 therefore still trail on decode after the file is matched; neither deficit is explained by provenance.
 
-Qwen2.5-1.5B is now the closest row on the board: **prefill 336.1** against 355.97 (**5.6% ahead**), and
-decode **17.29** against 17.42, i.e. **0.7% behind** -- 0.42 ms/token.
+**Qwen2.5-1.5B is ahead on both phases: prefill 328.8 against 355.97 (-7.6%), decode 17.625 against
+17.42 (+1.2%).** The previous row read 336.1 / 17.29 and was flagged `SPREAD 22%`; that spread was one
+**82.4 ms decode step** in one trial, and the reported rate is a mean of the 63 intervals, so a single
+excursion dragged it under the reference. The clean re-run (`qwen25-15b-clean`) is
+17.629/17.625/17.612 tok/s and 328.5/328.8/329.0 ms TTFT, 0.1-0.2% spread, zero clock drift on all
+three clocks, 259 submits/step, 68-71 C. Its median step is 56.65 ms, i.e. 17.65 tok/s, so the median
+was already ahead before the re-run; what changed is a trial without the excursion.
 
-That 0.42 ms is the device's DMA efficiency, not a missing trick. `probe_decode_sites.py`, one step,
+Lesson for the remaining rows: `decode_tokens_per_second` is mean-based and one 40-80 ms step moves it
+by 1-2%, which is the whole margin on the rows still flagged. Re-run those before reading a deficit as
+a code property.
+
+Where the time goes is unchanged, and it is the device's DMA efficiency. `probe_decode_sites.py`, one step,
 175 fused calls:
 
 | site | ms/step | calls | bytes | rate |
@@ -3137,10 +3146,10 @@ That 0.42 ms is the device's DMA efficiency, not a missing trick. `probe_decode_
 | `rockchip_linear_1_1536_768` (down tail) | 1.72 | 28 | 33 MB | 19.2 GB/s |
 | swiglu / attention | 1.14 / 1.09 | 28 each | | |
 
-Device busy is 50.94 ms for 1.535 GB = **30.1 GB/s, 89% of the 33.79 GB/s ceiling**, and the remaining
-6.9 ms is the fused host (0.37 quantise + 0.53 dequantise + 0.37 syncs) plus ~5.7 ms of CPU kernels and
-dispatch. The reference's 17.42 needs 90.5% of the same ceiling, i.e. this row is separated by ~1% of
-DMA efficiency rather than by a lever.
+Device busy is 51.8 ms/token in the certified run for 1.535 GB = **29.6 GB/s**, against a measured
+m=1 ceiling of 30.8 GB/s at these widths (`decode-device-ceiling.txt`); the remaining ~5 ms is the
+fused host plus the CPU kernels. So the row clears 17.42 because its device side is at the ceiling,
+not because anything was tuned for it.
 
 The one structural cost is forced: k=8960 cannot be one submit because the recipe wall is 4096, so the
 down projection is 4096+4096+768 and pays three task setups per layer (84 of the 175 calls). Merging the

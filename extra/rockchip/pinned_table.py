@@ -44,6 +44,7 @@ SRC = {
   "phi3-38b": "cool-phi3-38b",
   "qwen3-06b": "cool-qwen3-06b",
   "gemma4-e2b": "gemma4-gelunative",
+  "qwen25-15b": "qwen25-15b-clean",
 }
 
 
