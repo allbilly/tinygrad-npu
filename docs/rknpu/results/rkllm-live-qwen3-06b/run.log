@@ -1,0 +1,5 @@
+{"mode":"stock_rkllm_1.3.1","run":1,"prefill_tokens":128,"prefill_ms":210.845,"prefill_tps":607.081,"decode_steps":63,"decode_ms":2028.478,"decode_tps":31.058,"first_token_ms":211.448,"memory_mb":861.0}
+{"mode":"stock_rkllm_1.3.1","run":2,"prefill_tokens":128,"prefill_ms":205.330,"prefill_tps":623.387,"decode_steps":63,"decode_ms":2028.500,"decode_tps":31.057,"first_token_ms":205.936,"memory_mb":861.0}
+{"mode":"stock_rkllm_1.3.1","run":3,"prefill_tokens":128,"prefill_ms":218.721,"prefill_tps":585.220,"decode_steps":63,"decode_ms":2028.041,"decode_tps":31.064,"first_token_ms":219.332,"memory_mb":861.0}
+{"mode":"stock_rkllm_1.3.1","run":4,"prefill_tokens":128,"prefill_ms":205.347,"prefill_tps":623.335,"decode_steps":63,"decode_ms":2027.777,"decode_tps":31.069,"first_token_ms":205.962,"memory_mb":861.0}
+{"mode":"stock_rkllm_1.3.1","run":5,"prefill_tokens":128,"prefill_ms":206.031,"prefill_tps":621.266,"decode_steps":63,"decode_ms":2029.232,"decode_tps":31.046,"first_token_ms":206.641,"memory_mb":861.0}

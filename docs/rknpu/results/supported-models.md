@@ -1638,6 +1638,52 @@ The artefact `pinned-deepseekocr-3b` carries `cpu6 drift 240 MHz` and is therefo
 the table - `dsocr-pinned` (drift 0 on all three clocks) is. The throttled run is the evidence that the win
 survives throttling, not the headline number.
 
+## Both references, reproduced live on this board
+
+The RKLLM and oNPU columns in this document are *published* tables. Both engines were assumed unrunnable
+here - RKLLM because its toolkit is x86_64-only, oNPU because its published prefill disagreed with earlier
+live attempts. Both assumptions were wrong, and running them changed how the columns read.
+
+**RKLLM runs.** The x86_64 limitation applies to the *converter*, not the runtime: `librkllmrt.so` for
+aarch64 ships in `~/rkllm/rkllm-runtime`, and `qwen3-bench/rkllm_bench` links it. Qwen3-0.6B w8a8, 128 in /
+64 out, 5 runs, `taskset -c 4-7`:
+
+| Qwen3-0.6B | prefill | decode |
+| --- | --: | --: |
+| RKLLM **live** (median of 5) | 206.0 ms | 31.06 tok/s |
+| RKLLM published | 199.09 | 32.91 |
+| **published vs live** | **-3.5%** | **-5.6%** |
+| ours (pinned 3+3) | 195.0 | 36.02 |
+
+Decode is the stable half (31.046-31.069 across five runs), so the -5.6% is not noise. Artefact:
+`rkllm-live-qwen3-06b/run.log`. **The published RKLLM table is optimistic by ~3.5% prefill and ~5.6%
+decode**, i.e. every margin quoted against it is understated.
+
+**oNPU runs, and its published DSOCR cell is far off.** `retime_api_exact.py` against
+`.venv/bin/python -m onpu --backend ~/tinygrad`, our DSOCR checkpoint, 128/64, three exact uncached
+requests:
+
+| DSOCR-3B | prefill | decode |
+| --- | --: | --: |
+| oNPU **live** | **388.04 ms** | 38.30 tok/s |
+| oNPU published | 617.63 | 37.24 |
+| ours (best drift-free) | 644.8 | 38.36 |
+
+So oNPU's own published prefill is **59% slower than its engine actually is**, and its live engine is 40%
+ahead of ours on this model. The reason is in its source: `onpu/experts.py` verifies that all eleven expert
+blocks execute **on the NPU** (`rockchip_npu_experts`), while ours run on the CPU (`q8_grouped`, 455 ms of
+the 681 ms row). Artefact: `onpu-dsocr-live/{api_report.json,summary.txt}`.
+
+Consequences for the tables in this document:
+
+- **Against RKLLM the published numbers are conservative**, so 12/12 is if anything understated. With the
+  measured -3.5% correction, RKLLM's live DSOCR prefill is ~726 ms and our 645-715 ms band beats it.
+- **Against oNPU the published numbers are not a reference at all.** DSOCR is 388 ms live, not 617.63, and
+  our decode parity (38.36 vs 38.30) is parity with the live engine, not a +3% win.
+- The oNPU gap on DSOCR is not a mystery and not a kernel-tuning problem: it is where the experts execute.
+  Closing it means porting `rockchip_npu_experts` (166 lines plus the `rockchip_routed_int8` /
+  `rockchip_bucketed_int8` kernels it depends on), not another split.
+
 ## The margin is smaller than the thermal band
 
 The 12 rows were re-measured in one pinned session (`extra/rockchip/pinned_12.sh`, 3+3, all clocks at max,
