@@ -3362,7 +3362,22 @@ the K/V load and the widen out of the `t` loop halves the loads and leaves every
 sum untouched, so it is bitwise by construction. Predicted 1.50x, which the table above shows is not
 enough on its own.
 
-**The fp32 KV read path cannot close any of the three rows, even at its full bench ratio.** Taking the
+**Wired and measured in model: 39.52 tok/s decode (from 38.97) and 165.8 ms prefill (from 196.9) - and
+that prefill number is not explained.** `KV_FP32=True`, 3+3, band 67.5-69.3 C, zero drift, 259
+submits/step:
+
+| | prefill ms | decode tok/s | device ms/token |
+| --- | --: | --: | --: |
+| fp16 cache (certified row) | 196.9 | 38.97 | 21.1 |
+| fp32 cache | **165.8** | **39.52** | **21.0** |
+
+Decode +1.4% is consistent with the 1.15x read-path bench applied to a 1.8 ms attention class. Prefill
+-15.8% is **not**: attention is 68 ms of the 196.9, so a 1.15x kernel explains 9 ms, not 31. With device
+time unchanged, either the prefill attention is taking a different path under a float cache (for
+instance `attn_native.supported()` or the graph falling back to the decomposed attention), or the gain
+is real and the earlier attribution was wrong. Until that is resolved the flag ships **off** and the
+row is unchanged - a 31 ms drop that cannot be explained is more likely a changed code path than a
+faster kernel, and it is also an ungated numerics change (K/V no longer round to fp16 on store). Taking the
 *measured* in-model attention time per step and the standalone bench's own 1.15x:
 
 | row | step ms | attention ms | fp32 gain | new rate | target | still short |
