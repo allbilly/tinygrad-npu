@@ -3630,7 +3630,23 @@ at -20 has no candidate above 2.5 ms. What is left, priced against the 100 ms ga
 | 1.4x | 26.7 | 552.3 | 479.1 |
 | **2.0x** | 46.7 | **532.3** | 479.1 |
 
-So even a 2x attention kernel - at 50.8 GFLOP/s the class is 33% of the 153.6 GFLOP/s fp32 peak, so
+**The prefill kernel does not amortise its K reads, so query tiling is the headroom.** Marginal cost
+per query at gemma4's (16,4,256), cap 512 (`probe_attn_marginal.py`, one call per TOK, 20 reps):
+
+| TOK | ms/call | us/query | kernel us/query (fixed ~3.33 ms removed) |
+| --: | --: | --: | --: |
+| 8 | 4.214 | 526.8 | 110 |
+| 32 | 7.098 | 221.8 | 118 |
+| 64 | 11.499 | 179.7 | 128 |
+| 128 | 21.775 | 170.1 | 144 |
+
+Flat to rising, so `for i in TOK { attn_headgroup(...) }` really does re-walk the K rows once per
+query - there is no cross-query reuse in the current structure. A kernel that walks the keys once and
+updates 4-8 query accumulators at a time would cut the QK half's K traffic by that factor, and the QK
+half is where the D=256 dots live. That is the concrete, unbuilt candidate: it is a restructure of
+`attn_headgroup` (and of the `for i` loop in `rockchip_attn_part`), not a flag.
+
+Even so, priced at 2x attention it saves 46.7 ms:
 2x would need 66% - leaves 53 ms. The classes that could hold that 53 are device (273.7 ms at 72% of
 the 6 TOPS peak, so ~77 ms of theoretical headroom but no known way to reach it), quantise (22.7) and
 syncs (28.1), both measured at their loop rates. There is no identified 53 ms.

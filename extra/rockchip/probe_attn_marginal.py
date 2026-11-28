@@ -43,7 +43,7 @@ def main() -> int:
   print(f"heads={H} kv_heads={KVH} dim={D} cap={CAP} split_decode={AN.SPLIT_DECODE}")
   print(f"{'TOK':>4}{'ms/call':>10}{'us/query':>10}{'us/q vs TOK=1':>15}")
   base = None
-  for tok in (1, 2, 4, 8):
+  for tok in (1, 2, 4, 8, 16, 32, 64, 128):
     q = Tensor.empty(1, H, tok, D, device="CPU", dtype="float").contiguous().realize()
     kv = Tensor.empty(1, 2, KVH, CAP, D, device="CPU", dtype="half").contiguous().realize()
     for _ in range(3):
