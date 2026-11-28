@@ -3766,3 +3766,39 @@ not the lever.
 Gemma4 still has **37.3 ms of unsplit elementwise** (`E_128_48_32_4_4` 9.6 ms in one call, `E_8_128_128_2`
 7.7, `r_8_128_64_4` 7.6, `E_8_128_256_2` 3.8, `r_8_128_128_4` 3.8); three of those are now split entries with
 their store rules verified and `split_source` confirmed offline.
+
+## The reference's rerun commands, recovered from the codex history
+
+opencode's storage contains **no** `ONPU_` strings (2,841 part files, sessions dated Mar-Apr 2026), so the
+reference's invocations live only in the codex sessions and in `~/oNPU/scripts`. Three complete command
+lines were recovered by parsing 1,407 session files; they agree on the shape:
+
+**Gemma3n cohort (20261103)** - the closest template for a decoder run:
+
+```
+ONPU_REPLAY_PROFILE=0 ONPU_SHARED_HOST_POOL=0 ONPU_PREFILL_CPU_TUNING=0 ONPU_CPU_PREFILL_LAYOUT=0
+ONPU_EXP2_FAST_PATH=1 ONPU_CPU_TOKEN_INPUTS=1 ONPU_ZERO_PAD_VIEWS=0 ONPU_REPLAY_BORROW_OUTPUTS=0
+ONPU_REPLAY_BORROW_BATCH=0 ONPU_REPLAY_NATIVE_FROM=0 ONPU_REPLAY_NATIVE_FROM_LARGE=0
+ONPU_CPU_DECODE_POOL=1 ONPU_INT8_SDK_PREFILL=0 ONPU_FFN_PACKED_UPLOAD=0 ONPU_CPU_GQA_PREFILL=0
+ONPU_INT8_EXPERT_DEPTHS=0 ONPU_INT8_SMALL_DEPTH=0 ONPU_INT8_HADAMARD=0 ONPU_SWIGLU_BATCHED_PACK=0
+ONPU_SWIGLU_K_SPLIT=0 ONPU_NORM_QUANT=0 ONPU_STATIC_PREFILL=0 ONPU_REPLAY_SCALAR_COPY=1
+ONPU_REPLAY_DEDUP_GUARDS=1 ONPU_ASYNC_IRQ_WAKE=0 ONPU_GDN_DIRECT_DECODE=0 ONPU_GDN_DECODE_PREP_POOL=0
+ONPU_GDN_PREP_POOL=0 ONPU_INT8_DECODE_NARROW_CBUF=1 ONPU_EXP2_SCALE_BITS=1
+ONPU_NPU_DOMAINS=3 ONPU_NPU_DOMAIN_BYTES=3221225472
+  taskset -c 4-7 python driver.py --device CPU --precision int8 --prefill on --decode on --context 512
+    --tokens 64 --warmups 3 --runs 3 --chunk-size 128 --tile-columns 24576 --fuse-projections
+    --native-replay --fused-qkv --cpu-norm --split-down --cpu-fast-softmax --cache-cleaning
+    --wake-helper --share-projection-weights --cpu-pool --fused-ffn --defer-weight-realization
+```
+
+**MiniCPM3 cohort (20261101)** - same NPU domain pair, `--tile-columns 24384`, plus
+`--file-backed-cpu-weights --trim-preparation-cache --cpu-mla-*` and `ONPU_INT8_NATURAL2304=1
+ONPU_CPU_MLA_PROJECTION_POOL=1 ONPU_SWIGLU_PREFILL_ROWS=4 ONPU_FFN_PACKED_UPLOAD=1`.
+
+**Qwen3 prefill A/B (20261105)** - `ONPU_BENCHMARK_CHECKPOINT_SHA256=6782193c...`,
+`ONPU_PREFILL_UCLAMP=0`, `ONPU_SWIGLU_PACK_STATIC_LAYOUT=1`, `taskset -c 4-7`.
+
+Recurring constants: `ONPU_REPLAY_PROFILE=0`, `ONPU_NPU_DOMAINS=3` with 3 GiB domains, `--tile-columns`
+24384-24576, 128-token chunk, 3 warm-ups + 3-5 runs, `taskset -c 4-7`. The staged cohorts additionally
+pin every source file and gate on `taskset -c 0-3` (see `probe.py:23`), which is why they cannot be re-run
+today: 19 of 333 pins differ.
