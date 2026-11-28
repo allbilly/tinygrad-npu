@@ -1557,6 +1557,10 @@ class NPULinear:
                                   and all(len(_matmul_parts(row_tile, w, k_max, 3, True)) == 3
                                           for w in _piece_w)) else 0)
         step = merge or row_tile
+        # Bound here, not only in the tile branch: a fused-cols row takes `continue` before
+        # `pieces = []` runs, and the `split_at` block after this loop reads it. Qwen3.5-4B's wide
+        # gate/up takes exactly that path (`UnboundLocalError: pieces`).
+        pieces: list = []
         for r0 in range(0, rows, step):
             part = dense[r0:r0 + step]
             width = 24576 if part.shape[0] == 1 else 12288
