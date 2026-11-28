@@ -3407,7 +3407,20 @@ zero drift:
 The cache is twice the bytes and decode re-reads it every token, so the widening saved on the reads is
 outweighed by the traffic.
 
-**A "prefill-only fp32" cache is not a flag, and it should not be certified even if it worked.** The
+**The model-supported hand-off is built - and its gate does not exist for gemma4.** `_init_state` runs
+outside the `@function` capture (`model.py:685`, capture at 688), so reassigning `self.cache_kv` there is
+legitimate; the code now casts the fp32 prefill cache to fp16 on the first T==1 call, behind `KV_FP32`.
+That is the version that would collect the 1.45x prefill gain without the 5.5% decode loss.
+
+It cannot be gated on the row it targets: gemma4's forward returns a **single element** even with
+`LOGITS_ALL=True` (`ppl_gate.py`: "cannot reshape array of size 1 into (128, newaxis)"), so Gemma4 has a
+head path that ignores the hook - the same gap the plain `Transformer`s had, now for the one model whose
+gap is prefill-bound. `ppl_gate.py` works on Qwen3-0.6B (7.9798) and Qwen2-0.5B (7.646) but not here.
+
+So `KV_FP32` ships off and the hand-off is untested: a numerics change with a 29 ms target and no
+instrument that can read it. Extending `LOGITS_ALL` to Gemma4's decoder is the prerequisite.
+
+**The earlier objection stands for the harness-hook version:** The
 cache is allocated once per block and persists across both phases (`model.py:835`, allocated under
 `if not hasattr(self, "cache_kv")`), and the forward deliberately never reassigns it - line 785 says
 "we don't want to change self.cache_kv, the function API doesn't support this well". So a per-phase
