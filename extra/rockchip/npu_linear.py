@@ -637,7 +637,7 @@ def _fused_source(key: _FusedKey) -> str:
     qzfn = "qz_row_h" if key.in_half else "qz_row"
     if key.norm:
       qzfn = "qz_row_n"
-    qz_args = ", ((const float*)params[12])[row], (const __fp16*)params[11]" if key.norm else ""
+    qz_args = ", dn[row], (const __fp16*)params[11]" if key.norm else ""
     dump_x = "" if key.norm else f"""
     if (params[12]) {{ float *d = (float*)params[12];
       for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}"""
@@ -690,7 +690,8 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
 }}"""
     regions = 2 if key.m_rows else 1
     _tiles = key.cols or ((0, key.column_offset, key.parts),)
-    res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
+    res_decl = ("const float *dn = *((const float **)args + 3);" if key.norm else
+                "const float *r = *((const float **)args + 3);" if key.residual else "")
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
     if key.split_k:
@@ -864,8 +865,11 @@ def _fused_program(key: _FusedKey) -> UOp:
         inp = UOp.placeholder((key.row_stride * (key.row_offset + key.m),),
                               dtypes.half if key.in_half else dtypes.float, 1)
         params = UOp.placeholder((_PARAMS,), dtypes.uint64, 2)
-        if key.residual:
-            res = UOp.placeholder((key.m * key.n,), dtypes.float, 3)
+        if key.residual or key.norm:
+            # Slot 3 carries the residual (an m*n activation) or, for a norm plan, the per-row rmsnorm
+            # denominator (m floats). A qkv/gate-up plan never takes a residual and a down plan never
+            # takes a norm, so one slot serves both - but the placeholder shape has to follow the flag.
+            res = UOp.placeholder((key.m,) if key.norm else (key.m * key.n,), dtypes.float, 3)
             sink = UOp.sink(out, inp, params, res, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
             renderer = _cpu_renderer()
             info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
@@ -976,7 +980,8 @@ class _FusedInt8Plan:
             in_dump=in_dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
-            m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual)
+            m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual,
+            norm=norm)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -1016,7 +1021,8 @@ class _FusedInt8Plan:
       except Exception:
         return None
 
-    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None,
+                 denom: Tensor | None = None) -> Tensor:
         # The ioctl runs at realize time, so a failure is only visible here, on the next call.
         # Failing loud on the next Linear is better than silently returning zeroes.
         if (err := self.status.value) != 0:
@@ -1038,6 +1044,9 @@ class _FusedInt8Plan:
         if self.key.residual:
             if residual is None: raise ValueError("this plan fuses a residual but none was given")
             call = self.program.call(out.uop, x.uop, self.params, residual.uop)
+        elif self.key.norm:
+            if denom is None: raise ValueError("this plan consumes a rmsnorm denominator but none was given")
+            call = self.program.call(out.uop, x.uop, self.params, denom.uop)
         else:
             call = self.program.call(out.uop, x.uop, self.params)
         if self.key.raw_out:
