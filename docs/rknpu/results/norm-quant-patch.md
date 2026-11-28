@@ -24,6 +24,18 @@ quantiser sees are identical to the ones the graph wrote to memory.
 ## 3. `_FusedInt8Plan.__init__(..., norm: bool = False)`: `self.norm = norm` (nothing else changes -
    the params array already has the two slots).
 
+**Correction after landing the plumbing (57d48e3c8): only the weight can be a param.**
+`params[]` is a block of static u64s written at plan build (`params[9]` is the skip-quantise word,
+`params[10]` the split task address), so `params[11] = weight` is fine - the norm weight is a model
+constant - but `params[12] = denominator` is **not**: the denominator is a per-row graph intermediate
+that changes every token. It has to ride as a **program input**, the same way the residual does
+(`self.program.call(out.uop, x.uop, self.params, residual.uop)`, `npu_linear.py:1040`).
+
+The cheap shape of that: the qkv and gate/up plans never take a residual, and the down plan never
+takes a norm, so **one extra input slot (index 3) can serve both** - `args[3]` is the residual when
+`key.residual`, the denominator when `key.norm`, and the key already distinguishes them. That keeps
+`_fused_program` at two shapes (3 inputs, or 4 when either flag is set) instead of four.
+
 ## 4. `_fused_source`, in the `_QZ_HELPER` block (before `#if defined(__aarch64__)`)
 
 ```c
