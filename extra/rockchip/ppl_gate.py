@@ -51,6 +51,29 @@ TEXT = ("The history of the printing press begins with movable type in East Asia
         "set each page by hand, one letter at a time, and a single mistake could ruin an entire sheet. ")
 
 
+def spm_encode(text: str, tokens: list[str], want: int) -> np.ndarray:
+  """Greedy longest-match SentencePiece over the file's own vocabulary.
+
+  Gemma4's GGUF carries 262k tokens and `tokenizer.ggml.model = gemma4` but no
+  `tokenizer.ggml.pre`, and the tree's presets are all GPT-2-family. This is not Gemma's exact
+  segmentation (no scores, no byte fallback), so an absolute PPL from it is an upper bound - but it is
+  deterministic, uses the real ids, and a ratio between two arms is still a gate.
+  """
+  vocab = {t: i for i, t in enumerate(tokens)}
+  out: list[int] = []
+  for word in text.split():
+    piece = "\u2581" + word
+    i = 0
+    while i < len(piece) and len(out) < want:
+      for j in range(min(len(piece), i + 16), i, -1):
+        idx = vocab.get(piece[i:j])
+        if idx is not None:
+          out.append(idx); i = j; break
+      else:
+        out.append(0); i += 1
+  return np.array(out[:want], dtype=np.int32)
+
+
 def load_tokens(path: pathlib.Path | None, want: int) -> np.ndarray:
   if path is not None and path.exists():
     try:                                   # fixtures are text token lists, not raw int32
@@ -98,9 +121,13 @@ def main() -> int:
       try:
         toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
       except Exception:
-        # last resort only: synthetic ids are random tokens for any vocabulary, so a PPL on them is
-        # meaningless and must never be used as a baseline
-        toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)], dtype=np.int32)
+        toks = spm_encode(TEXT * 8, kv["tokenizer.ggml.tokens"], args.max_tokens)
+        print(f"[ppl_gate] SentencePiece greedy encode over {len(kv['tokenizer.ggml.tokens'])} tokens",
+              flush=True)
+        if toks.size < args.chunk + 2:
+          # last resort: synthetic ids are random tokens for any vocabulary, never a baseline
+          toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)],
+                          dtype=np.int32)
 
   tp = Tensor([0.0])
   nll, n_scored = [], 0

@@ -3427,7 +3427,13 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
-Supplying a borrowed preset does **not** fix it: `ppl_gate.py` now retries with
+The file does carry everything a tokenizer needs except the regex: 262,144 tokens,
+`tokenizer.ggml.model = gemma4`, scores and merges, and `add_space_prefix`. A greedy longest-match
+SentencePiece over those ids (`ppl_gate.spm_encode`, no scores, no byte fallback) reads **PPL 15,785** -
+real ids, but still ~1,000x too high for Gemma4 on English (expected 10-30), because unknown pieces
+become id 0. So it is deterministic and uses the real vocabulary, but it is not a baseline either.
+
+Supplying a borrowed preset does **not** fix it either: `ppl_gate.py` now retries with
 `kv["tokenizer.ggml.pre"] = "llama3"` when the key is missing, and Gemma4's PPL is bit-identical to the
 synthetic run (3,061,230), so `SimpleTokenizer.from_gguf_kv`/`encode` rejects that vocabulary under a
 GPT-2-family preset. Gemma4's vocab is SentencePiece-style; the tree's tokenizer has presets for
