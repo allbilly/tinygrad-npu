@@ -3304,8 +3304,13 @@ measures (`bench_attn_unroll.py`, (16,8,128), cap 512, pos 200, 30 reps, ABBA):
 So it is bitwise but worth 1.01-1.09x, i.e. 0.01-0.19 ms/token over 28 layers - not a lever. The
 kernel runs at ~71.5 us for 4 heads x 201 keys x 64 F4 ops, i.e. **~3.1 cycles per float4 op**, which
 is what two fp16 loads plus a convert per FMA costs: it is load-bound, not chain-bound. Going faster
-needs a different cache format (fp32 or a wider fp16 vector), which changes numerics and would need a
-quality screen instead of the bitwise gate.
+needs a different cache format (fp32 or a wider fp16 vector), and that is measured but **not yet
+trustworthy**: `bench_attn_fp32kv.py` rewrites every K/V read from `__fp16`+convert to a plain float4
+load and reads 79.4 -> 65.4 us/layer (1.21x, i.e. 0.392 ms/token over 28 layers, KV 402 -> 804
+KB/layer). But its output differs from the reference on 1536 of 2048 lanes - exactly 75% - on identical
+stored values, so the rewrite reads the wrong 3 of every 4 lanes somewhere. That is a stride bug in the
+bench, not a rounding difference, and until it is explained the 1.21x is not evidence. The direction is
+consistent with the 3.1 cycles/float4 figure (an fp16 load plus a widening convert per FMA).
 
 The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
 cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
