@@ -3219,10 +3219,29 @@ in one run (17.98 ms) from a step measured in another (21.65); the certified run
 of 0.96-1.23, and cannot flip any of the three rows. It is not the lever, and the remaining host is
 *work* - quantise, two syncs, dequantise and the CPU kernels - each already at its measured floor.
 
-Closing these rows needs either fewer host *operations* per token (the reference's fused INT8
-activation pack: dequantise + activation + requantise in one pass, which removes an activation kernel
-and its re-quantise) or a device recipe that streams fewer bytes. Kernel work has been ruled out per
-row, not by assumption.
+**The fused activation pack is real but cannot flip a row, and here is its exact ceiling.** On
+Qwen3-0.6B the fused body's own counters (`attr_fused_phases_decode.py`, 5 steps) put the whole in-call
+host at quantise 0.20 + dequantise 0.28 + syncs 0.22 = **0.70 ms/token**. The pack can remove the
+gate/up dequantise (~0.13), the `rockchip_swiglu_1_3072` kernel (**0.408**) and the down projection's
+quantise (~0.06), and it must still read the same int32 planes, so its net worth is **~0.55-0.60 ms**.
+The gap is 0.96. Adding the only other fusable item on that row - the two rope/mask kernels
+(`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143) into the attention call - reaches ~0.9, i.e. still ~0.06 short
+and inside the noise band. So the pack is worth building for the three SiLU rows, but not as a flip.
+
+**Decode attention is at its per-query floor, not 3x off prefill.** `probe_attn_marginal.py` runs the
+real kernel with no model load at TOK = 1/2/4/8 on Qwen3-0.6B's geometry (16/8/128, cap 512):
+
+| TOK | ms/call | marginal cost per extra query |
+| --: | --: | --: |
+| 1 | 3.391 | - |
+| 2 | 3.441 | 50 us |
+| 4 | 3.578 | 69 us |
+| 8 | 3.838 | 65 us |
+
+The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
+cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
+is amortisation - at TOK=128 each K/V key is read once for 128 queries - so there is nothing to recover
+by restructuring the decode call. Kernel work has been ruled out per row, not by assumption.
 
 ## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
 
