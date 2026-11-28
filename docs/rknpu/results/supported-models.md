@@ -3319,6 +3319,27 @@ plan by a fifth. And the fp32 cache is a *numerics* change (K/V stop being round
 it cannot be gated by bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it
 may touch a row.
 
+**The rope + qk-norm kernels are worth 0.08 ms in model, not 0.363.** Ablating `apply_rope` to identity
+and timing the decode token in-process, ABBA (`probe_rope_cost.py`, 20 steps per arm, Qwen3-0.6B):
+**29.18 ms/token with rope, 29.10 with it stubbed, difference +0.08 ms (0.29%)**, against the site
+table's 0.363 for the same two kernels (`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143). So the six-argument
+signature change is worth at most 0.08 ms - it cannot close a 0.96 gap, and it would rewrite the q and
+k paths of the kernel every model's decode runs through.
+
+That is the last bitwise-safe item, and every one of them is now measured *in model* rather than
+projected:
+
+| lever | projected | measured in model |
+| --- | --: | --: |
+| activation pack | 0.55 | **1.00x, no saving** |
+| norm into quantise | 0.17 | **0.002** |
+| rope + qk-norm into attention | 0.363 | **0.08** |
+| QK chain unroll | - | 1.01-1.09x |
+
+Host-side work in this tree is therefore bounded at **under 0.1 ms/token** against gaps of 0.96-1.20 for
+the three trailing decode rows, and the remaining candidates are device-side (bytes per token) or a
+different cache format, both of which change numerics and need the PPL harness this tree does not have.
+
 **Norm-into-quantise is implemented, bitwise, and worth nothing: 0.002 ms/token.** The whole chain
 exists now - `qz_row_n` applies `(x/denom)*w` inside the quantise, the plan takes the denominator as a
 4th input, `NPULinear.__call__(norm=…)` builds it, and `model.py` computes the denominator and skips
