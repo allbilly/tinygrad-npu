@@ -3405,7 +3405,19 @@ zero drift:
 | fp32 | **166.5 (-15.4%)** | **36.81 (-5.5%)** |
 
 The cache is twice the bytes and decode re-reads it every token, so the widening saved on the reads is
-outweighed by the traffic. Net negative for every row that trails on decode, and for gemma4 it would
+outweighed by the traffic.
+
+**A "prefill-only fp32" cache is not a flag, and it should not be certified even if it worked.** The
+cache is allocated once per block and persists across both phases (`model.py:835`, allocated under
+`if not hasattr(self, "cache_kv")`), and the forward deliberately never reassigns it - line 785 says
+"we don't want to change self.cache_kv, the function API doesn't support this well". So a per-phase
+dtype needs either a mid-run reassignment the captured graph does not support, or a harness-side cast
+between the prefill and the decode loop. The second is easy and would measure ~524 ms on gemma4 from
+the measured 1.45x attention class, but it would make the published row a property of the *harness*
+rather than of the model: two different caches with two different precisions inside one "128/64" cell,
+chosen by a hook in the bench. That is not a like-for-like comparison against oNPU's single-cache row,
+and it would be the first number in this table whose gain came from the measurement path rather than
+from the code path. Net negative for every row that trails on decode, and for gemma4 it would
 trade a ~29 ms prefill gain for a ~5% decode loss. Flag ships **off**; the row is unchanged.
 
 **The first hypothesis was falsified, and here is the record.** `H4` appears ten times in `attn.c` and every one is
