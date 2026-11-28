@@ -464,6 +464,12 @@ class _FusedKey:
     # stream; adding it here deletes a separate 5-stream pass (`E_65536_4` is 4.9 ms of TinyLlama's
     # prefill). Same two fp32 operations in the same order, so it is bitwise.
     residual: bool = False
+    # Consume the activation BEFORE its rmsnorm: the quantise applies `(x/denom)*w` on the fly, so the
+    # graph can skip attn_norm/ffn_norm and its `E_256_4` pass (the reference's ONPU_NORM_QUANT).
+    # params[11] = fp16 weight, params[12] = one fp32 denominator per row, written by the graph's
+    # r_256_4 reduce. Both slots are probe-only today, so the params array stays 13 entries and no
+    # allocation moves (M150). With norm=False the emitted source is unchanged byte for byte.
+    norm: bool = False
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -477,6 +483,30 @@ class _FusedKey:
 # them constructed to land exactly on .5/127 ties): 0 codes differing, 0 scales differing.
 # Measured 3.02x (depth 2560) and 3.06x (depth 9728).
 _QZ_HELPER = r"""
+/* Scalar twin of `qz_row` that normalises first: same max scan, same `x * (1/scale)`, same
+   `__builtin_nearbyintf` and the same +-127 clamp, so it is bitwise with (E_256_4 -> qz_row).
+   params[11] is the fp16 rmsnorm weight, params[12] one fp32 denominator per row. */
+static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *scale_out,
+                     float denom, const __fp16 *w) {
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) {
+    float v = (xr[i] / denom) * (float)w[i];
+    float a = v < 0.0f ? -v : v;
+    if (a > largest) largest = a;
+  }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int i = 0; i < depth; i++) {
+    float v = (xr[i] / denom) * (float)w[i];
+    float q = __builtin_nearbyintf(v * inv);
+    if (q > 127.0f) q = 127.0f;
+    if (q < -127.0f) q = -127.0f;
+    o[i] = (signed char)q;
+  }
+  for (int i = depth; i < k; i++) o[i] = 0;
+}
 #if defined(__aarch64__)
 #include <arm_neon.h>
 static void qz_row(const float *xr, int depth, int k, signed char *o, float *scale_out) {
@@ -605,19 +635,26 @@ def _fused_source(key: _FusedKey) -> str:
     half_helper = _QZ_HALF_HELPER if key.in_half else ""
     xtype = "__fp16" if key.in_half else "float"
     qzfn = "qz_row_h" if key.in_half else "qz_row"
+    if key.norm:
+      qzfn = "qz_row_n"
+    qz_args = ", ((const float*)params[12])[row], (const __fp16*)params[11]" if key.norm else ""
+    dump_x = "" if key.norm else f"""
+    if (params[12]) {{ float *d = (float*)params[12];
+      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}"""
     quantize = f"""
   for (int row = 0; row < {key.m_rows or key.m}; row++) {{
     const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     signed char *o = codes + (long)row*{key.payload_stride or key.k};
-    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row);
-    if (params[12]) {{ float *d = (float*)params[12];
-      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
+    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row{qz_args});{dump_x}
   }}"""
     qrows = key.m_rows or key.m
     POOL_TYPES = """
 typedef void rkq_fn_t(void **,int,int);
 typedef int rkq_dispatch_t(rkq_fn_t *,void **,int);"""
-    qpool = _pool_addr() if (PARALLEL_QUANT and qrows * key.depth_in >= QZ_MIN_ELEMS) else None
+    # A norm plan runs serial: the pooled group would need params[11]/[12] through ctx[4] and its
+    # own copy of the qz_row_n call, and the fused row is one row at m=1 anyway.
+    qpool = (_pool_addr() if (PARALLEL_QUANT and not key.norm
+                              and qrows * key.depth_in >= QZ_MIN_ELEMS) else None)
     if qpool is None:
       qz_prelude = qz_group = ""
       qz_body = quantize
@@ -861,8 +898,9 @@ class _FusedInt8Plan:
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
-                 col_tiles: tuple = (), residual: bool = False):
+                 col_tiles: tuple = (), residual: bool = False, norm: bool = False):
         self.status = ctypes.c_int(0)
+        self.norm = norm
         self._raw_tensor = None
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
@@ -1167,7 +1205,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 plane_slots: int = 1, plane_offset: int = 0, split_k: int = 0,
                 weight_b: Tensor | None = None, private: bool = False,
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
-                buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False) -> _FusedInt8Plan:
+                buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False,
+                norm: bool = False) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1182,7 +1221,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out, buffer_slot, col_tiles, residual)
+           raw_out, buffer_slot, col_tiles, residual, norm)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -1198,7 +1237,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       weight_b_dma=weight_b_dma,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
-                                                      residual=residual)
+                                                      residual=residual, norm=norm)
     return plan
 
 
