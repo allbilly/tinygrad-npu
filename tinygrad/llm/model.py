@@ -237,6 +237,10 @@ def _norm_quant_ok(config) -> bool:
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
 LOGITS_OUT = False
+# Perplexity gate: run the output projection on EVERY position and return the full (B, T, vocab)
+# instead of the last token's row. A PPL gate needs one distribution per target token, and the head is
+# the expensive part of the step, so this is opt-in and off everywhere else.
+LOGITS_ALL = False
 
 def _first_step(pos) -> bool|None:
   """True/False when the position is statically known, else None."""
@@ -1299,6 +1303,10 @@ class Transformer:
     for block in self.blk: x, idx_mask = block(x, start_pos, idx_mask, t)
     if hc is not None: x = self.output_hc.mix(x)[0] if hasattr(self, 'output_hc') else x.mean(2)
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
+    if LOGITS_ALL:
+      # `self.output_norm(x)` over the whole sequence: one distribution per position, which is what a
+      # perplexity gate scores. Nothing else in the tree sets this.
+      return self.output(self.output_norm(x)).to(tokens.device)
     # only run the output projection on the last token
     head_in = self.output_norm(x[:, -1:])
     # Greedy decode can take the argmax straight from the head's int32 planes: one pass over the

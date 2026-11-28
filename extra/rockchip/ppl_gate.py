@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """Perplexity gate for changes that cannot be bitwise.
 
+STATUS: the plumbing works (`LOGITS_ALL` makes the forward return (1,T,vocab) and this scores it),
+but the numbers are NOT yet credible: Qwen2-0.5B-Instruct-Q8_0 reads PPL 14,771 on the built-in
+English passage, where a 0.5B instruct model should sit near 10-20, and 335,372 on the synthetic
+`qwen2-0.5b.tokens` fixture (expected, that fixture is random ids). So the scoring path or the
+LOGITS_ALL alignment is wrong, and this must be validated against a known-good PPL before any
+numeric lever is gated with it. Candidate causes, in order: the head may not be aligned with the
+target shift (`logits[t]` vs `tokens[t+1]`), and `max_context=chunk+8` re-creates the KV cache per
+chunk while `start_pos` advances, which changes attention masking across chunk boundaries.
+
 Every numeric lever left in this tree - an fp32 KV cache, a reordered attention sum, a different
 cache format - changes the logits, so `parity_split.py` cannot gate it. The reference's own protocol
 for that case is a pre-declared perplexity ratio with a one-sided bound (its DSOCR path used
@@ -63,7 +72,7 @@ def main() -> int:
   ap.add_argument("--json-out", type=pathlib.Path, default=None)
   args = ap.parse_args()
 
-  M.LOGITS_OUT = True         # pre-sampling logits, not the sampled token
+  M.LOGITS_ALL = True         # full (1, T, vocab) logits, not the last token's row
   model, _ = M.Transformer.from_gguf(args.ckpt, max_context=args.chunk + 8)
   NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
 
@@ -86,11 +95,9 @@ def main() -> int:
     # forward returns the sampled id, which is also why `parity_split.py` prints nbytes=4 for these
     # models. Models that expose `.logits(ids, pos)` work; the rest need a greedy-token NLL instead
     # (score the sampled id against the target), which is a weaker but runnable signal.
-    if hasattr(model, "logits"):
-      logits = model.logits(ids, start).realize().numpy().reshape(args.chunk, -1).astype(np.float64)
-    else:
-      print("no full-vocabulary logits for this model: add a logits path before using this gate")
-      return 2
+    vs = UOp.variable("start_pos", 0, 4095).bind(start)
+    arr = model(ids, (vs,), tp).realize().numpy().astype(np.float64)
+    logits = arr.reshape(args.chunk, -1)
     tgt = toks[start + 1:start + args.chunk + 1]
     m = logits.max(-1, keepdims=True)
     lse = (m + np.log(np.exp(logits - m).sum(-1, keepdims=True))).squeeze(-1)
