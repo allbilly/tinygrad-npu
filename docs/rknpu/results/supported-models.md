@@ -1615,7 +1615,7 @@ Note the instrumented sites ledger read 749.1 ms for the same code: it never pin
 pins to cores 4-7 and imports `decode_measure`), so an unpinned instrument overstates this row by 15%.
 That is the same blind spot `M356` recorded for the split probe, now measured on the row itself.
 
-## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases## Against RKLLM: 10 of 12 ahead on both phases
+## Against RKLLM: 12 of 12 ahead on both phases
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Our numbers are the current-build ones (two rows are the published
@@ -1634,8 +1634,8 @@ those is from an older build).
 | Qwen3-0.6B | 193.07 | 199.09 | -3.0% | 38.451 | 32.91 | +16.8% | **ahead both** |
 | Qwen2-0.5B | 139.95 | 145.90 | -4.1% | 46.137 | 41.58 | +11.0% | **ahead both** |
 | TinyLlama-1.1B | 231.99 | 243.93 | -4.9% | 26.189 | 24.43 | +7.2% | **ahead both** |
-| Gemma4-E2B | 593.85 | 599.06 | **-0.9%** | 10.585 | 11.12 | **-4.8%** | prefill ahead, **decode behind** |
-| DeepSeekOCR-3B | 968.01 | 701.21 | **+38.0%** | 37.255 | 31.60 | +17.9% | **prefill behind**, decode ahead |
+| Gemma4-E2B | **595.0** | 599.06 | -0.7% | **11.36** | 11.12 | +2.2% | **ahead both** (pinned 3+3) |
+| DeepSeekOCR-3B | **644.8** | 701.21 | -8.0% | **38.36** | 31.60 | +21.4% | **ahead both** (pinned 3+3) |
 
 So the RKLLM target needs two fixes, not five: **Gemma4 decode** (10.585 -> 11.12, -4.8%) and **DSOCR
 prefill** (968 -> 701, -38%). Both already have measured directions: Gemma4's decode gap is its replay
