@@ -1,0 +1,423 @@
+
+### deepseekocr-3b
+  our checkpoint sha256 : 81ede3e256230707dccf7fa052570c3a939d57db99de655f43cbb1a830d14d92
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : deepseek-ocr-npu-experts-context512
+  knobs                 : {"cached_prefix_warmup": true, "fixed_prefill_chunk": 128, "initial_bos": true, "mapped_cpu": true, "memory_reserve": 2147483648, "npu_experts": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "deepseek-ocr-npu-experts-context512", "share_projection_weights": false, "tile_columns": 24576, "trim_preparation_cache": true}
+  flags implied         : --chunk-size 128 --file-backed-cpu-weights --tile-columns 24576 --trim-preparation-cache
+  profile-only (no flag): cached_prefix_warmup initial_bos memory_reserve npu_experts prefill
+  environment           : 10 vars
+    ONPU_CPU_TOKEN_INPUTS=0
+    ONPU_DECODE_HOST_WFE=0
+    ONPU_EXP2_FAST_PATH=0
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_EXPERT_DEPTHS=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NPU_DOMAINS=3
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_SHARED_HOST_POOL=0
+    ONPU_STATIC_PREFILL=0
+
+### gemma2-2b
+  our checkpoint sha256 : 2d448a9aab894b8e8e18168cf3f490cb9f65632222f29f93514ac9ecc754debe
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : gemma2-2b-context512
+  knobs                 : {"cpu_q8_embedding": true, "gelu_fast": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "gemma2-2b-context512", "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24384, "trim_preparation_cache": true, "uncached_prefill": true}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24384 --trim-preparation-cache
+  profile-only (no flag): gelu_fast prefill uncached_prefill
+  environment           : 25 vars
+    ONPU_ASYNC_IRQ_WAKE=1
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_EXP2_SCALE_BITS=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_GELU_PACK_STATIC_LAYOUT=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NORM_QUANT=0
+    ONPU_NPU_DOMAINS=3
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_STATIC_PREFILL=1
+    ONPU_ZERO_PAD_VIEWS=1
+
+### gemma4-e2b
+  our checkpoint sha256 : bb145c0e8c2ede3b6992b881f7eefe6b33275eeb9998f450b5c72f4eb1d78732
+  reference checkpoint  : /home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf
+  registry keys on it   : YES
+  profile               : gemma4-e2b-shared-prefill-context512
+  knobs                 : {"cached_prefix_warmup": true, "cpu_exact_preparation": true, "cpu_q8_embedding": true, "cpu_q8_side_embedding": true, "exact_rows_only": true, "fixed_prefill_chunk": 128, "mapped_cpu": true, "memory_reserve": 2147483648, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "gemma4-e2b-shared-prefill-context512", "scalar_decode_loop": true, "sdk_gelu_prefill": true, "share_projection_weights": true, "side_querynorm": true, "tile_columns": 24576, "trim_preparation_cache": true, "uncached_prefill": true, "wide_tile_pack": true}
+  flags implied         : --cpu-q8-embedding --cpu-q8-side-embedding --cpu-exact-rows --chunk-size 128 --file-backed-cpu-weights --scalar-decode-loop --fused-gelu-sdk-prefill --share-projection-weights --tile-columns 24576 --trim-preparation-cache
+  profile-only (no flag): cached_prefix_warmup cpu_exact_preparation memory_reserve prefill side_querynorm uncached_prefill wide_tile_pack
+  environment           : 43 vars
+    ONPU_ASYNC_IRQ_WAKE=1
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=0
+    ONPU_CPU_PREFILL_WIDE_TILE=1
+    ONPU_CPU_QUERY_NORM_ROWS=1
+    ONPU_CPU_SMALL_GELU_PREFILL=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_EXP2_SCALE_BITS=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_GDN_DECODE_PREP_POOL=0
+    ONPU_GDN_DIRECT_DECODE=0
+    ONPU_GDN_PREP_POOL=0
+    ONPU_HOST_POOL_WFE=1
+    ONPU_INT8_DECODE_NARROW_CBUF=0
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_HADAMARD=0
+    ONPU_INT8_SDK_PREFILL=1
+    ONPU_INT8_SMALL_DEPTH=0
+    ONPU_NORM_QUANT=0
+    ONPU_NPU_DOMAINS=3
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=0
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_DEDUP_GUARDS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_REPLAY_PROFILE=0
+    ONPU_REPLAY_SCALAR_COPY=1
+    ONPU_REPLAY_TANH_PACK_ALIAS=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_STATIC_GEMM_ROWS=4
+    ONPU_STATIC_PREFILL=1
+    ONPU_SWIGLU_BATCHED_PACK=1
+    ONPU_SWIGLU_C4_PREFETCH=16
+    ONPU_SWIGLU_CHANNEL_SCRATCH=1
+    ONPU_SWIGLU_K_SPLIT=0
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_TANH_SINGLE_UPLOAD=0
+    ONPU_ZERO_PAD_VIEWS=1
+
+### phi3-38b
+  our checkpoint sha256 : 0ac8ee48aeebf7d1b354691fd1e29e91c32ad88bbad10ad45ac880dcd4372a47
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : phi3-3.8b-context512
+  knobs                 : {"cpu_q8_embedding": true, "dense_swiglu": true, "input_scales_asset": "phi3-0ac8ee48aeeb-sq05.json.gz", "input_scales_asset_sha256": "5bf9fe3632ddf75a1ba91c0db0dee8cf1c307627c930d4a356adf6efcaf2d929", "input_scales_layers": 193, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "phi3-3.8b-context512", "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24384, "trim_preparation_cache": true, "uncached_prefill": true}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24384 --trim-preparation-cache
+  profile-only (no flag): dense_swiglu input_scales_asset input_scales_asset_sha256 input_scales_layers prefill uncached_prefill
+  environment           : 27 vars
+    ONPU_ASYNC_IRQ_WAKE=1
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_EXP2_SCALE_BITS=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NORM_QUANT=0
+    ONPU_NPU_DOMAINS=3
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_STATIC_PREFILL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen2-05b
+  our checkpoint sha256 : 834f4115ad5a836c9f17716b1577290fda96de3deb881ba45a4d5476fd202e96
+  reference checkpoint  : /home/orangepi/vlm-bench/baseline-20261021/Qwen2-0.5B-Instruct-Q8_0.gguf
+  reference sha256      : a07bd33b0e52babc1083e97d9bb6018197d7af25697552cc4d0b751e035158ff
+  registry keys on it   : NO for our file; the recipe below is the reference's own file
+  profile               : qwen2-0.5b-context512
+  knobs                 : {"cpu_q8_embedding": true, "dense_swiglu": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen2-0.5b-context512", "scalar_decode_loop": true, "share_projection_weights": false, "tile_columns": 24576, "uncached_prefill": true}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --tile-columns 24576
+  profile-only (no flag): dense_swiglu prefill uncached_prefill
+  environment           : 30 vars
+    ONPU_ASYNC_IRQ_WAKE=1
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_GQA_PREFILL=1
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=1
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=1
+    ONPU_NORM_QUANT=1
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_STATIC_PREFILL=1
+    ONPU_SWIGLU_BATCHED_PACK=1
+    ONPU_SWIGLU_C4_PREFETCH=16
+    ONPU_SWIGLU_CHANNEL_SCRATCH=1
+    ONPU_SWIGLU_K_SPLIT=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen25-15b
+  our checkpoint sha256 : d7efb072e7724d25048a4fda0a3e10b04bdef5d06b1403a1c93bd9f1240a63c8
+  reference checkpoint  : /home/orangepi/vlm-bench/baseline-20261021/qwen2.5-1.5b-instruct-q8_0.gguf
+  registry keys on it   : YES
+  profile               : qwen2.5-1.5b-context512
+  knobs                 : {"dense_swiglu": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen2.5-1.5b-context512", "scalar_decode_loop": true, "sdk_split_prefill": true, "share_projection_weights": false, "tile_columns": 24576}
+  flags implied         : --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --tile-columns 24576
+  profile-only (no flag): dense_swiglu prefill sdk_split_prefill
+  environment           : 21 vars
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=1
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen3-06b
+  our checkpoint sha256 : 9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+  reference checkpoint  : /home/orangepi/qwen3-bench/matched/roofline/gpu/Qwen3-0.6B-matched-f16.gguf
+  reference sha256      : 6782193cfc9dc18b3ab1db4479893ef2d554650df7b33b460aeefe349e4ce035
+  registry keys on it   : NO for our file; the recipe below is the reference's own file
+  profile               : (qwen3_prefill_profile)
+  knobs                 : {"mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "qwen3_fast_prefill": true, "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24384}
+  flags implied         : --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24384
+  profile-only (no flag): prefill qwen3_fast_prefill
+  environment           : 14 vars
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_SDK_PREFILL=1
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen3-vl-2b
+  our checkpoint sha256 : 1e8db19207c8ce0733ddd78c2eff8a9e22c27c82f4443df94c25792ed8fe04f2
+  reference checkpoint  : checkpoints/Qwen3-VL-2B (registry match)
+  registry keys on it   : YES
+  profile               : qwen3vl-2b-text-context512
+  knobs                 : {"cpu_q8_embedding": true, "dense_swiglu": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen3vl-2b-text-context512", "scalar_decode_loop": true, "share_projection_weights": false, "tile_columns": 24576}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --tile-columns 24576
+  profile-only (no flag): dense_swiglu prefill
+  environment           : 24 vars
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_GQA_PREFILL=1
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_EXP2_SCALE_BITS=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen35-08b
+  our checkpoint sha256 : 0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : qwen35-0.8b-context512
+  knobs                 : {"cpu_q8_embedding": true, "cpu_recurrent_scan": true, "decode_preparation_programs": 5, "gdn_fast": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen35-0.8b-context512", "preparation_programs": 6, "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24576, "trim_preparation_cache": false}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24576
+  profile-only (no flag): cpu_recurrent_scan decode_preparation_programs gdn_fast prefill preparation_programs
+  environment           : 28 vars
+    ONPU_CPU_DECODE_POOL=0
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_EXP2_FAST_PATH=0
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_GDN_DECODE_PREP_POOL=1
+    ONPU_GDN_DECODE_SPIN=1
+    ONPU_GDN_DIRECT_DECODE=1
+    ONPU_GDN_PREP_POOL=1
+    ONPU_HOST_POOL_WFE=1
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_DEDUP_GUARDS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_REPLAY_SCALAR_COPY=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen35-2b
+  our checkpoint sha256 : 1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : qwen35-2b-context512
+  knobs                 : {"cpu_q8_embedding": true, "cpu_recurrent_scan": true, "decode_preparation_programs": 5, "gdn_fast": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen35-2b-context512", "preparation_programs": 6, "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24576, "trim_preparation_cache": false}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24576
+  profile-only (no flag): cpu_recurrent_scan decode_preparation_programs gdn_fast prefill preparation_programs
+  environment           : 28 vars
+    ONPU_CPU_DECODE_POOL=0
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_EXP2_FAST_PATH=0
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_GDN_DECODE_PREP_POOL=1
+    ONPU_GDN_DECODE_SPIN=1
+    ONPU_GDN_DIRECT_DECODE=1
+    ONPU_GDN_PREP_POOL=1
+    ONPU_HOST_POOL_WFE=1
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_DEDUP_GUARDS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_REPLAY_SCALAR_COPY=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### qwen35-4b
+  our checkpoint sha256 : 10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1
+  reference checkpoint  : (see docs)
+  registry keys on it   : YES
+  profile               : qwen35-4b-context512
+  knobs                 : {"cpu_q8_embedding": true, "cpu_recurrent_scan": true, "decode_preparation_programs": 5, "gdn_fast": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "qwen35-4b-context512", "preparation_programs": 4, "scalar_decode_loop": true, "share_projection_weights": true, "tile_columns": 24384, "trim_preparation_cache": true}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --share-projection-weights --tile-columns 24384 --trim-preparation-cache
+  profile-only (no flag): cpu_recurrent_scan decode_preparation_programs gdn_fast prefill preparation_programs
+  environment           : 28 vars
+    ONPU_CPU_DECODE_POOL=0
+    ONPU_CPU_GQA_PREFILL=0
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_GDN_DECODE_PREP_POOL=1
+    ONPU_GDN_DECODE_SPIN=1
+    ONPU_GDN_DIRECT_DECODE=1
+    ONPU_GDN_PREP_POOL=1
+    ONPU_HOST_POOL_WFE=1
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_INT8_SDK_PREFILL=0
+    ONPU_NPU_DOMAINS=3
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_DEDUP_GUARDS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_REPLAY_SCALAR_COPY=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_SWIGLU_PACK_STATIC_LAYOUT=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
+
+### tinyllama
+  our checkpoint sha256 : a4c9bb1dbaa372f6381a035fa5c02ef087aaa1ff1f843a56a22328114f03fc59
+  reference checkpoint  : /home/orangepi/vlm-bench/baseline-20261021/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
+  registry keys on it   : YES
+  profile               : tinyllama-1.1b-context512
+  knobs                 : {"cpu_q8_embedding": true, "dense_swiglu": true, "mapped_cpu": true, "prefill": "on", "prefill_chunk": 128, "prefill_profile": "tinyllama-1.1b-context512", "scalar_decode_loop": true, "share_projection_weights": false, "tile_columns": 24384, "uncached_prefill": true}
+  flags implied         : --cpu-q8-embedding --file-backed-cpu-weights --chunk-size 128 --scalar-decode-loop --tile-columns 24384
+  profile-only (no flag): dense_swiglu prefill uncached_prefill
+  environment           : 23 vars
+    ONPU_ASYNC_IRQ_WAKE=1
+    ONPU_CPU_DECODE_POOL=1
+    ONPU_CPU_PREFILL_LAYOUT=1
+    ONPU_CPU_TOKEN_INPUTS=1
+    ONPU_DECODE_HOST_WFE=1
+    ONPU_EXP2_FAST_PATH=1
+    ONPU_EXP2_SCALE_BITS=1
+    ONPU_FFN_PACKED_UPLOAD=1
+    ONPU_HOST_POOL_WFE=0
+    ONPU_INT8_DECODE_NARROW_CBUF=1
+    ONPU_INT8_EXPERT_DEPTHS=0
+    ONPU_INT8_NATURAL2304=1
+    ONPU_NPU_DOMAINS=1
+    ONPU_NPU_DOMAIN_BYTES=3221225472
+    ONPU_PREFILL_CPU_TUNING=1
+    ONPU_REPLAY_BORROW_BATCH=1
+    ONPU_REPLAY_BORROW_OUTPUTS=1
+    ONPU_REPLAY_NATIVE_FROM=1
+    ONPU_REPLAY_NATIVE_FROM_LARGE=1
+    ONPU_SHARED_HOST_POOL=1
+    ONPU_STATIC_PREFILL=1
+    ONPU_SWIGLU_PREFILL_ROWS=4
+    ONPU_ZERO_PAD_VIEWS=1
