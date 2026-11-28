@@ -3312,10 +3312,15 @@ read 1.21x with 1536/2048 lanes wrong; the cause was the bench's own regex (thre
 have several spaces before `, F4)`, so only one was rewritten) and the assert meant to catch it
 checked `__fp16` while the survivors use the `H4` typedef. Both are fixed.
 
-That makes the union of every remaining lever **0.642 (fusions) + 0.257 (fp32 KV) = 0.899 ms** against
-the 0.960 gap - 0.06 ms short, i.e. inside the row's noise band, and only if all of them land. And the
-fp32 cache is a *numerics* change (K/V stop being rounded to fp16 on store), so it cannot be gated by
-bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it may touch a row.
+That makes the union of every remaining lever **0.472 (rope 0.363 + norms 0.109) + 0.257 (fp32 KV) =
+0.729 ms** against the 0.960 gap - **0.23 ms short (0.9%)**, and only if all of it lands. The pack's
+0.170 is excluded on purpose: it is measured at **1.00x** (see above), so counting it would inflate the
+plan by a fifth. And the fp32 cache is a *numerics* change (K/V stop being rounded to fp16 on store), so
+it cannot be gated by bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it
+may touch a row.
+
+So the four trailing rows are not reachable by the fusions plus the cache change, and the remaining
+0.23 ms would have to come from the device side (fewer bytes per token), not from host work.
 
 The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
 cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
