@@ -626,6 +626,12 @@ class FFNBlock:
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
         h = self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
+        # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
+        # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
+        # and their `_attention` still takes the 3-argument form. Passing it unconditionally is a
+        # TypeError on every Qwen3.5 model, which is why those rows had never run on this bench path.
+        if residual is None:
+          return self._attention(h, start_pos, mask), mask
         return self._attention(h, start_pos, mask, residual), mask
       if self.fused_residual_attn:
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
