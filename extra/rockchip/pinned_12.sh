@@ -44,7 +44,9 @@ run gemma2-2b   $CK/Gemma2-2B/gemma-2-2b-it-Q8_0.gguf
 run phi3-38b    $CK/Phi3-3.8B/Phi-3-mini-4k-instruct-Q8_0.gguf
 run qwen3-vl-2b $CK/Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf
 run qwen3-06b   $CK/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf
-run qwen2-05b   $CK/Qwen2-0.5B/qwen2_0_5b-instruct-q8_0.gguf
+# The file on disk is qwen2-0_5b (hyphen); the underscore spelling failed with FileNotFoundError and
+# silently skipped the row. Its sha256 834f4115 matches the ledger row's recorded hash.
+run qwen2-05b   $CK/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf
 run tinyllama   $CK/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
 run gemma4-e2b  $CK/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf
 

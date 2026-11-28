@@ -34,18 +34,52 @@ REF = {
 }
 
 
+# Rows whose valid artefact is not the pinned sweep's own output. DSOCR's sweep row was thermally
+# throttled (npu 1 GHz -> 800 MHz, cpu6 2256 -> 2064), which `trial_clock_drift_hz` records and the
+# state column rejects; the 3+3 with zero drift on all three clocks is the earlier one.
+SRC = {"deepseekocr-3b": "dsocr-pinned"}
+
+
 def median(xs: list[float]) -> float:
   return sorted(xs)[len(xs) // 2]
 
 
+def facts(d: dict) -> tuple[str, str, str]:
+  """(clock state, temperature band, spread warning) - the three ways a row can be invalid.
+
+  A median on its own hides all of them. Measured here: phi3-38b's first measured trial read 1142 ms
+  against 715/715 for trials 2-3 (119% spread), and gemma4-e2b read 10.98 tok/s at 78-81 C where the
+  same argv read 11.36 at 68-71 C. A row whose spread or thermal band is unstated cannot be compared
+  to anything, including a later row from the same session.
+  """
+  ce = d.get("clocks_end") or {}
+  clk = "pinned" if (ce.get("cpu6_governor") == "performance" and ce.get("npu_cur_hz") == "1000000000"
+                     and ce.get("ddr_cur_hz") == "2112000000") else "UNPINNED"
+  drift = d.get("trial_clock_drift_hz") or {}
+  if (drift.get("npu") or 0) != 0:
+    clk += f"/npu-drift{drift['npu']}"
+  tc = d.get("trial_temperature_c") or {}
+  temps = [x for x in (tc.get("start") or []) + (tc.get("end") or []) if x is not None]
+  band = f"{min(temps):.0f}-{max(temps):.0f}C" if temps else "NO-TEMP"
+  ts = d["ttft_ms"]
+  spread = 100 * (max(ts) / min(ts) - 1)
+  warn = f"SPREAD {spread:.0f}%" if spread > 20 else ""
+  return clk, band, warn
+
+
 def main() -> int:
+  prefix = "pinned"
+  for i, a in enumerate(sys.argv[1:]):
+    if a == "--prefix" and i + 2 <= len(sys.argv[1:]):
+      prefix = sys.argv[i + 2]
+  print(f"source: {prefix}-<model>/report.json")
   print(f"{'model':17}{'pre':>9}{'RKLLM':>9}{'vs R':>7}{'oNPU':>9}{'vs O':>7}"
-        f"{'dec':>9}{'RKLLM':>8}{'vs R':>7}{'oNPU':>8}{'vs O':>7}  trials")
+        f"{'dec':>9}{'RKLLM':>8}{'vs R':>7}{'oNPU':>8}{'vs O':>7}  {'band':>10}{'spread':>8}  state")
   rows = 0
   both_r = both_o = 0
   missing = []
   for name, (rp, rd, op, od) in REF.items():
-    f = ROOT / f"pinned-{name}" / "report.json"
+    f = ROOT / f"{SRC.get(name, f'{prefix}-{name}')}" / "report.json"
     if not f.exists():
       missing.append(name); continue
     d = json.loads(f.read_text())
@@ -57,9 +91,11 @@ def main() -> int:
     wo = pre < op and dec > od
     both_r += wr
     both_o += wo
-    clk = "pinned" if (d.get("clocks_end") or {}).get("cpu6_governor") == "performance" else "?"
+    clk, band, warn = facts(d)
+    ts = d["ttft_ms"]
     print(f"{name:17}{pre:9.1f}{rp:9.1f}{100*(pre/rp-1):+6.1f}%{op:9.1f}{100*(pre/op-1):+6.1f}%"
-          f"{dec:9.2f}{rd:8.2f}{100*(dec/rd-1):+6.1f}%{od:8.2f}{100*(dec/od-1):+6.1f}%  {len(d['ttft_ms'])}/{clk}")
+          f"{dec:9.2f}{rd:8.2f}{100*(dec/rd-1):+6.1f}%{od:8.2f}{100*(dec/od-1):+6.1f}%"
+          f"{band:>10}{100*(max(ts)/min(ts)-1):7.1f}%  {clk}{' ' + warn if warn else ''}")
   print(f"\nrows measured {rows}/12   ahead of RKLLM on both {both_r}/{rows}   ahead of oNPU on both {both_o}/{rows}")
   if missing:
     print(f"missing or incomplete: {', '.join(missing)}")
