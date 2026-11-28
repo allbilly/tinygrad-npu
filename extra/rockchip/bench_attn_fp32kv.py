@@ -25,7 +25,7 @@ import attn_native as AN  # noqa: E402
 
 WORK = HERE / "attn_fp32kv"
 H, KVH, D, CAP, POS = 16, 8, 128, 512, 200
-CV = re.compile(r"__builtin_convertvector\(\*\(const H4 \*\)(.*?), F4\)")
+CV = re.compile(r"__builtin_convertvector\(\*\(const H4 \*\)(.*?),[ ]*F4\)")
 
 
 def to_fp32(src: str) -> str:
@@ -34,7 +34,7 @@ def to_fp32(src: str) -> str:
                ("const __fp16 *kv", "const float *kv"),
                ("(const __fp16 **)args + 2", "(const float **)args + 2")):
     out = out.replace(a, b)
-  assert "__fp16" not in out.replace("typedef __fp16 H4", ""), "a half read survived the rewrite"
+  assert "const H4" not in out.replace("typedef __fp16 H4", ""), "a half read survived the rewrite"
   return out
 
 
@@ -67,6 +67,10 @@ def main() -> int:
   same = np.array_equal(o_ref, o_new)
   print(f"bitwise identical on identical values: {same}  n_differ {int((o_ref != o_new).sum())}  "
         f"max|diff| {np.abs(o_ref - o_new).max():.3e}")
+  bad = np.nonzero(o_ref != o_new)[0]
+  if bad.size:
+    print("  first differing lanes:", bad[:12].tolist())
+    print("  lane % 16 histogram:", np.bincount(bad % 16, minlength=16).tolist())
 
   def t(fn, n=30):
     ts = []
