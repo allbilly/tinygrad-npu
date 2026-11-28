@@ -3646,6 +3646,20 @@ updates 4-8 query accumulators at a time would cut the QK half's K traffic by th
 half is where the D=256 dots live. That is the concrete, unbuilt candidate: it is a restructure of
 `attn_headgroup` (and of the `for i` loop in `rockchip_attn_part`), not a flag.
 
+**And it is built: Q=4 query tiling is bitwise and 1.24x.** `bench_attn_tile4.py` compiles the real
+`attn.c` text and a variant that walks the keys once for four tokens, keeping each token's ascending-d
+dot and its softmax/PV stages verbatim (`bench_attn_tile4.py`; (16,4,256), cap 512, TOK 128, pos 0):
+
+```
+bitwise identical: True  n_differ 0 of 524288
+per layer (128 tokens): current 4.61 ms   tiled 3.72 ms   ratio 1.24x
+in-model class 93.4 -> 75.4 ms, prefill 579.0 -> 561.0 ms   (target 479.1)
+```
+
+So the candidate is real - the first prefill lever here that did not shrink when built - but 1.24x is
+18 ms of gemma4's 100 ms gap and leaves the row at +17%. It is bitwise, so it can be gated with
+`parity_split.py` and would improve every model's prefill attention; it just does not close the row.
+
 Two corrections to that candidate, both from reading the function rather than the curve:
 
 1. **It is a rewrite, not a loop swap.** `attn_headgroup` (attn.c:140-183) keeps `float sc[MAXG][CAP]`
