@@ -3319,6 +3319,21 @@ plan by a fifth. And the fp32 cache is a *numerics* change (K/V stop being round
 it cannot be gated by bitwise equality: it needs a PPL screen of the kind the DSOCR path used before it
 may touch a row.
 
+**The fp32 KV read path cannot close any of the three rows, even at its full bench ratio.** Taking the
+*measured* in-model attention time per step and the standalone bench's own 1.15x:
+
+| row | step ms | attention ms | fp32 gain | new rate | target | still short |
+| --- | --: | --: | --: | --: | --: | --: |
+| `qwen3-06b` | 25.66 | 1.807 | 0.236 | 39.33 | 40.48 | 1.15 tok/s |
+| `qwen2-05b` | 21.53 | 0.625 | 0.082 | 46.62 | 48.78 | 2.16 |
+| `tinyllama` | 38.16 | 1.230 | 0.160 | 26.32 | 27.04 | 0.72 |
+
+So the last measured-positive lever is worth 13-26% of what each row needs. For scale, **removing
+attention entirely** would give 41.92 tok/s on `qwen3-06b` (flips) and 27.08 on `tinyllama` (flips) but
+still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either a drastic attention
+rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
+the PPL harness, though now working, has no numeric lever left to gate on these rows.
+
 **The rope + qk-norm kernels are worth 0.08 ms in model, not 0.363.** Ablating `apply_rope` to identity
 and timing the decode token in-process, ABBA (`probe_rope_cost.py`, 20 steps per arm, Qwen3-0.6B):
 **29.18 ms/token with rope, 29.10 with it stubbed, difference +0.08 ms (0.29%)**, against the site
