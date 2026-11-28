@@ -3385,7 +3385,30 @@ is still fp16, or that the store path does not fill a float cache the way the re
 `_update_cache` casts `stack(k, v)` into the cache dtype, so the read and the write have to be checked
 against each other before this is retried.
 
-**First defect hypothesis, checked and falsified.** `H4` appears ten times in `attn.c` and every one is
+**Defect found, fixed, and gated - the lever then loses on decode.** The bug was that `_source` rewrote
+the *reads* but not the **declarations**: the kernel still said `const __fp16 *k`, so `(kj + d)` advanced
+two bytes per element while the load read a 16-byte `F4` - half-stride garbage. `bench_attn_fp32kv.py`
+had replaced those declarations; `attn_native._source` had not. With the four declaration replacements
+added, on one chunk of the same stream:
+
+| arm | PPL | ratio |
+| --- | --: | --: |
+| fp16 (baseline) | 7.9798 | 1.000 |
+| fp32, declarations fixed | **7.6101** | 0.954 (within the 1.005 limit) |
+
+So the fp32 cache is *correct and slightly more accurate*. Its cost, 3+3 on qwen3-06b, band 69.3-71.2 C,
+zero drift:
+
+| | prefill ms | decode tok/s |
+| --- | --: | --: |
+| fp16 (certified row) | 196.9 | 38.97 |
+| fp32 | **166.5 (-15.4%)** | **36.81 (-5.5%)** |
+
+The cache is twice the bytes and decode re-reads it every token, so the widening saved on the reads is
+outweighed by the traffic. Net negative for every row that trails on decode, and for gemma4 it would
+trade a ~29 ms prefill gain for a ~5% decode loss. Flag ships **off**; the row is unchanged.
+
+**The first hypothesis was falsified, and here is the record.** `H4` appears ten times in `attn.c` and every one is
 `kj` or `vj` - the cache - so the source transform is rewriting exactly the reads it should, and
 `_update_cache` stores `v.cast(c.dtype)` (model.py:165), which is right for a float cache. So neither
 "an H4 read that is not the cache" nor "the store writes the wrong dtype" is the bug.

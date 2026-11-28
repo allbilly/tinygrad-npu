@@ -65,6 +65,13 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   if fp32:
     # The cache holds floats, so every K/V read is a plain 16-byte load - the widen disappears.
     body = re.sub(r"__builtin_convertvector\(\*\(const H4 \*\)(.*?),[ ]*F4\)", r"*(const F4 *)\1", body)
+    # The declarations too: reading F4 out of a `const __fp16 *` scales the offsets by two bytes, so
+    # the loads land on half-stride addresses and every lane is garbage (PPL 1.3e8). bench_attn_fp32kv
+    # replaced these; _source did not.
+    for a, b in (("const __fp16 *k", "const float *k"), ("const __fp16 *v", "const float *v"),
+                 ("const __fp16 *kv", "const float *kv"),
+                 ("(const __fp16 **)args + 2", "(const float **)args + 2")):
+      body = body.replace(a, b)
   # Four threads only pay from a few rows up; decode is TOK=1 and was left serial. SPLIT_DECODE
   # exposes it as an ABBA arm: the four groups write disjoint output rows, so the flip is exact.
   body = body.replace("RK_SPLIT", "1" if (tokens >= 8 or SPLIT_DECODE) else "0")
