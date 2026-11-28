@@ -1676,8 +1676,10 @@ the 681 ms row). Artefact: `onpu-dsocr-live/{api_report.json,summary.txt}`.
 
 Consequences for the tables in this document:
 
-- **Against RKLLM the published numbers are conservative**, so 12/12 is if anything understated. With the
-  measured -3.5% correction, RKLLM's live DSOCR prefill is ~726 ms and our 645-715 ms band beats it.
+- **Against RKLLM the published numbers are conservative**, so 12/12 is if anything understated. The
+  measured correction is from Qwen3-0.6B only, so applying it to DSOCR is an **inference, not a
+  measurement**: at -3.5% RKLLM's DSOCR prefill would be ~726 ms, which our 645-715 ms band beats. The
+  DSOCR side of that is measured; the RKLLM side is projected from a different model.
 - **Against oNPU the published numbers are not a reference at all.** DSOCR is 388 ms live, not 617.63, and
   our decode parity (38.36 vs 38.30) is parity with the live engine, not a +3% win.
 - The oNPU gap on DSOCR is not a mystery and not a kernel-tuning problem: it is where the experts execute.
