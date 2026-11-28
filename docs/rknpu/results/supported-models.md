@@ -3769,6 +3769,10 @@ their store rules verified and `split_source` confirmed offline.
 
 ## The reference's rerun commands, recovered from the codex history
 
+The complete inventory - 97 `ONPU_` variables grouped by purpose, the CLI flag table with the harness's own
+help text, and all three recovered command lines - is in **`onpu-rerun-flags.md`**. What follows is the
+summary; that file is the reference.
+
 opencode's storage contains **no** `ONPU_` strings (2,841 part files, sessions dated Mar-Apr 2026), so the
 reference's invocations live only in the codex sessions and in `~/oNPU/scripts`. Three complete command
 lines were recovered by parsing 1,407 session files; they agree on the shape:
