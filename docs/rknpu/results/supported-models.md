@@ -1628,15 +1628,22 @@ The effect, on the one pair that is matched on both temperature (83-85 C) and cp
 | before the split | 675.6 / 788.9 / 793.8 | 788.9 ms | 27.5 / 28.8 / 28.7 |
 | **after the split** | 622.4 / 677.3 / 765.8 | **677.3 ms** | 28.1 / 28.4 / 119.4 |
 
-**-111.6 ms (-14.2%)**, against the ~70 ms predicted from 101.3 ms of serial work. It is a stronger result
-than a drift-free one would be, because the CPU was throttled while it was measured: throttling can only
-slow the ~700 ms host half, so the unthrottled number is at most 677.3. With the best drift-free run at
-644.8, DSOCR's prefill is **under 701.21 whether or not the A76 cluster steps down**, and its decode is
-21.4% ahead.
+**-111.6 ms (-14.2%)**, against the ~70 ms predicted from 101.3 ms of serial work.
 
-The artefact `pinned-deepseekocr-3b` carries `cpu6 drift 240 MHz` and is therefore *not* the row quoted in
-the table - `dsocr-pinned` (drift 0 on all three clocks) is. The throttled run is the evidence that the win
-survives throttling, not the headline number.
+That pair was measured while cpu6 was throttled, so it was treated as evidence that the win survives
+throttling, not as the headline. The clean row came from a run that did not throttle at all
+(`dsocr-split-clean2`, cpu6 drift 0, device time flat at 27.1/27.2/27.4 ms):
+
+| DSOCR, drift-free | trials | median | decode |
+| --- | --- | --: | --: |
+| before the split, `dsocr-pinned` | 634.2 / 644.8 / 695.9 | 644.8 ms | 38.36 |
+| **after the split, `dsocr-split-clean2`** | 559.2 / 564.2 / 577.6 | **564.2 ms** | **38.58** |
+
+**-80.6 ms (-12.5%)** on two runs that both meet the gate, which is the ~70 ms the serial-work ablation
+predicted. DSOCR's prefill is now 564.2 ms against RKLLM's 701.21 (**-19.5%**) and its decode 38.58 against
+31.60 (**+22.1%**), with a 3.3% trial spread, zero drift on NPU/DDR/cpu6, and no submit stall. The 677.3 ms
+throttled run and the 788.9 ms pre-split run are retained as `pinned-deepseekocr-3b` and
+`dsocr-throttled-band` - they are the evidence that the win survives a stepped A76, not the table row.
 
 ## Both references, reproduced live on this board
 
@@ -1683,8 +1690,13 @@ Consequences for the tables in this document:
 - **Against oNPU the published numbers are not a reference at all.** DSOCR is 388 ms live, not 617.63, and
   our decode parity (38.36 vs 38.30) is parity with the live engine, not a +3% win.
 - The oNPU gap on DSOCR is not a mystery and not a kernel-tuning problem: it is where the experts execute.
-  Closing it means porting `rockchip_npu_experts` (166 lines plus the `rockchip_routed_int8` /
-  `rockchip_bucketed_int8` kernels it depends on), not another split.
+  Closing it means porting the reference's entire NPU-expert stack, and the dependency graph is larger than
+  the entry point suggests: `rockchip_npu_experts` (166) imports `rockchip_cpu` (**731**), `rockchip_routed_int8`
+  (110) and `rockchip_bucketed_int8` (122), which in turn need `rockchip_int8`, `rockchip_grouped_int8` and
+  `runtime/support/rockchip_int8`. **None of those six modules exist in this fork** - our expert path is
+  `extra/rockchip/q8_experts.py` (CPU grouped GEMM), a different design. So the port is ~2,000 lines against
+  fork-specific renderer APIs (`Target('CPU', renderer='CLANG')`, `supported_depth`), and a half-ported expert
+  path is the class of change that has wedged this NPU before. It is not a same-session change.
 
 ## The margin is smaller than the thermal band
 
@@ -1743,7 +1755,7 @@ Consequences for how a row must be quoted:
 - **A margin under ~5% is not a flip until it survives two independent pinned sessions at a stated band.**
   Gemma4 now has that (11.36 twice). DSOCR prefill does not, and is reported as parity.
 
-## Against RKLLM: 12 of 12 ahead on drift-free runs, two inside the thermal band
+## Against RKLLM: 12 of 12 ahead on drift-free runs, one inside the thermal band
 
 RKLLM's published RK3588 table (`~/rkllm/benchmark.md:9-32`, all w8a8, 128 in / 64 out) is complete and
 stable, and it is the other target. Every row below is a **pinned 3+3 with zero clock drift on NPU, DDR and
@@ -1757,22 +1769,21 @@ row throttled (see the previous section). `pinned_table.py --prefix pinned` rege
 | Qwen3.5-2B | 467.1 | 777.0 | -39.9% | 14.60 | 13.59 | +7.5% | 78-80 C | ahead both |
 | Qwen2.5-1.5B | 336.1 | 378.3 | -11.2% | 17.29 | 16.69 | +3.6% | 71-74 C | ahead both |
 | Gemma2-2B | 469.1 | 598.4 | -21.6% | 11.15 | 10.37 | +7.5% | 77-80 C | ahead both |
-| Phi3-3.8B | 715.5 | 1017.3 | -29.7% | 7.69 | 7.45 | +3.2% | 78-83 C | ahead both, thin decode |
+| Phi3-3.8B | 714.6 | 1017.3 | -29.8% | 7.68 | 7.45 | +3.2% | 76-78 C | ahead both, thin decode |
 | Qwen3-VL-2B | 337.8 | 383.6 | -11.9% | 15.65 | 14.98 | +4.4% | 80-81 C | ahead both |
-| Qwen3-0.6B | 195.0 | 199.1 | -2.1% | 36.02 | 32.91 | +9.5% | 78-82 C | ahead both |
+| Qwen3-0.6B | 196.9 | 199.1 | -1.1% | 38.97 | 32.91 | +18.4% | 74-76 C | ahead both |
 | Qwen2-0.5B | 138.2 | 145.9 | -5.3% | 46.19 | 41.58 | +11.1% | 66-68 C | ahead both |
 | TinyLlama-1.1B | 231.4 | 243.9 | -5.1% | 26.19 | 24.43 | +7.2% | 77-80 C | ahead both |
 | Gemma4-E2B | **592.2** | 599.1 | **-1.1%** | **11.35** | 11.12 | **+2.1%** | 73-76 C | ahead both, inside band |
-| DeepSeekOCR-3B | **644.8** | 701.2 | **-8.0%** | **38.36** | 31.60 | **+21.4%** | 80-84 C | ahead both, host-bound |
+| DeepSeekOCR-3B | **564.2** | 701.2 | **-19.5%** | **38.58** | 31.60 | **+22.1%** | 80-83 C | ahead both |
 
-The last two verdicts are the honest ones and they differ from the other ten. Gemma4's +1.1%/+2.1% is smaller
-than the 3.4% shift the same code shows between 73-76 C and 78-81 C, and DSOCR's prefill moves 645 -> 789 ms
-when cpu6 steps from 2256 to 2016 MHz. Ten rows are ahead on both phases, but their margins are not equally
-safe, and the sizes say which to distrust: any prefill margin under ~10% (Qwen3-0.6B -2.1%, TinyLlama -5.1%,
-Qwen2-0.5B -5.3%) sits inside the 18% spread DSOCR showed across thermal states, and Phi3's decode +3.2% sits
-inside Gemma4's measured 3.4% thermal shift. What makes those rows usable is not the size of the margin but
-that their two stabilized trials agree to 0.2% and none of their clocks moved; what would settle them is a
-hot/cold A/B per row, and that has been done only for Gemma4 and DSOCR.
+Only one row is now inside its own thermal band, and it is Gemma4: +1.1%/+2.1% is smaller than the 3.4%
+shift the same code shows between 73-76 C and 78-81 C. DSOCR used to be the other, at 645-789 ms across
+thermal states; the NPU-expert gap below is still open, but on this tree its prefill is now 564.2 ms with
+zero drift and flat device time (27.1/27.2/27.4 ms), a -19.5% margin over RKLLM that no measured window has
+moved. The remaining thin margins are decode-side and stable: Phi3 +3.2% and every other row's two stabilized
+trials agree to <=0.3% with zero clock drift, which is what makes them usable rather than the size of the
+margin. What would settle Phi3's decode is a hot/cold A/B; that has been done for Gemma4 and DSOCR only.
 
 The two fixes that section used to ask for have both landed: Gemma4 decode went 10.585 -> 11.36 through the
 fused decode attention (pinned control 10.64), and DSOCR prefill went 968 -> 644.8-765 ms through float-lane

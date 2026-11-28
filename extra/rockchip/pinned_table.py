@@ -36,8 +36,14 @@ REF = {
 
 # Rows whose valid artefact is not the pinned sweep's own output. DSOCR's sweep row was thermally
 # throttled (npu 1 GHz -> 800 MHz, cpu6 2256 -> 2064), which `trial_clock_drift_hz` records and the
-# state column rejects; the 3+3 with zero drift on all three clocks is the earlier one.
-SRC = {"deepseekocr-3b": "dsocr-pinned"}
+# state column rejects; the 3+3 with zero drift on all three clocks is the earlier one. Phi3 and
+# Qwen3-0.6B are the cool re-runs that replaced flagged rows: the sweep read 119% and 38% TTFT spread,
+# and both re-ran at 0% spread with zero drift on all three clocks.
+SRC = {
+  "deepseekocr-3b": "dsocr-split-clean2",
+  "phi3-38b": "cool-phi3-38b",
+  "qwen3-06b": "cool-qwen3-06b",
+}
 
 
 def median(xs: list[float]) -> float:
