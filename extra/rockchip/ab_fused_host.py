@@ -11,12 +11,15 @@ thermal window and compare **paired** numbers, so a monotonic temperature ramp c
 instead of being attributed to the arm. Temperature is recorded for every trial so the
 fairness claim is checkable rather than asserted.
 
-Arms:
-    off     PARALLEL_DEQUANT = False, serial emitter (the committed baseline behaviour)
-    on      PARALLEL_DEQUANT = True,  row-split dequantise through librkpool
+Arms (`--which`):
+    off     the module constant is False, serial emitter (the committed baseline behaviour)
+    on      the module constant is True,  row-split loop through librkpool
+    quant   PARALLEL_QUANT  (the quantise pool, which is shipped on)
+    dequant PARALLEL_DEQUANT (the dequantise pool, which is shipped off); this is the arm the
+            docstring above is about
 
 Usage:
-  PARALLEL=0 DEV=CPU:CLANG .venv/bin/python extra/rockchip/ab_fused_host.py [--rounds 3]
+  DEV=CPU:CLANG .venv/bin/python extra/rockchip/ab_fused_host.py [--which dequant] [--rounds 3]
 """
 from __future__ import annotations
 
@@ -56,13 +59,19 @@ def main() -> int:
   ap.add_argument("--rounds", type=int, default=3)
   ap.add_argument("--prompt", type=int, default=128)
   ap.add_argument("--gen", type=int, default=1)
+  ap.add_argument("--which", choices=("quant", "dequant"), default="quant",
+                  help="which pool to toggle; the arms print as off/on for that constant")
+  ap.add_argument("--ckpt", default=CKPT)
   args = ap.parse_args()
 
   thread_split.install()
-  kv, _ = gguf_parse(CKPT)
-  tok = SimpleTokenizer.from_gguf_kv(kv)
-  ids = tok.encode(PROMPT)[:args.prompt]
-  model, _ = Transformer.from_gguf(CKPT, max_context=args.prompt + 32)
+  kv, _ = gguf_parse(args.ckpt)
+  try:
+    ids = SimpleTokenizer.from_gguf_kv(kv).encode(PROMPT)[:args.prompt]
+  except KeyError:      # Gemma4 has no `tokenizer.ggml.pre`; only the shapes matter here
+    ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(args.prompt - 1)]
+  while len(ids) < args.prompt: ids = ids + ids[:args.prompt - len(ids)]
+  model, _ = Transformer.from_gguf(args.ckpt, max_context=args.prompt + 32)
   NL.fuse_linears(model)
   NL.replace_linears(model)
   NL.prepare_linears(model)
@@ -81,7 +90,10 @@ def main() -> int:
     # The variant is baked into the generated source, so the PROGRAM cache must be dropped.
     NL._FUSED_PROGRAMS.clear()
     NL._FUSED_PLANS.clear()
-    NL.PARALLEL_QUANT = parallel
+    if args.which == "quant":
+      NL.PARALLEL_QUANT = parallel
+    else:
+      NL.PARALLEL_DEQUANT = parallel
     t = temp_c()
     t0 = time.perf_counter()
     model(prompt, (pos_zero,), temperature).realize()

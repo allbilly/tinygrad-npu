@@ -105,6 +105,35 @@ def _swiglu_gated(gateup:Tensor, half:int) -> Tensor:
   return gated(gateup, half)
 
 
+def _gelu_native_module():
+  try:
+    from extra.rockchip.gelu_native import gated, supported
+  except ImportError:
+    try:
+      from gelu_native import gated, supported
+    except ImportError:
+      return None, None
+  return gated, supported
+
+
+def _gelu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
+  # gelu_native computes `up * gelu_tanh(gate)` for the ONE fused (single-buffer) layout. It is
+  # bitwise with the graph's own kernel on the real geometry (bench_gelu_vec.py: 0/786432 differ)
+  # and 2.34x faster per element; the two-buffer layout is already 3.4x faster than that one was,
+  # so it is not claimed here. `gelu_tanh` ignores alpha/limit/up_bias/situ (gated_activation below
+  # returns before they are applied), so only the activation name and the layout matter.
+  if config.ffn_activation != "gelu_tanh":
+    return False
+  _, supported = _gelu_native_module()
+  return supported is not None and supported(gateup, half)
+
+
+def _gelu_gated(gateup:Tensor, half:int) -> Tensor:
+  gated, _ = _gelu_native_module()
+  if gated is None: raise RuntimeError("native gelu module disappeared between the check and the call")
+  return gated(gateup, half)
+
+
 def gated_activation(gate:Tensor, up:Tensor, config:TransformerConfig) -> Tensor:
   alpha, limit, up_bias, situ = config.swiglu_alpha, config.swiglu_limit, config.swiglu_up_bias, config.situ
   if situ is not None: return (gate / situ[0]).tanh() * situ[0] * gate.sigmoid() * (up / situ[1]).tanh() * situ[1]
@@ -187,6 +216,13 @@ ARGMAX_KERNEL = True
 # available and the activation is the default `gate * sigmoid(gate) * up`; anything else (alpha != 1,
 # a clamp, an up bias, situ) takes the graph's own expression.
 SWIGLU_NATIVE = True
+# Native gate/up tanh-GELU, for the fused single-buffer layout only. Same transcripion method as
+# SWIGLU_NATIVE: the captured kernel expands the graph's exp2 polynomial scalar-per-lane, and the
+# vector form is 2.34x faster per element and bitwise on the real geometry
+# (extra/rockchip/bench_gelu_vec.py: 12.49 -> 5.34 ns/element, 0 of 786432 outputs differ; the
+# two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
+# with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
+GELU_NATIVE = True
 # Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
@@ -611,6 +647,8 @@ class FFNBlock:
       w = self._gateup_width
       if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
         return _down(_swiglu_gated(gateup, w))
+      if GELU_NATIVE and _gelu_ok(gateup, w, self.config):
+        return _down(_gelu_gated(gateup, w))
       gate_in, up_in = gateup[..., :w], gateup[..., w:]
     else:
       gate_in, up_in = self.ffn_gate(x), self.ffn_up(x)

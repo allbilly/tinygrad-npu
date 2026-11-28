@@ -67,6 +67,32 @@ def snap() -> tuple[int, ...]:
   return tuple(Device["ROCKCHIP"].hw.fused_stats)
 
 
+def _report(rows: list[dict], args, what: str, unit: str) -> None:
+  def med(k: str) -> float:
+    return st.median(r[k] for r in rows)
+
+  print(f"\nper {what}, median of {args.steps} (host phases are CPU time, inside the C call)"
+        f"\n{'phase':16}{'ms':>9}{'share':>9}")
+  wall = med("wall")
+  for k in ("wall", "submit_ns", "hw_ns", "quantise_ns", "sync_ns", "dequantise_ns", "rest"):
+    print(f"{k:16}{med(k):9.2f}{100*med(k)/wall:8.1f}%")
+  print(f"\n{'submits/'+unit:16}{med('submits'):9.0f}{'':9}")
+  print(f"{'tasks/'+unit:16}{med('tasks'):9.0f}{'':9}")
+  fused_host = med("quantise_ns") + med("sync_ns") + med("dequantise_ns")
+  print(f"\nhost inside fused calls {fused_host:6.2f} ms | outside them {med('rest'):6.2f} ms")
+  print(f"device (submit.user)   {med('hw_ns'):6.2f} ms | ioctl overhead "
+        f"{med('submit_ns') - med('hw_ns'):6.2f} ms")
+  if unit == "step":
+    print(f"rate {1e3/med('wall'):.3f} tok/s")
+    ddr, npu = med("ddr"), med("npu")
+    print(f"DDR clock during the step {ddr/1e9:.2f} GHz, NPU {npu/1e9:.2f} GHz")
+    print(f"device bytes/s {2.229e9/(med('hw_ns')*1e-3)/1e9:.2f} GB/s = "
+          f"{100*2.229e9/(med('hw_ns')*1e-3)/(ddr*16):.0f}% of DDR at {ddr/1e9:.2f} GHz")
+  else:
+    ddr, npu = med("ddr"), med("npu")
+    print(f"DDR clock during the {what} {ddr/1e9:.2f} GHz, NPU {npu/1e9:.2f} GHz")
+
+
 def main() -> int:
   ap = argparse.ArgumentParser()
   ap.add_argument("--ckpt", default=DEFAULT)
@@ -74,6 +100,8 @@ def main() -> int:
   ap.add_argument("--steps", type=int, default=3)
   ap.add_argument("--position", type=int, default=200)
   ap.add_argument("--logits", action="store_true", help="print the decode step's logits hash")
+  ap.add_argument("--prefill", action="store_true",
+                  help="measure the 128-token prefill instead of one decode step")
   args = ap.parse_args()
 
   kv, _ = gguf_parse(args.ckpt)
@@ -81,6 +109,9 @@ def main() -> int:
     ids = SimpleTokenizer.from_gguf_kv(kv).encode(PROMPT)[:args.prompt]
   except KeyError:      # Gemma4 has no `tokenizer.ggml.pre`; only the shapes matter here
     ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(args.prompt - 1)]
+  # The fixture is a short English sentence; some vocabularies give far fewer than 128 tokens.
+  # Decode timing does not depend on the prompt's text, only on the prompt length being stable.
+  while len(ids) < args.prompt: ids = ids + ids[:args.prompt - len(ids)]
 
   model, _ = Transformer.from_gguf(args.ckpt, max_context=512)
   NL.fuse_linears(model)
@@ -92,6 +123,27 @@ def main() -> int:
   vs0 = UOp.variable("start_pos", 0, 511).bind(0)
   prompt = Tensor(ids, dtype="int32").reshape(1, args.prompt)
   for _ in range(2): model(prompt, (vs0,), tp).realize()
+
+  if args.prefill:
+    # One 128-token prefill, from the same counters: the phases scale with the output plane
+    # (m*n int32), so this is where the dequantise is expensive and the decode reading is not.
+    rows = []
+    for _ in range(args.steps):
+      a = snap()
+      t0 = time.perf_counter()
+      model(prompt, (vs0,), tp).realize()
+      wall = (time.perf_counter() - t0) * 1e3
+      b = snap()
+      d = {name: (b[i] - a[i]) / 1e6 for name, i in SLOTS}
+      d["submits"] = b[1] - a[1]
+      d["tasks"] = b[2] - a[2]
+      d["wall"] = wall
+      d["ddr"] = clk("/sys/class/devfreq/dmc/cur_freq")
+      d["npu"] = clk("/sys/class/devfreq/fdab0000.npu/cur_freq")
+      d["rest"] = wall - (d["submit_ns"] + d["quantise_ns"] + d["sync_ns"] + d["dequantise_ns"])
+      rows.append(d)
+    _report(rows, args, "prefill", "prefill")
+    return 0
 
   vs = UOp.variable("start_pos", 0, 511).bind(args.position)
   tok = Tensor([200], dtype="int32").reshape(1, 1)
@@ -116,22 +168,7 @@ def main() -> int:
   def med(k: str) -> float:
     return st.median(r[k] for r in rows)
 
-  print(f"\nper decode step, median of {args.steps} (host phases are CPU time, inside the C call)"
-        f"\n{'phase':16}{'ms':>9}{'share':>9}")
-  wall = med("wall")
-  for k in ("wall", "submit_ns", "hw_ns", "quantise_ns", "sync_ns", "dequantise_ns", "rest"):
-    print(f"{k:16}{med(k):9.2f}{100*med(k)/wall:8.1f}%")
-  print(f"\n{'submits/step':16}{med('submits'):9.0f}{'':9}")
-  print(f"{'tasks/step':16}{med('tasks'):9.0f}{'':9}")
-  fused_host = med("quantise_ns") + med("sync_ns") + med("dequantise_ns")
-  print(f"\nhost inside fused calls {fused_host:6.2f} ms | outside them {med('rest'):6.2f} ms")
-  print(f"device (submit.user)   {med('hw_ns'):6.2f} ms | ioctl overhead "
-        f"{med('submit_ns') - med('hw_ns'):6.2f} ms")
-  print(f"rate {1e3/med('wall'):.3f} tok/s")
-  ddr, npu = med("ddr"), med("npu")
-  print(f"DDR clock during the step {ddr/1e9:.2f} GHz, NPU {npu/1e9:.2f} GHz")
-  print(f"device bytes/s {2.229e9/(med('hw_ns')*1e-3)/1e9:.2f} GB/s = "
-        f"{100*2.229e9/(med('hw_ns')*1e-3)/(ddr*16):.0f}% of DDR at {ddr/1e9:.2f} GHz")
+  _report(rows, args, "decode", "step")
   if args.logits:
     import hashlib
     print(f"logits_sha256_16 {hashlib.sha256(out.numpy().tobytes()).hexdigest()[:16]}")
