@@ -91,3 +91,33 @@ HALF=1 DEV=CPU .venv/bin/python extra/rockchip/bench_segs.py 64 --ckpt <gguf> --
 
 Steps 1-5 are inert: with `norm=False` the emitted source is byte-identical to today's, which is the
 property that makes them safe to land on their own.
+
+## 7. The 4-input variant needs a shape branch, not a widened condition
+
+`_fused_program`'s residual arm builds its 4th placeholder as `(key.m * key.n,)` - a full activation
+buffer. A norm denominator is `(key.m,)`, one fp32 per row. So "reuse slot 3 for either" is right for
+the *call*, but the placeholder shape has to follow the flag:
+
+```python
+        if key.norm or key.residual:
+            extra = UOp.placeholder((key.m,) if key.norm else (key.m * key.n,), dtypes.float, 3)
+            sink = UOp.sink(out, inp, params, extra, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
+            ...
+```
+
+and `_fused_source` must declare the same pointer for both uses:
+
+```python
+    extra_decl = ("const float *dn = *((const float **)args + 3);" if key.norm else
+                  "const float *r = *((const float **)args + 3);" if key.residual else "")
+```
+
+with `qz_row_n(..., dn[row], (const __fp16*)params[11])` reading it per row. Passing an `(m,)` tensor
+into an `(m*n,)` placeholder is the failure mode this avoids - it is a validation error at best and a
+silent misread at worst, so the shape must be part of the key's code, not an afterthought.
+
+After that the remaining enable is: `__call__(x, residual=None, split_at=None, denom=None)` passing
+`denom.uop` in slot 3, `_fused_plan(norm=True)` from the qkv/gate-up call sites, and in `model.py` for
+`qwen3-06b` only `denom = (x.pow(2).sum(-1, keepdim=True) * (1/hidden) + 1e-6).sqrt()` with the norm
+skipped. Gate: `parity_split.py` must still print `cb30e91817239109...`.
+
