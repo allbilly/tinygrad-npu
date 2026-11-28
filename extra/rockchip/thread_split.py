@@ -154,6 +154,18 @@ THREAD_SPLIT: dict[str, int] = {
   "E_32_320_4_4": 0,       # fused q/k/v layout: store base = Lidx0*5120 + (Lidx1<<2) with the other
                            # three quarters at +1280/+2560/+3840, so Lidx0(32) owns disjoint 5120-float
                            # blocks. 3.76 ms.
+
+  # Gemma4 prefill, from the captured sources in docs/rknpu/results/gemma4-src/. 37.3 ms of the 585 ms row
+  # was still serial on one core; these three are the entries whose store rule was read off the source.
+  "E_128_48_32_4_4": 0,    # the same 16-chunk vocabulary select as E_32_35_8_8_4_4 (already split), at
+                           # (128 tokens, 48, 32, 4). Store base = (Lidx2_0<<9) + (Lidx2_1<<4) +
+                           # (Lidx3<<2) + Lidx1*24576; the largest in-iteration offset is 24572, so each
+                           # Lidx1 iteration owns a disjoint 24576-float block. 9.63 ms in ONE call.
+  "r_8_128_64_4": 1,       # RMS norm over 64: loops Lidx1(8) x Lidx2(128) with the reduction innermost.
+                           # `buf0[0]` is reset inside (Lidx1,Lidx2), and the store is
+                           # val0 + (Lidx1<<7) + Lidx2, so splitting Lidx2 is exact. Same shape as the
+                           # r_8_128_32_4 / r_16_128_32_4 entries. 7.59 ms over 28 calls.
+  "r_8_128_128_4": 1,      # the same norm at depth 128; store val0 + (Lidx1<<7) + Lidx2. 3.75 ms.
   # Gemma4's PLE/side residual: `out = x + ((a+b+c)/scale)*gate` over Lidx0(32) x Lidx1(512), 41.86 ms
   # in 175 calls. Store base = Lidx0*6144 + Lidx1*3, and its +1536/+3072/+4608 offsets mean an INNER
   # partition would overlap (Lidx1=128 writes up to 4994, inside the next partition), so the split must

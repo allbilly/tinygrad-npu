@@ -3727,32 +3727,42 @@ the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-
 - **Gemma4-E2B**: prefill 1.48x off, dominated by NPU submit time and the gate/up column tiles.
 - Four of the twelve are not on disk, so they cannot be measured here.
 
-## "On par with oNPU" has to mean live oNPU, and 10 of 12 checkpoints are the tuned file
-
-Two facts decide how the oNPU column can be used, both measured now.
+## "On par with oNPU": which checkpoint, which protocol, which flags
 
 **The reference's tuning is keyed by checkpoint checksum** (`onpu/rockchip_options.py`), and ten of our twelve
 files are the registered ones: Qwen3.5 4B/0.8B/2B, Qwen2.5-1.5B, Gemma2-2B, Phi3-3.8B, Qwen3-VL-2B,
 TinyLlama, Gemma4-E2B, DeepSeekOCR-3B. **Qwen3-0.6B (`9465e63a`) and Qwen2-0.5B (`834f4115`) are not
-registered**, so the reference runs them with generic defaults and its published rows may not describe our
-files at all.
+registered**, so the reference has no tuned layout for those files and its published rows may not describe
+them. That is a fact about the comparison, independent of how anything is measured.
 
-**Where the checkpoint is registered, the published cell still has to be checked live**, because it has been
-wrong in both directions:
+**The published rows were produced by a specific command, not by the serving API.** `scripts/bench/
+retime_model.sh` runs `extra/rockchip/benchmark_inference.py` in a backend tree under a ~35-variable env
+prefix (`ONPU_NPU_DOMAINS=3 ONPU_MERGE_SUBMITS=2 ONPU_REPLAY_NATIVE_FROM=1 ONPU_SWIGLU_PREFILL_ROWS=4
+ONPU_EXP2_FAST_PATH=1 ...`) plus per-model CLI flags from its own table (`gemma4` needs `--cpu-gelu
+--cpu-erf-gelu`, `phi3` `--cpu-gelu`, `deepseek-ocr` `--cpu-erf-gelu`) and `--chunk-size 128
+--tile-columns 24576 --fuse-projections --fused-qkv --native-replay`. It also **gates on temp <= 60 C** and
+refuses to run otherwise.
 
-| model | oNPU published | oNPU live | ours | verdict vs live |
-| --- | --: | --: | --: | --- |
-| DeepSeekOCR-3B prefill | 617.63 | **388.04** | 564.2 | behind 45% |
-| DeepSeekOCR-3B decode | 37.24 | 38.30 | 38.58 | **ahead** 0.7% |
-| Gemma4-E2B prefill | 479.08 | **461.70** | 592.2 | behind 28.3% |
-| Gemma4-E2B decode | 11.37 | **11.09** | 11.35 | **ahead** 2.3% |
-| Qwen3-0.6B (unregistered) | 184.83 / 40.48 | 248.4 / 21.48 | 196.9 / 38.97 | live is untuned, not comparable |
+**Correction to what this section said earlier.** The "live oNPU" figures recorded in the previous revision
+(Gemma4 461.7, Qwen2.5-1.5B 310.4, TinyLlama 212.7, DSOCR 388.04) came from `retime_api_exact.py` against
+the HTTP server, started on a board at **75-85 C**, i.e. a *different code path and a different thermal
+state* from the published cohort. They are not the reference's own numbers and must not be used to claim the
+published table is pessimistic. Retracted until reproduced with `retime_model.sh` under its own gate; the
+reproduction is what `onpu-ref-*` artefacts record.
 
-So the two "neither" rows in the earlier table are not both losses: **Gemma4 wins decode against the live
-engine and only trails on prefill.** The published oNPU column overstates Gemma4 prefill by 3.8% and
-understates DSOCR prefill by 59%.
+What survives from that revision is the structural measurement, which is protocol-independent:
 
-Gemma4's prefill class split (`prefill_sites.py`, 585 ms wall): GEMM **366.8 ms (62.7%)**, elementwise
-101.3 (17.3%), attention 92.9 (15.9%), reduction/norm 23.8. Of the elementwise, **37.3 ms is still
-unsplit** - `E_128_48_32_4_4` 9.6 ms in one call, `E_8_128_128_2` 7.7, `r_8_128_64_4` 7.6, `E_8_128_256_2`
-3.8, `r_8_128_128_4` 3.8 - which is the next mechanical gain and worth ~25 ms of the 123 ms gap.
+| model | prefill class split (our tree) | largest term |
+| --- | --- | --- |
+| TinyLlama-1.1B | GEMM 134.4 / attention 58.6 / elementwise 28.5 / norm 3.0 (224.6 ms) | GEMM 59.8% |
+| Qwen3-0.6B | GEMM 90.7 / attention 68.0 / elementwise 24.9 / norm 5.1 (189 ms) | GEMM 48% |
+| Gemma4-E2B | GEMM 366.8 / elementwise 101.3 / attention 92.9 / norm 23.8 (585 ms) | GEMM 62.7% |
+
+In every case the prefill GEMM is the largest term, and it runs at **~35% of the NPU's 6 TOPS** while
+streaming only 8.2 GB/s (TinyLlama: 282 GFLOP in 134 ms = 2.1 TFLOP/s), i.e. prefill is *compute*-bound, not
+bandwidth-bound. Attention, by contrast, is already at ~50 GFLOP/s = ~76% of the four-core fp32 peak, and is
+not the lever.
+
+Gemma4 still has **37.3 ms of unsplit elementwise** (`E_128_48_32_4_4` 9.6 ms in one call, `E_8_128_128_2`
+7.7, `r_8_128_64_4` 7.6, `E_8_128_256_2` 3.8, `r_8_128_128_4` 3.8); three of those are now split entries with
+their store rules verified and `split_source` confirmed offline.
