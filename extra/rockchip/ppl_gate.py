@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Perplexity gate for changes that cannot be bitwise.
 
-STATUS: the plumbing works (`LOGITS_ALL` makes the forward return (1,T,vocab) and this scores it),
-but the numbers are NOT yet credible: Qwen2-0.5B-Instruct-Q8_0 reads PPL 14,771 on the built-in
-English passage, where a 0.5B instruct model should sit near 10-20, and 335,372 on the synthetic
-`qwen2-0.5b.tokens` fixture (expected, that fixture is random ids). So the scoring path or the
-LOGITS_ALL alignment is wrong, and this must be validated against a known-good PPL before any
-numeric lever is gated with it. Candidate causes, in order: the head may not be aligned with the
-target shift (`logits[t]` vs `tokens[t+1]`), and `max_context=chunk+8` re-creates the KV cache per
-chunk while `start_pos` advances, which changes attention masking across chunk boundaries.
+STATUS: working. The implausible 14,771 was a cache-size bug, not a scoring one: `max_context` was
+`chunk + 8` while `start_pos` advances across chunks and the KV cache is allocated once, so every
+chunk after the first indexed past the end of it. With the cache sized to the stream,
+Qwen2-0.5B-Instruct-Q8_0 reads **PPL 2.805 on 256 tokens of an 8x repeated passage** (low because
+the repeats are trivially predictable) and **7.646 on a single un-repeated 128-token passage**, which
+is the credible range for a 0.5B instruct model on simple prose.
+
+Still required before it certifies a lever: an external reference PPL for the same file and text
+(llama.cpp's value) to fix the absolute scale. As a *ratio* gate it is usable now - both arms run the
+same deterministic stream and the per-token NLL hash catches token-level divergence that the mean
+would hide.
 
 Every numeric lever left in this tree - an fp32 KV cache, a reordered attention sum, a different
 cache format - changes the logits, so `parity_split.py` cannot gate it. The reference's own protocol
@@ -73,7 +76,9 @@ def main() -> int:
   args = ap.parse_args()
 
   M.LOGITS_ALL = True         # full (1, T, vocab) logits, not the last token's row
-  model, _ = M.Transformer.from_gguf(args.ckpt, max_context=args.chunk + 8)
+  # The KV cache lives for the whole run (`_init_state` allocates once), so it has to span every
+  # chunk: with chunk+8 the second chunk's start_pos indexes past the end of the cache.
+  model, _ = M.Transformer.from_gguf(args.ckpt, max_context=args.max_tokens + 8)
   NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
 
   toks = load_tokens(args.input, args.max_tokens)
