@@ -3133,6 +3133,14 @@ Lesson for the remaining rows: `decode_tokens_per_second` is mean-based and one 
 by 1-2%, which is the whole margin on the rows still flagged. Re-run those before reading a deficit as
 a code property.
 
+**Qwen3-VL-2B is the same story, and is parity rather than a win.** The flagged row (79.5-81.3 C) read
+15.645, with a **113.1 ms** step in trial 0 and a 77.5 in trial 2; its one clean trial read 16.044. The
+clean re-run (`qwen3-vl-2b-clean`, 70.2-73.0 C) reads 16.132/16.096/16.140 tok/s and
+334.0/333.9/333.8 ms TTFT, zero clock drift, 259 submits/step, median step 61.99 ms and device
+56.7 ms. All three trials clear 16.08, but by **0.3%**, which is smaller than the 10 C band difference
+between the two rows - so this row is at parity within its thermal envelope, not ahead of it, and must
+not be counted as a win. Its host is 5.3 ms, not the 7.7 that the excursion-inflated row implied.
+
 Where the time goes is unchanged, and it is the device's DMA efficiency. `probe_decode_sites.py`, one step,
 175 fused calls:
 
@@ -3172,7 +3180,7 @@ cannot reach even that. Against it, every row's measured device time:
 
 | row | ms/token | device ms | GB | device GB/s | host ms | gap to beat |
 | --- | --: | --: | --: | --: | --: | --: |
-| `qwen3-vl-2b` | 63.90 | 56.19 | 1.7205 | **30.6** | 7.71 | 1.73 |
+| `qwen3-vl-2b` | 61.99 | 56.70 | 1.7205 | **30.3** | 5.29 | 1.73 |
 | `qwen25-15b` | 57.84 | 50.94 | 1.535 | **30.1** | 6.90 | 0.42 |
 | `tinyllama` | 38.18 | 34.40 | 1.034 | **30.1** | 3.78 | 1.20 |
 | `qwen3-06b` | 25.66 | 20.94 | 0.596 | 28.5 | 4.72 | 0.96 |
