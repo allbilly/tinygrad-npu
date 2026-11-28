@@ -148,7 +148,34 @@ Used in essentially every recovered run, with the harness's own help where it is
 | `--scalar-decode-loop` `--scalar-decode-batch` | per model | bounded native greedy loop, batch 1/2/4/8/16/32 |
 | `--report` | path | **required**; without it the parser exits |
 
-## 5. Reproducing: what is and is not possible
+## 5. The tree matters: run it against `~/tg-decode-all`, not `~/tinygrad`
+
+`retime_model.sh` defaults `TREE=/home/orangepi/tg-decode-all`, and that is not incidental. The harness and
+`configure()` must come from the same source epoch, and only one tree still has both:
+
+| tree | `configure()` accepts `decode_tile_columns` | harness runs |
+| --- | --- | --- |
+| `~/tinygrad` | **no** (0 occurrences) | dies with `TypeError: configure() got an unexpected keyword argument 'decode_tile_columns'` |
+| `~/tg-decode-all` | **yes** (10 occurrences) | works |
+
+`tg-decode-all` has no venv and is not a git checkout, so run it with the tinygrad venv and an explicit
+PYTHONPATH (verified to resolve `tinygrad` to that tree):
+
+```bash
+cd <writable out dir>
+env ONPU_REPLAY_PROFILE=0 ONPU_NPU_DOMAINS=3 ONPU_NPU_DOMAIN_BYTES=3221225472 ... DEV=CPU HALF=1 \
+    PYTHONPATH=/home/orangepi/tg-decode-all PYTHONDONTWRITEBYTECODE=1 \
+  taskset -c 4-7 /home/orangepi/tinygrad/.venv/bin/python -m extra.rockchip.benchmark_inference \
+    --checkpoint <gguf> --input <128-token fixture> --device CPU --precision int8 --prefill on \
+    --decode on --context 512 --tokens 64 --warmups 3 --runs 3 --chunk-size 128 --tile-columns 24576 \
+    --fuse-projections --native-replay --fused-qkv --cpu-norm --split-down --cpu-fast-softmax \
+    --cache-cleaning --wake-helper --share-projection-weights --cpu-pool --fused-ffn \
+    --defer-weight-realization --report report.json
+```
+
+`--report` is required or the parser exits. Artefacts: `ref-qwen2-flags/`, `ref-gemma4-flags/`.
+
+## 6. Reproducing: what is and is not possible
 
 - The **command** is fully known (above).
 - The **published cohort** is not re-runnable: `probe.py:23` asserts 333 source pins and 19 differ today.
