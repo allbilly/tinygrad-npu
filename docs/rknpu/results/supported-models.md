@@ -3306,6 +3306,17 @@ rather than shared - gives:
 | **total recoverable** | **0.642** |
 | gap to 40.48 tok/s | 0.960 |
 
+**The rope kernel already contains the qk-norm, and it needs four buffers.** Reading
+`E_16_64_2`'s body from the decode dump (`qwen3-06b-decode-src/`): it takes six arguments, divides
+each head's two 64-lane halves by a per-head float (`val3`, 16 entries - the rmsnorm denominator the
+`r_16_32_4` reduce just computed), multiplies by a packed 4-byte factor table (`val4`), and rotates the
+pair `(j, j+64)` with a per-position cos/sin table indexed by `pos*128` (`val5`), writing both halves.
+So "rope into attention" is really **norm + rope into attention**, and the attention kernel would have
+to take the per-head denominators, the packed factor table and the cos/sin table as new inputs, with
+the graph skipping `r_16_32_4`/`E_16_64_2` for q and the matching pair for k (whose rotated values are
+written straight into the fp16 cache). That is a signature and graph change on the decoder's hot path,
+not an in-place tweak, and it is why this item stayed unexecuted rather than landing as a fusion.
+
 The 0.252 formerly listed here for "residual adds" is **void**: the decode source dump
 (`probe_decode_src.py` -> `qwen3-06b-decode-src/`) shows `E_256_4` reads a byte buffer in 4-byte
 groups, rebuilds packed 2-byte values and multiplies by a scalar block scale - it is a **Q8
