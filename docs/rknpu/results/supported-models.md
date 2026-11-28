@@ -3330,10 +3330,19 @@ float4 op (load + widen + fma) and the step's 1.807 ms of attention inside a 25.
 | 2.00x | 24.76 | 40.39 | **-0.2%, still short** |
 | attention removed entirely | 23.85 | 41.92 | flips |
 
-So even a 2x kernel leaves the row 0.06 ms short. The one structural change that clears it is
-**overlap**: attention is 1.807 ms of CPU work in a step whose device busy time is 21.1 ms, and hiding
-it behind a submit would recover more than the 0.96 ms the row needs - which is the same argument as
-the reference's C `DecodeLoop`, now with a number attached.
+So even a 2x kernel leaves the row 0.06 ms short.
+
+**Retracted: "overlap" is not available.** The step's submit is `struct Submit {{..., fence = -1}}`
+(`npu_linear.py:791`) - a blocking ioctl - and the C body reads the result immediately (`sync_from`),
+so the CPU cannot pass a submit until the NPU has finished. Attention sits between two *dependent*
+submits (qkv -> attention -> o_proj), so there is no window to hide it in, and the reference is in the
+same position (its submits are blocking with `fence_fd=-1` too). The 21.1 ms of device time is a serial
+chain, not idle capacity. That removes the last structural option I had identified, and with it the
+claim that these rows are closable by anything left in this tree.
+
+What would be needed is a different dependency structure - e.g. a two-batch pipeline where layer i's
+attention runs while layer i-1's FFN is on the device - which is a redesign of the forward, not a
+kernel or a flag.
 
 The concrete >=1.5x kernel candidate, if anyone builds one: `attn_headgroup` runs
 `for j { kj = k + ...; for t in nh { dot(q_t, kj) } }`, and the inner loop re-reads the same K row for
