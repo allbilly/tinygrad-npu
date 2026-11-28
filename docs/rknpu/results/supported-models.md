@@ -3294,7 +3294,30 @@ left there either.
 The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
 cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
 is amortisation - at TOK=128 each K/V key is read once for 128 queries - so there is nothing to recover
-by restructuring the decode call. Kernel work has been ruled out per row, not by assumption.
+by restructuring the decode call. **All four remaining host fusions together are 0.894 ms against a 0.96 gap.** Taking Qwen3-0.6B's own
+site table and crediting each item at its theoretical best - every microsecond of the kernel removed
+rather than shared - gives:
+
+| item | ms/token |
+| --- | --: |
+| rope q + k (`E_16_64_2` 0.220 + `E_8_64_2_2` 0.143) | 0.363 |
+| the three small per-layer elementwise passes (`E_256_4`, 9.0 us each) | 0.252 |
+| norms (`r_512_4`) | 0.109 |
+| fused activation pack, including its swiglu kernel | 0.170 |
+| **total recoverable** | **0.894** |
+| gap to 40.48 tok/s | 0.960 |
+
+That lands the row at 24.77 ms = **40.37 tok/s, 0.27% under the reference and inside its own 0.1-0.5%
+noise band** - parity-in-band at best, from a perfect execution of everything identified. The remainder
+is attention (1.807 ms), which is at 45% of its FMA-only bound.
+
+One caveat that must be resolved before those fusions are written: kernel *names* in the site table are
+structural (element count and arity), not semantic, and the same name covers different ops. The
+`qwen3-06b-src` dump is generic/prefill and its `E_256_4` is a masked gather, not a residual add, so
+"the three elementwise passes" above is attributed by position and size, not read from source. A decode
+source dump for this model is the first step for anyone implementing them.
+
+Kernel work has been ruled out per row, not by assumption.
 
 ## Qwen3-0.6B prefill: attention is 35% of the wall at 9% of the peak
 
