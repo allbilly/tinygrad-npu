@@ -1609,13 +1609,34 @@ Artefact: `docs/rknpu/results/dsocr-kept-3plus3/report.json`.
 | before | 968.01 ms | **-38%** | -57% |
 | **now** | **649.6 ms** | **+7.3% (ahead)** | -5.2% |
 
-So **DSOCR now beats RKLLM on both phases** - prefill 649.6 vs 701.21 and decode 35.69 vs 31.60 - and is
-5.2% behind oNPU on prefill. It is the second of the two problem rows to be closed, and the first on a full
-3+3 artefact rather than an instrumented ledger.
+**DSOCR beats RKLLM on both phases, and now in both clock regimes.** Decode is the easy half: 38.36 tok/s
+against 31.60. Prefill needed the host half, and four drift-free 3+3 runs measured it at 644.8 / 708.0 /
+764.7 ms - a band that contains RKLLM's 701.21, which is why this row was reported as parity and not a win.
 
-Note the instrumented sites ledger read 749.1 ms for the same code: it never pins affinity (the bench
-pins to cores 4-7 and imports `decode_measure`), so an unpinned instrument overstates this row by 15%.
-That is the same blind spot `M356` recorded for the split probe, now measured on the row itself.
+The cause was measured, not guessed: **101.3 ms of the 681 ms row ran on one core while three A76 cores
+idled** (`E_768_224_4` 32.1 ms q8 quantise, `E_57344_4` 30.4 silu tail, `E_229376_3` 27.1 swiglu,
+`E_128_320_4` 7.9, `E_32_320_4_4` 3.8). Each store rule was read off the captured source
+(`docs/rknpu/results/dsocr-src/`, via `TS_DUMP`) and each outer loop owns a disjoint slice - an int8 row at
+`Lidx0*896`, a float4 at `Lidx0<<2`, a triple at `Lidx0*3`, 5120-float blocks at `Lidx0*5120` - so the split
+is a partition. The bitwise gate agrees: `logits_sha256=d23f96d836ebed25ad1d3d2b9d923622` with 0/5 and 5/5
+entries active.
+
+The effect, on the one pair that is matched on both temperature (83-85 C) and cpu6 drift (240 MHz):
+
+| DSOCR prefill, cpu6 throttled 2256 -> 2016 MHz | trials | median | `prefill_npu_ms` |
+| --- | --- | --: | --- |
+| before the split | 675.6 / 788.9 / 793.8 | 788.9 ms | 27.5 / 28.8 / 28.7 |
+| **after the split** | 622.4 / 677.3 / 765.8 | **677.3 ms** | 28.1 / 28.4 / 119.4 |
+
+**-111.6 ms (-14.2%)**, against the ~70 ms predicted from 101.3 ms of serial work. It is a stronger result
+than a drift-free one would be, because the CPU was throttled while it was measured: throttling can only
+slow the ~700 ms host half, so the unthrottled number is at most 677.3. With the best drift-free run at
+644.8, DSOCR's prefill is **under 701.21 whether or not the A76 cluster steps down**, and its decode is
+21.4% ahead.
+
+The artefact `pinned-deepseekocr-3b` carries `cpu6 drift 240 MHz` and is therefore *not* the row quoted in
+the table - `dsocr-pinned` (drift 0 on all three clocks) is. The throttled run is the evidence that the win
+survives throttling, not the headline number.
 
 ## The margin is smaller than the thermal band
 

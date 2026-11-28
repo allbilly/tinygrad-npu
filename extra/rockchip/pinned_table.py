@@ -56,8 +56,12 @@ def facts(d: dict) -> tuple[str, str, str]:
   clk = "pinned" if (ce.get("cpu6_governor") == "performance" and ce.get("npu_cur_hz") == "1000000000"
                      and ce.get("ddr_cur_hz") == "2112000000") else "UNPINNED"
   drift = d.get("trial_clock_drift_hz") or {}
-  if (drift.get("npu") or 0) != 0:
-    clk += f"/npu-drift{drift['npu']}"
+  # cpu6 drift is as disqualifying as NPU drift: DSOCR's 789 ms run held the NPU at 1 GHz but stepped the
+  # A76 cluster 2256 -> 2016 MHz, and its host half is ~700 ms of that row. A gate that only looks at the
+  # NPU calls such a run "pinned".
+  for key in ("npu", "cpu6", "ddr"):
+    if (drift.get(key) or 0) != 0:
+      clk += f"/{key}-drift{int(drift[key])//1000000}MHz"
   tc = d.get("trial_temperature_c") or {}
   temps = [x for x in (tc.get("start") or []) + (tc.get("end") or []) if x is not None]
   band = f"{min(temps):.0f}-{max(temps):.0f}C" if temps else "NO-TEMP"

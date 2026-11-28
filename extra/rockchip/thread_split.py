@@ -138,6 +138,22 @@ THREAD_SPLIT: dict[str, int] = {
   # ONE call. Store base = (Lidx18<<5) + alu319 + (Lidx17<<8) + (Lidx16*35840), so each outer iteration
   # owns a disjoint 35840-element block and the split is exact.
   "E_32_35_8_8_4_4": 0,
+
+  # DeepSeekOCR prefill. 101.3 ms of the 681 ms row ran on ONE core while three A76 cores idled; each
+  # store rule below was read off the captured source in docs/rknpu/results/dsocr-src/ (TS_DUMP):
+  "E_768_224_4": 0,        # q8 quantise of the expert activations: Lidx0(768 rows) x Lidx1(224 float4),
+                           # 4 float divisions + truncf per float4, 32.13 ms. Store base = Lidx0*896 +
+                           # (Lidx1<<2) into an int8 buffer, so one Lidx0 iteration owns its own 896-byte
+                           # row and the partition is disjoint.
+  "E_57344_4": 0,          # silu tail: single Lidx0(57344) loop writing one float4 at val0 + (Lidx0<<2).
+                           # 30.43 ms, and the expensive part is the scalar exp2 polynomial at line 55.
+  "E_229376_3": 0,         # swiglu: alu0 = Lidx0*3 and the three stores are alu0, alu0+1, alu0+2, i.e.
+                           # each iteration owns a disjoint triple. 27.06 ms.
+  "E_128_320_4": 0,        # the same q8 quantiser at (128, 320): store base = Lidx0*1280 + (Lidx1<<2).
+                           # 7.87 ms.
+  "E_32_320_4_4": 0,       # fused q/k/v layout: store base = Lidx0*5120 + (Lidx1<<2) with the other
+                           # three quarters at +1280/+2560/+3840, so Lidx0(32) owns disjoint 5120-float
+                           # blocks. 3.76 ms.
   # Gemma4's PLE/side residual: `out = x + ((a+b+c)/scale)*gate` over Lidx0(32) x Lidx1(512), 41.86 ms
   # in 175 calls. Store base = Lidx0*6144 + Lidx1*3, and its +1536/+3072/+4608 offsets mean an INNER
   # partition would overlap (Lidx1=128 writes up to 4994, inside the next partition), so the split must
