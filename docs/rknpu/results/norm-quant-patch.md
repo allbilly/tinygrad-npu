@@ -121,3 +121,32 @@ After that the remaining enable is: `__call__(x, residual=None, split_at=None, d
 `qwen3-06b` only `denom = (x.pow(2).sum(-1, keepdim=True) * (1/hidden) + 1e-6).sqrt()` with the norm
 skipped. Gate: `parity_split.py` must still print `cb30e91817239109...`.
 
+## 8. Where the enable actually has to go (read from model.py, not assumed)
+
+`TransformerBlock.__call__._run` applies the norm in `attend()` (`h = self.attn_norm(h)`) and then
+calls `self._attention(h, start_pos, mask, residual)`. The projection that would consume the raw
+activation is `self.attn_qkv(x)` **inside** `_attention` (`model.py:733`), one level below:
+
+```python
+  def _attention(self, x, start_pos, idx_mask=None, residual=None):
+    ...
+    if hasattr(self, 'attn_qkv'):
+      qkv = self.attn_qkv(x)                      # <- the norm must be fused here
+```
+
+So the enable is a **block-level** change, not an opt-in switch:
+
+1. `attend()`: when the flag is on, keep the raw `h`, compute
+   `denom = (h.pow(2).sum(-1, keepdim=True) * (1/hidden) + 1e-6).sqrt()`, and pass
+   `norm=(self.attn_norm.weight, denom)` down instead of the normed tensor.
+2. `_attention` gains `norm=None` and forwards it to `self.attn_qkv(x, norm=norm)`; the same for
+   `_feed_forward` -> `self.ffn_gateup(x, norm=norm)`.
+3. `NPULinear.__call__(..., norm=None)` short-circuits for `norm is not None`: single tile only
+   (`self.columns <= TILE`, true for qwen3-06b's 4096 and 6144), `_fused_plan(norm=True)`, write
+   `params[11]` = the fp16 weight address, and call `plan(dense, denom=denom.reshape(-1))`.
+4. The weight must already be fp16 - the graph's `E_256_4` reads it as packed 2-byte - so assert
+   `dtype is dtypes.half` rather than converting, or the rounding changes and the gate fails.
+
+The C side of all of that is proven bitwise (`probe_norm_quant.py`, 0 of 1024), so what remains is
+plumbing through two Python call layers plus the 3+3.
+
