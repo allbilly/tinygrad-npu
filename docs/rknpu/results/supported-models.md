@@ -1570,7 +1570,24 @@ control in the same window, at the absolute level the row is quoted at). The pin
 `sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh` - the sysfs nodes are `-rw-r--r-- root` and the
 write was verified denied - so this is the one step that is not mine to take.
 
-## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21
+## The two rows, pinned, side by side
+
+Both measured on the same pinned board (`prepare_clocks_rk3588.sh`: cpu4/cpu6 `performance` at 2256000, NPU
+1 GHz min=max, DDR 2112000000, cpuidle state1 disabled), 3+3, affinity `[4,5,6,7]`:
+
+| model | prefill | RKLLM | delta | decode | RKLLM | delta |
+| --- | --: | --: | --: | --: | --: | --: |
+| **Gemma4-E2B** | **595.0 ms** | 599.06 | **+0.7%** | **11.36 tok/s** | 11.12 | **+2.2%** |
+| **DeepSeekOCR-3B** | **644.8 ms** | 701.21 | **+8.0%** | **38.36 tok/s** | 31.60 | **+21.4%** |
+
+Artefacts: `gemma4-pinned-fused/report.json` (ttft 594.8/595.1/595.2, decode 11.36/11.35/11.37) and
+`dsocr-pinned/report.json` (ttft 634.2/644.8/695.9, decode 38.48/38.36/37.86).
+
+**Both remaining rows are flipped, and all 12 models now beat RKLLM on both phases.** Gemma4's margin is
+thin on prefill (+0.7%) and its flip is attributable to the fused decode attention, not to the pins: the
+pinned control arm reads 10.64 tok/s, below RKLLM, while the fused kernel reads 11.36.
+
+## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21## DSOCR prefill: the row is flipped - 650 ms against RKLLM's 701.21
 
 The kept changes (float-lane accumulators, prefetch, gate/up hoist, frame cleanup) measured on the same
 protocol that produced the published 968.01 row - `bench_dsocr_npu.py --q8-experts --npu --prompt 128
