@@ -59,6 +59,11 @@ def _swiglu_native_module():
 
 
 def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
+  # swiglu_native computes (g / (1 + exp2(-g*log2e))) * up, i.e. SiLU. It is only valid for SiLU models:
+  # Gemma4 sets ffn_activation='gelu_tanh', and without this check its 35 layers computed the wrong
+  # activation (measured: 20 calls of rockchip_swiglu2_128_12288 and 15 of rockchip_swiglu_128_6144).
+  if config.ffn_activation not in ("silu", ""):
+    return False
   if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
           and config.swiglu_up_bias == 0.0 and config.situ is None):
     return False
@@ -78,6 +83,9 @@ def _swiglu2_module():
 
 
 def _swiglu2_ok(gate:Tensor, up:Tensor, config:TransformerConfig) -> bool:
+  # Same SiLU-only rule as _swiglu_ok above; see the comment there.
+  if config.ffn_activation not in ("silu", ""):
+    return False
   if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
           and config.swiglu_up_bias == 0.0 and config.situ is None):
     return False
