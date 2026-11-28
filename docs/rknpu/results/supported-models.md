@@ -3726,3 +3726,33 @@ the four (+3.5% prefill, -6.0% decode) and Qwen2.5-1.5B the closest on decode (-
   ref/ours/ours/ref run to be quoted as parity rather than a gap.
 - **Gemma4-E2B**: prefill 1.48x off, dominated by NPU submit time and the gate/up column tiles.
 - Four of the twelve are not on disk, so they cannot be measured here.
+
+## "On par with oNPU" has to mean live oNPU, and 10 of 12 checkpoints are the tuned file
+
+Two facts decide how the oNPU column can be used, both measured now.
+
+**The reference's tuning is keyed by checkpoint checksum** (`onpu/rockchip_options.py`), and ten of our twelve
+files are the registered ones: Qwen3.5 4B/0.8B/2B, Qwen2.5-1.5B, Gemma2-2B, Phi3-3.8B, Qwen3-VL-2B,
+TinyLlama, Gemma4-E2B, DeepSeekOCR-3B. **Qwen3-0.6B (`9465e63a`) and Qwen2-0.5B (`834f4115`) are not
+registered**, so the reference runs them with generic defaults and its published rows may not describe our
+files at all.
+
+**Where the checkpoint is registered, the published cell still has to be checked live**, because it has been
+wrong in both directions:
+
+| model | oNPU published | oNPU live | ours | verdict vs live |
+| --- | --: | --: | --: | --- |
+| DeepSeekOCR-3B prefill | 617.63 | **388.04** | 564.2 | behind 45% |
+| DeepSeekOCR-3B decode | 37.24 | 38.30 | 38.58 | **ahead** 0.7% |
+| Gemma4-E2B prefill | 479.08 | **461.70** | 592.2 | behind 28.3% |
+| Gemma4-E2B decode | 11.37 | **11.09** | 11.35 | **ahead** 2.3% |
+| Qwen3-0.6B (unregistered) | 184.83 / 40.48 | 248.4 / 21.48 | 196.9 / 38.97 | live is untuned, not comparable |
+
+So the two "neither" rows in the earlier table are not both losses: **Gemma4 wins decode against the live
+engine and only trails on prefill.** The published oNPU column overstates Gemma4 prefill by 3.8% and
+understates DSOCR prefill by 59%.
+
+Gemma4's prefill class split (`prefill_sites.py`, 585 ms wall): GEMM **366.8 ms (62.7%)**, elementwise
+101.3 (17.3%), attention 92.9 (15.9%), reduction/norm 23.8. Of the elementwise, **37.3 ms is still
+unsplit** - `E_128_48_32_4_4` 9.6 ms in one call, `E_8_128_128_2` 7.7, `r_8_128_64_4` 7.6, `E_8_128_256_2`
+3.8, `r_8_128_128_4` 3.8 - which is the next mechanical gain and worth ~25 ms of the 123 ms gap.
