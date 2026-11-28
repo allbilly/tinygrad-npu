@@ -3230,7 +3230,17 @@ not the silu or the quantise, which still run. At m=1 that traffic is small:
 | `qwen2-05b` | 4864 | 152 KB | 43 KB | 109 KB | 3.6 us/layer = **0.102 ms/token** |
 | `tinyllama` | 5632 | 176 KB | 50 KB | 126 KB | 4.2 us/layer = **0.118 ms/token** |
 
-plus one call per layer (~3 us x 28 = 0.08), i.e. **0.15-0.20 ms/token**. The 3.3x the reference gets
+plus one call per layer (~3 us x 28 = 0.08), i.e. **0.15-0.20 ms/token**.
+
+**And measured against the real two-step path, the fused kernel is 1.00x.** `bench_pack_vec.py` builds
+both from source at Gemma4's wide geometry (128 x 12288, two buffers): the two-step path is the emitted
+dequantise (`contract(off)`, both multiplies) followed by the captured `E_524288_3`, and the fused kernel
+is the same arithmetic in one function with the contraction switched between the two halves. It is
+**bitwise exact - 0 of 1,572,864 outputs differ** - and **8.45 against 8.46 ms serial, ratio 1.00x**.
+The 6.3 MB fp32 round-trip the pack removes is a few percent of an arithmetic-bound kernel, and clang
+keeps it in cache across the two calls anyway. So the 24 ms "priced" for Gemma4 is replaced by ~0-2.5 ms:
+the fusion is correct but does not pay at any m on this board. It is not wired in, because adding a
+generated-code path for nothing is risk without a number. The 3.3x the reference gets
 from `rockchip_int8_swiglu_pack` (1.10 against our 3.64 ms/call) is a **prefill** result: there the
 intermediates are 128 rows deep and the round-trip is 128x larger. On this board it is a prefill lever
 for the SiLU rows, not a decode one.
@@ -3389,7 +3399,7 @@ attention, 25% other kernels; there is no cheap host or batching lever.
 | --- | --: | --- | --- |
 | fused Linears | 371.57 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
 | attention | 93.4 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
-| dequantise inside the fused call | 49.1 | serial, 0.72 ns/element; the row-split pool is measured neutral | ~-30 ms only by fusing it into the activation kernel |
+| dequantise inside the fused call | 49.1 | serial, 0.36 ns/element measured; the row-split pool is neutral | -0: fusing it into the activation kernel is measured **1.00x** (`bench_pack_vec.py`) |
 | rest of the elementwise | ~48 | `E_32_512_3_4` 18.5, lm_head 8.3 at 91% of DDR | ~-20 ms via the same float4 transcription |
 | outside `run_linear` | ~8 | whole class | -8 ms |
 
