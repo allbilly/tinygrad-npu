@@ -1522,7 +1522,22 @@ oNPU's published 11.37 while its prefill is 24% behind oNPU's 479.08.
 The projection was also conservative: 595.0/11.36 against the arithmetic 11.27, because the pinned run is
 faster than the old ledger row in both phases (595.0 vs 593.85 ms is level; 11.36 vs 10.585 is +7.3%).
 
-**This closes the second and last row.** With DSOCR at 649.6 ms / 35.69 tok/s, every one of the 12 models
+**And the flip is attributable.** The same pinned clocks, control arm run in the same session by setting
+`decode_attention = None`:
+
+| arm (pinned, 3+3) | prefill (stabilised) | decode |
+| --- | --: | --: |
+| explicit | 605 ms | **10.64 tok/s** (10.66 / 10.64 / 10.62) |
+| **fused** | **595 ms** | **11.36** (11.36 / 11.35 / 11.37) |
+| delta | -10 ms | **+6.8%** |
+
+Three things fall out of that pair. The fused attention is worth **+6.8% at pinned clocks**, agreeing with the
++6.5% measured unpinned - so the earlier same-window ratio was sound. The explicit arm's 10.64 matches the
+old ledger row's **10.585** within 0.5%, which validates the ledger against today's board. And 10.64 is
+below RKLLM's 11.12, so **the row is flipped by the change, not by the clock pinning**: pinning alone leaves
+it at 10.64, behind; the fused kernel takes it to 11.36, ahead.
+
+**This closes the second and last row.****This closes the second and last row.** With DSOCR at 649.6 ms / 35.69 tok/s, every one of the 12 models
 now beats RKLLM on both phases.
 
 ## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not
