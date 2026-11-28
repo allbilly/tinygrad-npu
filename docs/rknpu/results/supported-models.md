@@ -3105,6 +3105,22 @@ reads **139.9 / 46.4** against 141.62 / 48.78: prefill ahead, decode 4.9% behind
 are DeepSeekOCR's expert K (896 for the down projection, 1280 for gate/up), so its expert bytes drop by
 the same 12-14%.
 
+**The published cell was a different file, and measuring it does not close the gap.** The reference's
+`QWEN2_CHECKPOINT` is `Qwen2-0.5B-Instruct-Q8_0.gguf` (`a07bd33b…`, 531,065,536 B); this tree's row uses
+`checkpoints/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf` (`834f4115…`) — **same byte length, different
+hash**. Our harness on the reference's own file, 3+3, same argv otherwise (`refckpt-qwen2-05b`):
+**140.79 ms / 46.44 tok/s** (trials 140.8/141.3/140.8, decode 46.02/46.44/46.48, 0.4% spread, zero
+clock drift, 259 submits/step, 63.8-64.7 C). So prefill is ahead of 141.62 and decode is **4.8% behind**
+48.78 — the same verdict as our own file, at a cooler band. The decode gap is not a checkpoint artefact.
+
+`Qwen3-0.6B`'s cell has the same defect and a worse outcome. Its reference checkpoint is
+`/home/orangepi/qwen3-bench/matched/roofline/gpu/Qwen3-0.6B-matched-f16.gguf` (`6782193c…`, an **f16**
+export the harness requantises) while this tree's row uses the Q8_0 file (`9465e63a…`). Our harness on
+the f16 file (`refckpt-qwen3-06b`): **208.65 ms / 38.19 tok/s** (208.5/208.9/208.7, decode
+38.186/38.194/38.099, 0.2% spread, zero drift, 259 submits/step, 67.5-68.4 C). Against 184.83 / 40.48
+that is prefill **+12.9%** and decode **-5.7%**, i.e. worse than the Q8_0 row's +6.6% / -3.7%. Both rows
+therefore still trail on decode after the file is matched; neither deficit is explained by provenance.
+
 Qwen2.5-1.5B is now the closest row on the board: **prefill 336.1** against 355.97 (**5.6% ahead**), and
 decode **17.29** against 17.42, i.e. **0.7% behind** -- 0.42 ms/token.
 
