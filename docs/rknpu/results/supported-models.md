@@ -3832,3 +3832,32 @@ Verified by running the recovered Gemma3n-cohort command line against Gemma4 in 
 flags - it is blocked by the backend tree having moved.** The published table remains the only stable
 reference, and the DSOCR cell additionally requires the NPU-expert path (`probe.py:43`: 11 NPU expert
 blocks, 0 CPU expert layers, 2,422,210,560 packed bytes) that this fork does not implement.
+
+## The decode gap is bounded by hardware, not by missing vectorisation
+
+The m=1 attribution (`attr_fused_phases_decode.py`, `d052367a3`) put the decode host in two kernels, and the
+obvious reading was "they are scalar, vectorise them". **That reading is wrong and is retracted here.**
+
+`extra/rockchip/attn.c` contains no `arm_neon.h`, but it uses GCC vector extensions throughout - `F4`/`H4`
+typedefs with `__builtin_convertvector` for the fp16 cache - which lower to NEON. Measured throughput on
+Qwen2-0.5B decode (14 heads, D=64, ~128 visible keys, 24 layers):
+
+| kernel | per token | rate | vs peak |
+| --- | --- | --- | --- |
+| attention | 0.665 ms | **16.6 GFLOP/s** | **92% of one A76 core** (18.0 GFLOP/s) |
+| swiglu | 0.535 ms | 10.3 cycles/element | ~40 cycles per float4 |
+
+So attention is at the scalar-core limit already: there is nothing to win there without more cores, and decode
+attention is one query, where a 4-way split was measured to lose (dispatch > work).
+
+Swiglu's 40 cycles per float4 is almost entirely its **four scalar divides** (`dst[j] = (g / d) * up[j]`; NEON
+has no fp divide, so gcc emits a reciprocal-plus-Newton per lane). Replacing it with a vectorised reciprocal
+would take it to roughly 15 cycles, i.e. ~0.20 ms/token and a ~0.33 ms saving - but it changes the rounding,
+so it is a **numerical** change, not a bit-exact one, and would need a quality screen rather than
+`parity_split.py`.
+
+The consequence for this goal is quantitative: the decode deficits are 0.42-2.59 ms/token and the measured
+headroom in the two dominant kernels is ~0.33 ms (swiglu) + ~0 (attention). **The remaining gap cannot be
+closed by kernel work on this tree.** Device is at 84% of the DDR ceiling, the fused call's host half is
+0.70 ms of which 0.24 ms is the cache syncs, and the two largest CPU kernels are at 92% and ~25% of peak
+respectively - the latter only via an inexact divide.
