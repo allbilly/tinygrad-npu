@@ -168,11 +168,17 @@ def supported(x: Tensor, half: int) -> bool:
 
     Only the fused single-buffer layout is claimed: the two-buffer form is already 3.4x faster per
     element than this one was, so replacing it would lose (bench_gelu_vec.py: 0.69x).
+
+    And only the multi-row (prefill) case: that is what was measured (2.34x at 128 rows). The
+    single-row decode case is a different captured kernel with a different rate, and swiglu_native's
+    own table shows the native form losing at some single-row widths (6144: 21.7 -> 29.1 us), so a
+    decode claim here would be an extrapolation. Gemma4's decode row moved 11.307 -> 11.295 across
+    the two runs, which is within noise and must not be read as either a win or a loss.
     """
     r = _rows(x, half)
     return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
             and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
-            and r is not None and 1 <= r <= 512)
+            and r is not None and THREADS <= r <= 512)
 
 
 def gated(gateup: Tensor, half: int) -> Tensor:

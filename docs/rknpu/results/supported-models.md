@@ -3135,7 +3135,8 @@ replay-dispatch floor (~400 calls, 1.2 ms gap). A prefill-only win leaves the ro
 ## Gemma4-E2B prefill: the phase split, measured from the fused C body's own counters
 
 `fused_breakdown.py --prefill` on `google_gemma-4-E2B-it-Q8_0.gguf` - 128-token prefill, clocks
-pinned, median of 3, after the native tanh-GELU landed (`gemma4-gelunative`):
+pinned, median of 3, after the native tanh-GELU landed (`gemma4-gelunative`). This is the probe's
+own wall (it brackets every call); the certified 3+3 row for the same build is 579.0 ms:
 
 | phase | ms | share | nature |
 | --- | --: | --: | --- |
@@ -3157,7 +3158,9 @@ are not the same code: `E_128_1536_4` (15 blocks, gate/up halves of one 2*half b
 **12.49 ns/element** from its own source, while `E_524288_3` (20 blocks, two buffers) measured
 **3.67 ns/element** (`bench_gelu_vec.py`, 12 paired runs). The vector transcription is 2.34x on the
 slow one and bitwise (0 of 786432 outputs differ); on the fast one it is 0.69x, so only the fused
-layout was replaced. In model the CPU-kernel class went 229.4 -> 209.5 ms and the row 600.4 -> 584.1.
+layout was replaced. In model the CPU-kernel class went 229.4 -> 209.5 ms, the replaced kernel 2.51 -> 1.15 ms/call
+(`prefill_sites.py`: 37.70 -> 17.26 ms over the 15 calls), and the certified row 600.4 -> **579.0**
+(3+3, 72-76 C, 0.2% spread, zero clock drift, 259 submits/step).
 The rest of the elementwise class is mostly `E_32_512_3_4` (18.5 ms, 175 calls) and the lm_head
 (`E_32_35_8_8_4_4` 8.3), neither yet rewritten.
 
@@ -3202,7 +3205,7 @@ host work is **27.4 ms over 297 calls (4% of the wall)** - consistent with the 2
 loops. Prefill is therefore 59% fused Linears at the device's efficiency (gate/up 1.49 TFLOP/s), 15%
 attention, 25% other kernels; there is no cheap host or batching lever.
 
-**What is left of the Gemma4 gap.** The gap to the reference is 105.0 ms (584.1 vs 479.08), down from
+**What is left of the Gemma4 gap.** The gap to the reference is 100.0 ms (579.0 vs 479.08), down from
 114.8 before the native GELU. Against the current classes:
 
 | class | ms | headroom measured | best case |
