@@ -181,6 +181,64 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   }
 }
 
+static void attn_headgroup4(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                            int i, int pos, int h0, int nh, int bh_kv) {
+  float sc[MAXG][4][CAP];
+  const float inv = 1.0f / 16.0f;
+  const int lastmax = pos + i + 3;
+  for (int j = 0; j <= lastmax; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    for (int t = 0; t < nh; t++) {
+      const float *q0 = q + ((size_t)(h0 + t) * TOK + (i + 0)) * D_;
+      const float *q1 = q + ((size_t)(h0 + t) * TOK + (i + 1)) * D_;
+      const float *q2 = q + ((size_t)(h0 + t) * TOK + (i + 2)) * D_;
+      const float *q3 = q + ((size_t)(h0 + t) * TOK + (i + 3)) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+        a2 = a2 + *(const F4 *)(q2 + d) * kv;
+        a3 = a3 + *(const F4 *)(q3 + d) * kv;
+      }
+      sc[t][0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[t][1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      sc[t][2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      sc[t][3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+    }
+  }
+  const float log2e = 1.4426950216293335f;
+  for (int qi = 0; qi < 4; qi++) {
+    const int last = pos + i + qi;
+    for (int t = 0; t < nh; t++) {
+      float *s = sc[t][qi];
+      float mx = s[0];
+      for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
+      float sum = 0.0f;
+      for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+      const float inv_sum = 1.0f / sum;
+      for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+      float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_;
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+        F4 b0 = (F4){0, 0, 0, 0}, b1 = (F4){0, 0, 0, 0}, b2 = (F4){0, 0, 0, 0}, b3 = (F4){0, 0, 0, 0};
+        for (int j = 0; j <= last; j++) {
+          const float p = s[j];
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 pv = (F4){p, p, p, p};
+          b0 = b0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+          b1 = b1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+          b2 = b2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+          b3 = b3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+        }
+        *(F4 *)(oi + d0)      = b0;
+        *(F4 *)(oi + d0 + 4)  = b1;
+        *(F4 *)(oi + d0 + 8)  = b2;
+        *(F4 *)(oi + d0 + 12) = b3;
+      }
+    }
+  }
+}
+
 static void rockchip_attn_part(void *args, int group) {
   float *out = *(float **)args;
   const float *q = *((const float **)args + 1);
@@ -195,7 +253,10 @@ static void rockchip_attn_part(void *args, int group) {
     const int h0 = bh_kv * (H_ / KVH_);
     int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
     if (a >= b) continue;
-    for (int i = 0; i < TOK; i++) attn_headgroup(out, q, k, v, i, pos, a, b - a, bh_kv);
+    for (int i = 0; i < TOK; i += 4) {
+      if (i + 3 < TOK) attn_headgroup4(out, q, k, v, i, pos, a, b - a, bh_kv);
+      else for (int kk = i; kk < TOK; kk++) attn_headgroup(out, q, k, v, kk, pos, a, b - a, bh_kv);
+    }
   }
 }
 

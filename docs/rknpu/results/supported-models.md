@@ -3656,9 +3656,15 @@ per layer (128 tokens): current 4.61 ms   tiled 3.72 ms   ratio 1.24x
 in-model class 93.4 -> 75.4 ms, prefill 579.0 -> 561.0 ms   (target 479.1)
 ```
 
-So the candidate is real - the first prefill lever here that did not shrink when built - but 1.24x is
-18 ms of gemma4's 100 ms gap and leaves the row at +17%. It is bitwise, so it can be gated with
-`parity_split.py` and would improve every model's prefill attention; it just does not close the row.
+**Wired and certified: gemma4's prefill row is now 559.3 ms, from 579.0.** The kernel is in
+`attn.c` (`attn_headgroup4` plus a four-token step in `rockchip_attn_part`, with the per-token path kept
+for the tail), `parity_split.py` still prints **`edecb43dfe32c17bc5f2c4782ba8642b`**, and the 3+3 reads
+**558.9 / 559.3 / 559.8 ms** TTFT, decode 11.293/11.297/11.311, zero clock drift, 259 submits/step,
+71.2-73.9 C. That is 19.7 ms (-3.4%) against the 18 ms the bench predicted, and it moves the row from
++20.9% to **+16.7%** against oNPU's 479.1 ms.
+
+The candidate was real - the first prefill lever here that did not shrink when built - but 1.24x is 18
+of gemma4's 100 ms gap, so the row stays behind.
 
 Two corrections to that candidate, both from reading the function rather than the curve:
 
