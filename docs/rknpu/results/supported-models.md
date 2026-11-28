@@ -3676,8 +3676,14 @@ source with the same bitwise gate:
 | 4 (shipped) | 3.73 | 1.24x | 75.5 | 561.1 |
 | 8 | 3.52 | **1.31x** | 71.2 | 556.8 |
 
-Both are bitwise (0 of 524288). Q=8 would buy another **2.5 ms (0.4%)** for a full parity + 3+3 cycle,
-so it is not worth a certification; the K-reuse lever is exhausted at ~19 ms of the 100.
+Both are bitwise (0 of 524288). Q=8 was then wired and certified anyway, and it beat the bench's
+prediction: parity still prints `edecb43dfe32c17bc5f2c4782ba8642b`, and the 3+3 reads
+**553.0 / 552.5 / 554.1 ms** (median 552.5) against Q=4's 559.3, i.e. **-6.8 ms** where the serial bench
+implied 2.5. Decode 11.302/11.315/11.341, zero clock drift, 259 submits/step, 71.2-74.8 C.
+
+So gemma4's prefill is **600.4 -> 552.5 ms** across the session (GELU 579.0, Q=4 tiling 559.3, Q=8
+552.5), all bitwise. The K-reuse lever accounts for ~27 ms of the 100 ms gap and now saturates - Q=16
+would be tested the same way but the array is 4x512 floats per query already.
 
 Two corrections to that candidate, both from reading the function rather than the curve:
 
