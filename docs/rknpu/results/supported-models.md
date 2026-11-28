@@ -3179,6 +3179,13 @@ table but **28.0 GB/s** when the same geometry is measured through the plan's ow
 table brackets every call in C, and on that model the instrumentation costs ~80 us per call (the same
 run's wall is 35.31 against the row's 25.66). Site rows are for shares, never for rates.
 
+**Segment launches are not the host cost either.** `MAX_CALLS_PER_SEG` is documented as "the minimum
+of the measured curve", so the obvious suspect was the 18 executor entries a token makes. Measured
+(`bench_segs.py`, one 128/63 run each, same argv): 1 call per segment - 1,117 segments - reads
+**45.91 tok/s** against 46.19 at 64. The whole span from 18 to 1,117 entries is **0.13 ms/token**, so a
+segment launch costs about 0.12 us and the current cap is harmless. Raising it is worthless; the
+residual ~1 ms is per-step scheduling, not per-launch dispatch.
+
 Closing any of these five therefore needs fewer or cheaper *host* operations per token - the
 reference's C `DecodeLoop`, which runs the whole plan in one C call - not a faster kernel. Kernel work
 has been ruled out per row, not by assumption.
