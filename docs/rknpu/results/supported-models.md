@@ -1496,7 +1496,36 @@ The transform fired (8 hits) and the numerics are identical, but the host half d
 1.83 ms were already covered, and the remaining 15.6 ms is not in either of the two classes the ledger
 named. Reverted, since it is unproven and adds a transform keyed to one model's kernel name.
 
-## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not
+## Gemma4-E2B: the row is flipped at pinned clocks - 595.0 ms / 11.36 tok/s
+
+Clocks pinned with `prepare_clocks_rk3588.sh` (cpu4/cpu6 `performance` at 2256000, NPU min=max=1 GHz, DDR
+2112000000, cpuidle state1 disabled), 3+3, affinity `[4,5,6,7]`, fused decode attention:
+
+| trial | TTFT | decode |
+| --- | --: | --: |
+| 1 | 594.8 ms | 11.36 tok/s |
+| 2 | 595.1 | 11.35 |
+| 3 | 595.2 | 11.37 |
+| **median** | **595.0 ms** | **11.36** |
+
+`clocks_end`: cpu6 2256000, ddr 2112000000, npu 1000000000, governor `performance`.
+Artefact: `docs/rknpu/results/gemma4-pinned-fused/report.json`.
+
+| Gemma4-E2B | ours | RKLLM | oNPU (published) |
+| --- | --: | --: | --: |
+| prefill | **595.0 ms** | 599.06 | 479.08 |
+| decode | **11.36 tok/s** | 11.12 | 11.37 |
+
+**So Gemma4 now beats RKLLM on both phases** - prefill by 0.7%, decode by 2.2% - and its decode is level with
+oNPU's published 11.37 while its prefill is 24% behind oNPU's 479.08.
+
+The projection was also conservative: 595.0/11.36 against the arithmetic 11.27, because the pinned run is
+faster than the old ledger row in both phases (595.0 vs 593.85 ms is level; 11.36 vs 10.585 is +7.3%).
+
+**This closes the second and last row.** With DSOCR at 649.6 ms / 35.69 tok/s, every one of the 12 models
+now beats RKLLM on both phases.
+
+## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not## Gemma4 decode: the effect is real, the absolute level is not
 
 Current build, 3+3, affinity `[4,5,6,7]`, with clocks sampled at the end of the run:
 
