@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Perplexity gate for changes that cannot be bitwise.
+
+Every numeric lever left in this tree - an fp32 KV cache, a reordered attention sum, a different
+cache format - changes the logits, so `parity_split.py` cannot gate it. The reference's own protocol
+for that case is a pre-declared perplexity ratio with a one-sided bound (its DSOCR path used
+PPL ratio 1.002935, upper bound 1.008282 over 2,048 targets from 64 disjoint prefixes). This is the
+same shape, small enough to run in a minute.
+
+Deterministic by construction: fixed token stream, chunked prefill, greedy next-token NLL. It prints
+the mean NLL in nats, the PPL, and a sha256 of the per-token NLL vector so two arms can be compared
+token by token rather than only by their means.
+
+  DEV=CPU HALF=1 .venv/bin/python extra/rockchip/ppl_gate.py <gguf> [--input tokens] [--chunk 128]
+                                                       [--max-tokens N] [--baseline PPL]
+"""
+from __future__ import annotations
+
+import argparse, hashlib, json, math, pathlib, sys
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import decode_measure  # noqa: E402,F401  pin the A76 cluster
+import thread_split  # noqa: E402
+thread_split.install()
+from tinygrad.llm.kernels import replay_c as RC  # noqa: E402
+RC.install()
+
+from tinygrad import Tensor  # noqa: E402
+import tinygrad.llm.model as M  # noqa: E402
+from tinygrad.uop.ops import UOp  # noqa: E402
+import npu_linear as NL  # noqa: E402
+
+TEXT = ("The history of the printing press begins with movable type in East Asia. By the fifteenth "
+        "century, metal type and oil-based ink made books cheap enough for ordinary readers, and the "
+        "resulting spread of literacy reshaped religion, science, and politics across Europe. Printers "
+        "set each page by hand, one letter at a time, and a single mistake could ruin an entire sheet. ")
+
+
+def load_tokens(path: pathlib.Path | None, want: int) -> np.ndarray:
+  if path is not None and path.exists():
+    try:                                   # fixtures are text token lists, not raw int32
+      txt = np.array([int(x) for x in path.read_text().split()], dtype=np.int32)
+      if txt.size >= 128: return txt[:want]
+    except (UnicodeDecodeError, ValueError):
+      pass
+    raw = np.fromfile(path, dtype=np.int32)
+    if raw.size >= 128 and raw.max() < 200000:
+      return raw[:want].astype(np.int32)
+  return np.array([1] * want, dtype=np.int32)   # caller replaces this with a tokenizer stream
+
+
+def main() -> int:
+  ap = argparse.ArgumentParser()
+  ap.add_argument("ckpt")
+  ap.add_argument("--input", type=pathlib.Path, default=None)
+  ap.add_argument("--chunk", type=int, default=128)
+  ap.add_argument("--max-tokens", type=int, default=1024)
+  ap.add_argument("--baseline", type=float, default=None, help="PPL to compare against")
+  ap.add_argument("--limit", type=float, default=0.005, help="pre-declared max PPL ratio")
+  ap.add_argument("--json-out", type=pathlib.Path, default=None)
+  args = ap.parse_args()
+
+  M.LOGITS_OUT = True         # pre-sampling logits, not the sampled token
+  model, _ = M.Transformer.from_gguf(args.ckpt, max_context=args.chunk + 8)
+  NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
+
+  toks = load_tokens(args.input, args.max_tokens)
+  if toks.size < args.chunk + 2 or np.all(toks == 1):
+    # no fixture: tokenize the fixed passage and repeat it, so the gate is still deterministic
+    from tinygrad.llm.gguf import gguf_parse
+    from tinygrad.llm.tokenizer import SimpleTokenizer
+    kv, _ = gguf_parse(args.ckpt)
+    try:
+      toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
+    except KeyError:
+      toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)], dtype=np.int32)
+
+  tp = Tensor([0.0])
+  nll, n_scored = [], 0
+  for start in range(0, toks.size - args.chunk - 1, args.chunk):
+    ids = Tensor(toks[start:start + args.chunk], dtype="int32").reshape(1, args.chunk)
+    # Full-vocabulary logits are needed here, and a plain `Transformer` has no path to them: its
+    # forward returns the sampled id, which is also why `parity_split.py` prints nbytes=4 for these
+    # models. Models that expose `.logits(ids, pos)` work; the rest need a greedy-token NLL instead
+    # (score the sampled id against the target), which is a weaker but runnable signal.
+    if hasattr(model, "logits"):
+      logits = model.logits(ids, start).realize().numpy().reshape(args.chunk, -1).astype(np.float64)
+    else:
+      print("no full-vocabulary logits for this model: add a logits path before using this gate")
+      return 2
+    tgt = toks[start + 1:start + args.chunk + 1]
+    m = logits.max(-1, keepdims=True)
+    lse = (m + np.log(np.exp(logits - m).sum(-1, keepdims=True))).squeeze(-1)
+    nll.extend((lse - logits[np.arange(args.chunk), tgt]).tolist())
+    n_scored += args.chunk
+
+  nll = np.array(nll)
+  ppl = float(math.exp(nll.mean()))
+  out = {"checkpoint": str(args.ckpt), "tokens_scored": n_scored, "mean_nll_nats": float(nll.mean()),
+         "ppl": ppl, "nll_sha256_16": hashlib.sha256(nll.astype(np.float32).tobytes()).hexdigest()[:16]}
+  print(json.dumps(out, indent=1))
+  if args.baseline is not None:
+    ratio = ppl / args.baseline
+    ok = ratio <= 1.0 + args.limit
+    print(f"PPL ratio vs baseline {args.baseline:.6f}: {ratio:.6f} (limit {1+args.limit:.6f}) -> "
+          f"{'PASS' if ok else 'FAIL'}")
+    out["ppl_ratio"] = ratio; out["verdict"] = "PASS" if ok else "FAIL"
+  if args.json_out:
+    args.json_out.parent.mkdir(parents=True, exist_ok=True)
+    args.json_out.write_text(json.dumps(out, indent=1))
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
