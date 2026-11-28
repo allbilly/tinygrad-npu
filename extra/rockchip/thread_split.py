@@ -166,6 +166,12 @@ THREAD_SPLIT: dict[str, int] = {
                            # val0 + (Lidx1<<7) + Lidx2, so splitting Lidx2 is exact. Same shape as the
                            # r_8_128_32_4 / r_16_128_32_4 entries. 7.59 ms over 28 calls.
   "r_8_128_128_4": 1,      # the same norm at depth 128; store val0 + (Lidx1<<7) + Lidx2. 3.75 ms.
+  # Gemma4's tanh-GELU, the two largest elementwise kernels in its prefill (120.2 ms in 20 calls and
+  # 37.6 ms in 15) once the SiLU/GELU bug was fixed. Sources in docs/rknpu/results/gemma4-src3/:
+  "E_524288_3": 0,         # single loop, alu0 = Lidx0*3, stores at alu0, +1, +2 - each iteration owns a
+                           # disjoint triple. Same rule as E_229376_3. 6.0 ms per call.
+  "E_128_1536_4": 0,       # Lidx0(128 rows) x Lidx1(1536), store at Lidx0*6144 + alu0, float4 - each row
+                           # owns a disjoint 6144-float block. 2.5 ms per call.
   # REJECTED by measurement: E_8_128_128_2 and E_8_128_256_2 (Gemma4 RoPE + KV store, 8 kv heads x 128
   # tokens, ring ((val0+Lidx1)&511)) are a valid partition - both stores are functions of Lidx1 and the
   # 512-row ring is injective over a 128-token block - but splitting them measured 599.5 ms against

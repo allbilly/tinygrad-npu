@@ -1,0 +1,65 @@
+typedef float float4 __attribute__((aligned(4),ext_vector_type(4)));
+void E_32_512_3_4(unsigned char* restrict args_40) {
+  unsigned long val0 = (*(((unsigned long*)(args_40))+0));
+  unsigned long val1 = (*(((unsigned long*)(args_40))+1));
+  unsigned long val2 = (*(((unsigned long*)(args_40))+2));
+  unsigned long val3 = (*(((unsigned long*)(args_40))+3));
+  unsigned long val4 = (*(((unsigned long*)(args_40))+4));
+  for (int Lidx0 = 0; Lidx0 < 32; Lidx0++) {
+    float4 val5 = (*((float4*)((((float*)(val3))+(Lidx0<<2)))));
+    for (int Lidx1 = 0; Lidx1 < 512; Lidx1++) {
+      int alu0 = (Lidx1*3);
+      int alu1 = ((Lidx0*6144)+alu0);
+      int alu2 = (alu1+1);
+      float val6 = (*(((float*)(val1))+alu2));
+      int alu3 = (alu1+1536);
+      float val7 = (*(((float*)(val1))+alu3));
+      int alu4 = (alu1+1537);
+      float val8 = (*(((float*)(val1))+alu4));
+      int alu5 = (alu1+1538);
+      float val9 = (*(((float*)(val1))+alu5));
+      int alu6 = (alu1+2);
+      float val10 = (*(((float*)(val1))+alu6));
+      int alu7 = (alu1+3072);
+      float val11 = (*(((float*)(val1))+alu7));
+      int alu8 = (alu1+3073);
+      float val12 = (*(((float*)(val1))+alu8));
+      int alu9 = (alu1+3074);
+      float val13 = (*(((float*)(val1))+alu9));
+      int alu10 = (alu1+4608);
+      float val14 = (*(((float*)(val1))+alu10));
+      int alu11 = (alu1+4609);
+      float val15 = (*(((float*)(val1))+alu11));
+      int alu12 = (alu1+4610);
+      float val16 = (*(((float*)(val1))+alu12));
+      float val17 = (*(((float*)(val1))+alu1));
+      float val18 = (*(((float*)(val2))+alu2));
+      float val19 = (*(((float*)(val2))+alu3));
+      float val20 = (*(((float*)(val2))+alu4));
+      float val21 = (*(((float*)(val2))+alu5));
+      float val22 = (*(((float*)(val2))+alu6));
+      float val23 = (*(((float*)(val2))+alu7));
+      float val24 = (*(((float*)(val2))+alu8));
+      float val25 = (*(((float*)(val2))+alu9));
+      float val26 = (*(((float*)(val2))+alu10));
+      float val27 = (*(((float*)(val2))+alu11));
+      float val28 = (*(((float*)(val2))+alu12));
+      float val29 = (*(((float*)(val2))+alu1));
+      float val30 = (*(((float*)(val4))+(alu0+1)));
+      float val31 = (*(((float*)(val4))+(alu0+2)));
+      float val32 = (*(((float*)(val4))+alu0));
+      *(((float*)(val0))+alu2) = (val6+((val18/val5[0])*val30));
+      *(((float*)(val0))+alu3) = (val7+((val19/val5[1])*val32));
+      *(((float*)(val0))+alu4) = (val8+((val20/val5[1])*val30));
+      *(((float*)(val0))+alu5) = (val9+((val21/val5[1])*val31));
+      *(((float*)(val0))+alu6) = (val10+((val22/val5[0])*val31));
+      *(((float*)(val0))+alu7) = (val11+((val23/val5[2])*val32));
+      *(((float*)(val0))+alu8) = (val12+((val24/val5[2])*val30));
+      *(((float*)(val0))+alu9) = (val13+((val25/val5[2])*val31));
+      *(((float*)(val0))+alu10) = (val14+((val26/val5[3])*val32));
+      *(((float*)(val0))+alu11) = (val15+((val27/val5[3])*val30));
+      *(((float*)(val0))+alu12) = (val16+((val28/val5[3])*val31));
+      *(((float*)(val0))+alu1) = (val17+((val29/val5[0])*val32));
+    }
+  }
+}
