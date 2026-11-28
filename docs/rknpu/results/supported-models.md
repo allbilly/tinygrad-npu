@@ -3287,9 +3287,25 @@ real kernel with no model load at TOK = 1/2/4/8 on Qwen3-0.6B's geometry (16/8/1
 | 8 | 3.838 | 65 us |
 
 The four-way split does engage at this geometry: serial reads 3.609 ms against 3.348 split, a 4x
-kernel speedup under the same ~3.33 ms of Python. At 64 us/layer the kernel is ~45% of the FMA-only
-bound for 4 heads x 128 keys x 128 dims per part (softmax and loads included), so there is no 2-4x
-left there either.
+kernel speedup under the same ~3.33 ms of Python.
+
+**And the QK dependency chain is not the limit.** `attn_headgroup` walks each key's dot with ONE F4
+accumulator (a 32-deep chain), while the PV loop below already keeps four. Unrolling over keys - two
+independent dots in flight, each keeping its own ascending-d order, so the result must be bitwise -
+measures (`bench_attn_unroll.py`, (16,8,128), cap 512, pos 200, 30 reps, ABBA):
+
+| keys in flight | bitwise | per layer current -> unrolled | ratio |
+| --: | :--: | --- | --: |
+| 2 | yes, 0 differ | 78.2 -> 71.5 us | 1.09x |
+| 2 (repeat) | yes | 72.0 -> 71.5 us | 1.01x |
+| 3 | yes | 79.0 -> 72.3 us | 1.09x |
+| 4 | yes | 71.5 -> 73.4 us | 0.98x |
+
+So it is bitwise but worth 1.01-1.09x, i.e. 0.01-0.19 ms/token over 28 layers - not a lever. The
+kernel runs at ~71.5 us for 4 heads x 201 keys x 64 F4 ops, i.e. **~3.1 cycles per float4 op**, which
+is what two fp16 loads plus a convert per FMA costs: it is load-bound, not chain-bound. Going faster
+needs a different cache format (fp32 or a wider fp16 vector), which changes numerics and would need a
+quality screen instead of the bitwise gate.
 
 The per-call fixed cost (~3.33 ms) is Python/dispatch that does not exist in-model, and the marginal
 cost settles at **64 us/query in-model too** (1.807 ms over 28 layers). The prefill kernel's ~21 us/query
