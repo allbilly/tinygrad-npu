@@ -3666,6 +3666,19 @@ for the tail), `parity_split.py` still prints **`edecb43dfe32c17bc5f2c4782ba8642
 The candidate was real - the first prefill lever here that did not shrink when built - but 1.24x is 18
 of gemma4's 100 ms gap, so the row stays behind.
 
+**Tiling saturates immediately: Q=8 is 1.31x against Q=4's 1.24x.** The bench is parameterised
+(`bench_attn_tile4.py <Q>`) and generates the kernel for any Q, so both were measured from the same
+source with the same bitwise gate:
+
+| Q | ms/layer | ratio | in-model attention | prefill |
+| --: | --: | --: | --: | --: |
+| 1 (per token) | 4.62 | 1.00x | 93.4 | 579.0 |
+| 4 (shipped) | 3.73 | 1.24x | 75.5 | 561.1 |
+| 8 | 3.52 | **1.31x** | 71.2 | 556.8 |
+
+Both are bitwise (0 of 524288). Q=8 would buy another **2.5 ms (0.4%)** for a full parity + 3+3 cycle,
+so it is not worth a certification; the K-reuse lever is exhausted at ~19 ms of the 100.
+
 Two corrections to that candidate, both from reading the function rather than the curve:
 
 1. **It is a rewrite, not a loop swap.** `attn_headgroup` (attn.c:140-183) keeps `float sc[MAXG][CAP]`
