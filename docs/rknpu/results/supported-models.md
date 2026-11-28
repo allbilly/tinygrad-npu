@@ -3344,7 +3344,18 @@ What would be needed is a different dependency structure - e.g. a two-batch pipe
 attention runs while layer i-1's FFN is on the device - which is a redesign of the forward, not a
 kernel or a flag.
 
-The concrete >=1.5x kernel candidate, if anyone builds one: `attn_headgroup` runs
+**And the hoisting kernel is built, bitwise, and worth 1.13x - not 1.50x.** Swapping the two inner
+loops of `attn_headgroup` so the K row is loaded and widened once per key instead of once per query
+head (`bench_attn_hoist.py`, (16,8,128), cap 512, pos 200, 30 reps, ABBA) is **bitwise identical (0 of
+2048 lanes differ) and 71.7 -> 63.4 us per layer = 1.13x**. In model that is attention 1.807 -> 1.598 ms
+and the step 25.66 -> 25.45 ms = **39.29 tok/s**, still 1.19 short of 40.48.
+
+So the attention path is closed by measurement, from both directions: the load-path change gives 1.15x
+(fp32 cache, standalone) and the structural hoist gives 1.13x (bitwise), while the row needs more than
+2x. The prediction of 1.50x assumed the load and widen were two thirds of the cost; they are nearer a
+third, because the compiler was already keeping the shared row in cache across the head loop.
+
+The earlier >=1.5x kernel candidate, for the record: `attn_headgroup` runs
 `for j { kj = k + ...; for t in nh { dot(q_t, kj) } }`, and the inner loop re-reads the same K row for
 every query head in the group even though those heads share a KV head (`nh = H_/KVH_ = 2` here). Hoisting
 the K/V load and the widen out of the `t` loop halves the loads and leaves every head's ascending-`d`
