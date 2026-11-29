@@ -3427,6 +3427,17 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+**The ratio gate runs and passes - too cleanly to trust.** With `KV_FP32=True` the PPL is
+**identical to the fp16 baseline to seven decimals** (ratio 1.000000 against 1732.7358, limit 1.005).
+Rounding K/V to fp16 versus keeping fp32 cannot leave a perplexity bit-identical, so in this path the
+fp32 arm is not changing the prefill computation at all - most likely the graph is not reaching
+`attn_native` for gemma4's shared-K/V blocks, so both arms run the same code. The pass is therefore
+vacuous and `KV_FP32` ships **off**.
+
+What would make it a real gate: confirm that the fp32 arm takes a different kernel path (count
+`rockchip_attn` calls and the cache dtype at run time), then require the PPL to move by a plausible
+amount rather than not at all. Until then the hand-off is untested, not validated.
+
 **And `LOGITS_ALL` itself is correct - eliminated by direct comparison.** Feeding the same 8 tokens, the
 full-sequence path's last row and a single-token forward at that position are **identical**
 (max|diff| 0.000e+00, same top-5 [4996, 2686, 101, 107, 908]). So the model side of the gate is clean:
