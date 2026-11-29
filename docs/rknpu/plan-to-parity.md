@@ -734,3 +734,44 @@ Three tinyllama reports on disk, and only one is the certified row:
 `pinned_table.py` maps `"tinyllama": "tinyllama-ktiles"`, and the certified band is 67.5-70.2 C. A swiglu gate run
 must compare `generated_ids` against **`tinyllama-ktiles/report.json`** and be certified in that band. `tinyllama-11b`
 is not the same arm - its ids differ at token 0 - so gating against it would fail for a reason unrelated to the change.
+
+## Swiglu fusion implemented (was: specified only)
+
+The dequantise now writes `silu(gate)*up` itself for a fused gate/up geometry at m=1, removing the separate
+`rockchip_swiglu_1_5632` launch (0.68 ms/token on tinyllama).
+
+How it is wired:
+- `_FusedKey.swiglu` + `_fused_plan(swiglu=)` + `_FusedInt8Plan.swiglu` (only honoured at m == 1), and the plan's
+  returned shape is `(rows, n/2)` in that case.
+- `SWIGLU_GEOM: set[(n, k)]` in `npu_linear`, populated by `prepare_linears` for any Linear with
+  `columns == 2 * tile and columns >= 4096` (which is what `fuse_linears` leaves behind), and honoured inside
+  `_fused_plan`, so no call site had to change.
+- The post-pass runs **after** every part has written its columns, so it needs no cross-part indexing - just
+  `out[i]` and `out[i+half]`. That sidesteps both traps recorded earlier (`j` vs `gcol`, and the unwritten up value).
+- It carries a scalar copy of `swiglu.c`'s exp2 polynomial (same constants, division not reciprocal, same
+  NaN/inf/-150 clamps) and `model.py` skips `_swiglu_gated` when `ffn_gateup.swiglu_fused` is set.
+
+First evidence (4-token run): `generated_ids` `[29871, 29896, 29900, 29900]` **identical** to
+`tinyllama-ktiles`, submits 89 (the head chain's -1, not this change - the removed kernel was CPU-side).
+
+**Scope note:** the geometry test also matches `qwen2-05b` (9728 = 2x4864) and `qwen3-06b` (6144 = 2x3072), so all
+three SiLU decode rows now run this path and each needs its own `generated_ids` gate and re-certification.
+
+## Swiglu fusion: implemented, gate passed, measured slower - reverted (M380)
+
+The fused post-pass worked exactly as designed: plan shape `(rows, n/2)`, the `rockchip_swiglu_1_5632` launch gone,
+`generated_ids` `[29871, 29896, 29900, 29900]` identical to `tinyllama-ktiles`, tree reverted afterwards.
+
+Certified 3+3, same 67.5-70.2 C band as the baseline:
+
+| arm | trials | median |
+| --- | --- | --: |
+| baseline (`tinyllama-ktiles`) | 26.5078 / 26.3753 / 26.4682 | 26.4682 |
+| fused | 26.2861 / 26.3515 / 26.4007 | **26.3515** |
+
+0 of 3 trials better, TTFT 237.3 vs 230.2 ms. The removed 0.68 ms was not exposed time: the separate swiglu kernel ran
+as a thread-split CPU kernel in its own slot, while the fused pass runs serially inside the C call and delays the next
+submit. So the "0.68 ms prize" measured from the timeline was a launch duration, not headroom.
+
+**This closes the swiglu route for tinyllama** (and by the same geometry, for qwen2-05b and qwen3-06b). The remaining
+non-submit column is attention and the `E_/r_` norm/residual kernels, which have not been ablated.
