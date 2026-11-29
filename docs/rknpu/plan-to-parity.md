@@ -59,15 +59,20 @@ expected to pay. Two attempts, both gated on ids:
 | arm | change | result |
 | -- | -- | -- |
 | `QK2` | two keys per QK iteration, bitwise | **0.9995 / 1.0011** - flat |
-| `QK16` | q pre-rounded to fp16, dot in H8 lanes | **segfault** on the first prefill |
+| `QK16` | q pre-rounded to fp16, dot in H8 lanes | segfault (static buffer) -> stack fix -> **1.0014**, PPL 12.6832 -> 11.4572 |
 
 `QK2` was flat for the reason every hoist here has been flat: the q vectors are L1-hot. Its first ABBA was also
 invalid - clearing `CG.to_program_cache` recompiled all ~380 prefill kernels, so every arm measured 9.5 s of
 compilation against a 574 ms prefill.
 
-`QK16` is the arm that could still pay, and it dies on a concrete bug: `static __fp16 qh[MAXG][8][CAP]` is shared
-by the four pool threads that run `attn_headgroup8`. The buffer has to be per-call (32 KB on the stack, beside the
-64 KB `sc`) or per-thread. Both flags ship False with the code wired.
+`QK16` died on a concrete bug - `static __fp16 qh[MAXG][8][CAP]` shared by the four pool threads that run
+`attn_headgroup8` - and the stack fix works: no crash, ids `[101,106,106,106]`, exit 0. It then measures
+**1.0014 (5/8)** over 8 valid pairs, i.e. nothing, while shifting PPL from **12.6832 to 11.4572** on 512 tokens.
+
+That shift is not a rounding-scale effect, so the arm is rejected rather than certified: no speed, and an
+unexplained 10% behavioural change (baseline reproducible to 4 decimals across two runs). Both flags ship False
+with the code wired, and gemma4 verified unchanged afterwards (571.27 ms, ids `[101,101,101,101]`).
+
 ## Inside the fused call, all three host classes are exposed - and each is already at its floor
 
 Certified bench, one process per arm, baseline bracketed at both ends (drift **+0.024 ms**):

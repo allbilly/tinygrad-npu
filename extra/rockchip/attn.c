@@ -308,7 +308,10 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
   /* Numerics-changing: q is rounded to fp16 once per call and the QK dot accumulates in fp16 H8
      lanes, which halves the register traffic of the fp32 form. The softmax and PV stay fp32. Gate is
      `ppl_gate` + ids, not bitwise (mistake.md M408). */
-  static __fp16 qh[MAXG][8][CAP];
+  /* Per-CALL, not static: `rockchip_attn_part` runs on four pool threads and a function-static
+     scratch buffer is shared by all of them (measured: segfault on the first prefill). 32-64 KB
+     beside `sc`'s 64 KB is well inside the pool's stacks. */
+  __fp16 qh[MAXG][8][CAP];
   for (int t = 0; t < nh; t++)
     for (int qi = 0; qi < 8; qi++)
       for (int d = 0; d < D_; d++) qh[t][qi][d] = (__fp16)q[((size_t)(h0 + t) * TOK + (i + qi)) * D_ + d];

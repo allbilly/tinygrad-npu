@@ -60,6 +60,9 @@ V_HOIST2 = False
 # Two keys per QK iteration in the prefill group kernel: bitwise, halves the q reloads.
 QK2 = False
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING: gate with ppl_gate.
+# Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
+# while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
+# on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
 QK16 = False
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),

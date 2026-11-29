@@ -24,6 +24,7 @@ from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
 import npu_linear as NL  # noqa: E402
 import attn_native as AN  # noqa: E402
+FLAG = sys.argv[3] if len(sys.argv) > 3 else 'QK2'
 
 CKPT = sys.argv[1]
 ROUNDS = int(sys.argv[2]) if len(sys.argv) > 2 else 3
@@ -36,7 +37,7 @@ PRE = Tensor(ids, dtype="int32").reshape(1, len(ids))
 def apply(on: bool) -> None:
   # Only the attention program: clearing CG.to_program_cache recompiles all ~380 prefill kernels and
   # made every arm measure compilation (9.5 s against a 574 ms prefill, all arms within 0.05%).
-  AN.QK2 = on
+  setattr(AN, FLAG, on)
   AN._PROGRAM.clear()
   model.prefill_jit.reset(); model.rollout_jit.reset()
 
@@ -56,8 +57,8 @@ for r in range(ROUNDS):
       print("settle failed", flush=True); sys.exit(2)
     apply(on); ms = prefill_ms()
     row.setdefault(name, []).append(ms)
-    print(f"round {r+1} {name} {'qk2 ' if on else 'base'} {ms:8.2f} ms", flush=True)
+    print(f"round {r+1} {name} {FLAG + ' ' if on else 'base '} {ms:8.2f} ms", flush=True)
   for a, b in zip(row["A"], row["B"]):
     ratios.append(b / a)
-print(f"\nvalid pairs {len(ratios)}/{2*ROUNDS}; ratios base/qk2 {[round(x,4) for x in ratios]}", flush=True)
-print(f"median {st.median(ratios):.4f}  qk2 faster {sum(x>1 for x in ratios)}/{len(ratios)}", flush=True)
+print(f"\nvalid pairs {len(ratios)}/{2*ROUNDS}; ratios base/{FLAG} {[round(x,4) for x in ratios]}", flush=True)
+print(f"median {st.median(ratios):.4f}  {FLAG} faster {sum(x>1 for x in ratios)}/{len(ratios)}", flush=True)
