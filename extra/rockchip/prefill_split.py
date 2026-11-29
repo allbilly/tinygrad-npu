@@ -39,6 +39,7 @@ def main() -> int:
   ap.add_argument("--prompt", type=int, default=128)
   ap.add_argument("--context", type=int, default=512)
   ap.add_argument("--gen", type=int, default=8)
+  ap.add_argument("--prefill-warm", type=int, default=2)
   ap.add_argument("--json-out", default=None)
   args = ap.parse_args()
 
@@ -71,6 +72,10 @@ def main() -> int:
             "quantise_ms": quant, "dequantise_ms": deq, "sync_ms": sync,
             "residual_ms": wall - submit - quant - deq - sync}
 
+  # The first prefill after model load also builds its plans inside the capture, which swamped the
+  # 2013 ms "prefill" measured earlier. Warm the prefill path itself, then measure.
+  for _ in range(args.prefill_warm):
+    model(pt, (vs.bind(0),), tp).realize()
   prefill = block(lambda: model(pt, (vs.bind(0),), tp).realize())
 
   pos = len(ids)

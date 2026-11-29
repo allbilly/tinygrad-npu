@@ -792,3 +792,27 @@ reference's attention is far worse (618 us/call under profiling), so this row is
 
 Next: the only row with no decomposition at all is `gemma4-e2b` (+15.4% prefill, 73.9 ms), so that is where the
 remaining effort goes.
+
+## gemma4-e2b prefill decomposition (first for this row)
+
+`prefill_split.py --prefill-warm 2` (the earlier attempt measured 2013 ms because the first prefill also built its
+plans inside the capture), 128-token prompt, 297 fused calls, 1137 tasks:
+
+| class | ms | share |
+| --- | --: | --: |
+| submit (ioctl) | 269.95 | 48.1% |
+| quantise | 22.96 | 4.1% |
+| dequantise | 49.31 | 8.8% |
+| cache syncs | 32.39 | 5.8% |
+| residual (CPU kernels + dispatch) | **186.55** | **33.2%** |
+| **wall** | **561.15** | |
+
+The certified prefill is 553.0 ms against oNPU's 479.1, so the gap is 73.9 ms and **52% of this row's prefill is not
+NPU time at all**. The three addressable CPU classes total 104.7 ms (dequantise 49.3 + syncs 32.4 + quantise 23.0),
+and the residual is another 186.6 ms of CPU kernels and dispatch.
+
+That is a different shape from the decode rows, where submit is 85-91%: gemma4's prefill moves 128 rows per Linear, so
+the dequantise writes 128x the data and the cache syncs follow it. Halving the activation traffic (fp32 -> fp16
+activations through the fused Linear) would touch ~105 ms of this table, more than the 73.9 ms gap.
+
+Decode, for completeness (87.1 ms wall, 282 calls): submit 77.88 (89.4%), dequantise 0.98, syncs 0.58, residual 7.04.
