@@ -89,6 +89,27 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## gemma4's prefill host is one class: attention, at 46% of the CPU's fp32 peak
+
+`census_model.py --phase prefill`, per-call timings (`--segs 1`), 982 calls:
+
+| class | calls | ms | ms/call |
+| -- | --: | --: | --: |
+| `rockchip_attn_128_512` | 35 | **71.1** | 2.03 |
+| `E_524288_3` | 20 | 30.5 | 1.53 |
+| `rockchip_gelu_128_6144` | 15 | 17.4 | 1.16 |
+| `E_32_512_3_4` | 175 | 15.6 | 0.09 |
+| `r_128_384_4` | 175 | 10.2 | 0.06 |
+| `E_32_35_8_8_4_4` | 1 | 8.3 | 8.32 |
+| `E_8_128_128_2` | 28 | 7.5 | 0.27 |
+| named total | | **180.4** | |
+| wall / submit / non-submit | | 572.0 / 286.9 / **285.1** | |
+
+So the 130 ms that looked unattributed is the quantise/dequantise/sync inside the fused calls plus the elementwise
+tail; the largest single line is attention at **71.1 ms**, which is the 73.9 ms gap in one class. It moves 4.73
+GFLOP of causal QK+PV at 16 heads and D=256 over 35 layers in 71.1 ms = **66.6 GFLOP/s, 46% of the 4x A76 fp32
+peak (144 GFLOP/s)**. The remaining 2x is not reachable bitwise: each dot product is already four independent lane
+partial sums, so eight lanes would change the summation order - the same wall qwen3-06b's attention hits.
 ## The INT8 body is identical to the reference's, so gemma4's gap is host
 
 `~/tinygrad`'s `rockchip_int8.int8_body` and our `_int8_matmul_body` at `(128,4096,1536)`:
