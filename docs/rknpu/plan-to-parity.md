@@ -469,3 +469,34 @@ The comparison that survives: ours makes **24 fewer submits** and pays **1.27 ms
 named CPU kernels + 0.32 ms of glue**, and still loses 0.89 ms/token. So the deficit is not submit count, not kernel
 width, and not Python glue - it is the **1.65 ms of in-call dispatch plus the 1.46 ms of CPU kernels**, against a
 reference that runs its whole token inside one C frame with its CPU attention inside that frame.
+
+## The decode graph does NOT run through the replay C path - that is the 1.65 ms
+
+Measured `replay_c`'s own counters across 63 decode tokens (`host_split.py`, `host_split2.json`):
+
+```
+segs       0.0   per token
+c_ms       0.0
+py_ms      0.0
+arr_ms     0.0
+calls_c    0.0
+exec_ms   20.6
+```
+
+Zero segments, zero C-side time. With the fused INT8 Linear installed, every Linear is its own CPUProgram and the
+decode step is ~270 separate executor dispatches (97 fused Linears + 171 `E_*`/`r_*` + attention + swiglu + argmax),
+not one replay frame.
+
+That is the structural difference from the reference: its `scalar_decode_loop` runs the whole token inside one C
+function whose kernel addresses are baked in, so it has **one** Python->C transition per token while we have ~270.
+The 1.65 ms of in-call dispatch measured in the residual is this, and it is the only remaining lever large enough to
+close 0.544 ms with margin.
+
+**What this rules out, measured:** submit count (we have 24 fewer and lose), kernel width (our wide kernels are at
+93-96% of the 31.3 GB/s ceiling), Python glue outside the call (0.315 ms), and the logits path (argmax is native,
+0.13 ms).
+
+**What it requires:** make the decode graph one `replay_c` segment (it currently emits none) so the whole token is one
+C call. `replay_c` already emits `((void(*)(void*))addr)(a)` with the arguments packed in C - the gap is that the
+fused Linear bypasses it, so the port has to wrap the fused-Linear call as a replay-callable kernel rather than
+reimplementing it.
