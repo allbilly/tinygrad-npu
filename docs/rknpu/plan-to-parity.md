@@ -644,3 +644,21 @@ like every other kernel.
 **So tinyllama has no kernel headroom at all.** Its step is 37.5 ms = submit 34.12 (90.9%) + non-submit 3.4 ms
 (attention 1.10, swiglu 0.68, `E_/r_` 0.77, argmax 0.12, quant+dequant+sync 0.79). Its 0.80 ms gap can only come
 from that non-submit column, and the largest two items there are attention (1.10) and swiglu (0.68).
+
+## Scoping the swiglu fusion for tinyllama decode: the existing kernel does not cover this shape
+
+`pack_ffn_tail.py` is the bit-exact fused silu(gate)*up kernel, and it is the natural tool for tinyllama's measured
+0.68 ms swiglu launch. It does **not** cover the decode case as it stands:
+
+| requirement | prototype |
+| --- | --- |
+| m = 1 (decode) | `time_pack.py` only exercises `(64, 9216)` and `(128, 9216)`; no m=1 path |
+| plane parts for the geometry | `parts = ((0,864),(864,864),(1728,832)) if n == 2560 else ((0, n),)` - only n=2560 is split correctly |
+| tinyllama gate/up | n = **11264** (gate 5632 + up 5632) in one shallow Linear, width 5632 per half |
+
+So the 0.68 ms is real and addressable, but the fusion needs a decode-shaped variant: m=1, n=11264, with the gate and up
+halves' plane layout taken from the plan that actually runs (the dequantise emitter's `parts` for that geometry), not
+from the prototype's baked table.
+
+Gate on `generated_ids` against the certified tinyllama run, then a 3+3 in the 68-70 C band, and only point
+`pinned_table.py` at it if decode exceeds 27.04 tok/s.
