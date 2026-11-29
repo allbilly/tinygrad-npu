@@ -4868,3 +4868,32 @@ concatenated scales - plus the caller that selects the merged plan for `m == 1 a
 That is why this has not been started in a turn that also requires `parity_split`, `fused_breakdown`
 (127 -> 103) and a 3+3: the change spans the runtime's submit geometry, where a partially-verified edit
 is the documented way this board wedges.
+
+## Per-kernel decomposition of a decode step (our tree only)
+
+`CALL_TRACE` at one op per segment, `qwen3-06b`, pos 160, 128-token prompt. Absolute values are
+inflated by the instrumentation - shares are the result, per the rule for site tables.
+
+| kernel | ms | share | calls | per call | weight MB | GB/s |
+| --- | --: | --: | --: | --: | --: | --: |
+| `rockchip_linear_1_6144_1024` (gate/up) | 6.37 | 25.1% | 28 | 227 us | 176 | 27.6 |
+| `rockchip_linear_1_24384_1024` (head) | 4.94 | 19.4% | 6 | 823 us | 146 | 29.6 |
+| `rockchip_linear_1_4096_1024` (qkv) | 4.43 | 17.4% | 28 | 158 us | 117 | 26.5 |
+| `rockchip_linear_1_1024_3072` (down) | 3.48 | 13.7% | 28 | 124 us | 88 | 25.3 |
+| `rockchip_linear_1_1024_2048` (o) | 2.57 | 10.1% | 28 | 92 us | 59 | **22.9** |
+| `rockchip_attn_1_512` | 1.84 | 7.2% | 28 | 66 us | - | - |
+| `rockchip_swiglu_1_3072` | 0.43 | 1.7% | 28 | 15 us | - | - |
+| `E_256_4` (rmsnorm apply) | 0.32 | 1.3% | 86 | 4 us | - | - |
+| `E_16_64_2` | 0.24 | 0.9% | 28 | 9 us | - | - |
+| `rockchip_linear_1_5632_1024` (head tail) | 0.21 | 0.8% | 1 | 210 us | 6 | 27.4 |
+
+**85.7% of the step is the five Linear families**, all device-bound; the head alone is 19.4% over just
+6 calls, and it is already at **29.6 GB/s = 95% of the 31.3 ceiling**. The worst rate in the model is
+the `o` projection at **22.9 GB/s**: at 92 us/call against 67 us of pure bytes it pays ~25 us of
+per-submit fixed cost, i.e. **27% of its own time**. Summed over the five families the fixed cost is
+~3.0 ms of the 21.1 ms device budget, consistent with 119 submits x 21 us = 2.5 ms.
+
+One inefficiency this exposes and that no one has measured: `n=1024` does not split evenly over
+`3 x 32` (1024/3 = 341.3 -> parts rounded to 352, i.e. 3.1% of the columns are padding). `strings`:
+`o` and `down` are both n=1024, together 6.05 ms of the step, so 3.1% of them is ~0.19 ms - the same
+order as the head chain, and a `cores=2` arm (1024/2 = 512 exactly) would test it with no new emit path.
