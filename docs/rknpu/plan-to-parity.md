@@ -395,3 +395,30 @@ The submit count matching exactly at 8152 is the strongest evidence that this is
 | of which per-submit (103 vs 127 x 21 us) | 2.16 ms | 2.67 ms | -0.51 ms |
 | of which host / per-token round-trip | **2.8 ms** | **~0** | **+2.8 ms** |
 | prefill TTFT | 136.9 ms | 103.30 ms | **+33.6 ms** |
+
+## The DecodeLoop premise is wrong for this tree: the Python glue is 0.31 ms/token
+
+Measured the certified qwen2-05b decode loop by phase (`extra/rockchip/host_split.py`,
+`docs/rknpu/results/qwen2-05b-host/host_split.json`, 63 tokens, 8 warm-ups, median):
+
+| phase | median ms | p10 | p90 |
+| --- | --: | --: | --: |
+| `item_prev` (read previous token) | 0.071 | 0.069 | 0.084 |
+| `embd` (gather row) | 0.000 | 0.000 | 0.001 |
+| **`call`** (`model(...)` -> TinyJit) | **20.954** | 20.804 | 21.533 |
+| `realize` | 0.026 | 0.025 | 0.029 |
+| `item_new` (read this token) | 0.218 | 0.212 | 0.228 |
+| step | 21.274 | 21.121 | 21.849 |
+
+Everything is inside `model(...)`. The glue a C decode loop would remove - reading the token, the
+`.realize()` hop, reading it back - is **0.315 ms/token**, not 2.8. The rest of the "host" column is
+inside the captured call: the CPU kernels (attention, norms, swiglu, embedding, argmax) that run
+between NPU submits, plus the TinyJit dispatch.
+
+**This retires the DecodeLoop as the plan's main lever for `qwen2-05b`** (and by the same measurement,
+for the other decode rows). It was sized at 2.3 ms by subtracting attention from the host column;
+the direct measurement says the removable part is 0.3 ms. The 0.138 ms logits+argmax figure was
+right about the order of magnitude and the 2.3 ms figure was wrong.
+
+The real split needs the fused Linear's own counters, which `prefill_split.py` reads per phase
+(`fused_stats`: submit / quantise / dequantise / sync) for both prefill and decode.
