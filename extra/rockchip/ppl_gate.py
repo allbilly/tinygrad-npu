@@ -51,6 +51,44 @@ TEXT = ("The history of the printing press begins with movable type in East Asia
         "set each page by hand, one letter at a time, and a single mistake could ruin an entire sheet. ")
 
 
+def bpe_encode(text: str, tokens: list[str], merges: list[str], want: int,
+               add_space_prefix: bool = True) -> np.ndarray:
+  """SentencePiece merge-BPE over the file's own rules: repeatedly apply the lowest-rank pair.
+
+  Gemma4's GGUF carries 514,906 merges but a single placeholder score (-1000.0), so a unigram Viterbi
+  over the scores is arbitrary. The canonical segmentation is defined by the merge table, which is what
+  this applies: start from characters (with `\u2581` standing for a space), then merge the adjacent
+  pair with the smallest rank until no pair is ranked.
+  """
+  rank = {}
+  for i, m in enumerate(merges):
+    a, _, b = m.rpartition(" ")
+    if a and b and (a, b) not in rank:
+      rank[(a, b)] = i
+  vocab = {t: i for i, t in enumerate(tokens)}
+  unk = vocab.get("<unk>", 0)
+  out: list[int] = []
+  src = ("\u2581" if add_space_prefix else "") + text.replace(" ", "\u2581")
+  # split on newlines/tabs so a whole passage is not one symbol run
+  for para in src.replace("\t", "\t\n").split("\n"):
+    if not para:
+      out.append(vocab.get("\u2581", unk)); continue
+    syms = list(para)
+    while len(syms) > 1:
+      best, at = None, -1
+      for k in range(len(syms) - 1):
+        r = rank.get((syms[k], syms[k + 1]))
+        if r is not None and (best is None or r < best):
+          best, at = r, k
+      if at < 0:
+        break
+      syms[at:at + 2] = [syms[at] + syms[at + 1]]
+    out.extend(vocab.get(sym, unk) for sym in syms)
+    if len(out) >= want:
+      break
+  return np.array(out[:want], dtype=np.int32)
+
+
 def spm_encode(text: str, tokens: list[str], scores: list[float] | None, want: int) -> np.ndarray:
   """SentencePiece Viterbi over the file's own vocabulary (scores), with byte fallback.
 
@@ -132,10 +170,11 @@ def main() -> int:
       try:
         toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
       except Exception:
-        toks = spm_encode(TEXT * 8, kv["tokenizer.ggml.tokens"],
-                          kv.get("tokenizer.ggml.scores"), args.max_tokens)
-        print(f"[ppl_gate] SentencePiece greedy encode over {len(kv['tokenizer.ggml.tokens'])} tokens",
-              flush=True)
+        toks = bpe_encode(TEXT * 8, kv["tokenizer.ggml.tokens"], kv["tokenizer.ggml.merges"],
+                          args.max_tokens,
+                          bool(kv.get("tokenizer.ggml.add_space_prefix", True)))
+        print(f"[ppl_gate] merge-BPE over {len(kv['tokenizer.ggml.merges'])} rules and "
+              f"{len(kv['tokenizer.ggml.tokens'])} tokens", flush=True)
         if toks.size < args.chunk + 2:
           # last resort: synthetic ids are random tokens for any vocabulary, never a baseline
           toks = np.array([1] + [((i * 37 + 11) % 1000) + 2 for i in range(args.max_tokens - 1)],
