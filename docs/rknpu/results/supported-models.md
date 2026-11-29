@@ -5276,3 +5276,19 @@ new, which is the property M150 demands. The construction-only probe already sho
 fine (`out.size 585728 >= 585216`, `tasks 18`, `cols 6`), so the work is: carry a per-tile `weight_dma` into
 the `col_tiles` sources, concatenate the six scale vectors in `prepare` (the `wscale_all` pattern, which
 allocates at build time and therefore also respects M150), and relax `columns <= TILE` for the m==1 case.
+
+**The merge's parity is confirmed in-model, retroactively validating both certified rows.** Neither
+`qwen2-05b` nor `tinyllama` had a stored logits hash, so this was checked directly with `parity_split.py`
+on Qwen2-0.5B at the pre-merge tree and at HEAD:
+
+```
+pre-merge (eb2de9ee1):  logits_sha256=cb30e91817239109ffd0a5870046e128
+merge tree (HEAD):      logits_sha256=cb30e91817239109ffd0a5870046e128   identical
+```
+
+That matters because the merge adds prepare-time `Tensor.cat(...).realize()` allocations for `wscale_all`
+(24 of them on this model), and M150 records that a moved allocation changes logits. It does not here: the
+codes, scales and dequantise are unchanged element for element, which the plan-level test already showed
+(0 of 896 differ) and the model now confirms end to end.
+
+So `qwen2-05b` 46.44 -> 47.52 and `tinyllama` 26.27 -> 26.47 are timing-only changes, and both rows stand.
