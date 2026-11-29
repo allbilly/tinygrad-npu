@@ -887,3 +887,28 @@ numerics-sensitive change (tie-breaking must stay lowest-index), which is why it
 quick timing run. Even at 65 us it leaves ~85 us short, so this row needs one more small item beside it - the
 `E_16_64_2` / `E_8_64_2_2` / `r_16_32_4` / `r_8_32_4` rope+qk-norm cluster is 0.88 ms and is the only other CPU class
 of the right size.
+
+## tinyllama's submit floor is 89, and the reason the reference can go lower
+
+`89 = 22 layers x 4 Linears + 1 head`. Inside a layer the four are strictly dependent (qkv -> attention -> o; gate/up
+-> silu -> down), and the head is already one chained submit, so **89 is the floor for this architecture** - there is no
+pair inside a layer that can share a submit.
+
+The reference's 24-submit prefill (one per layer) is only possible because its swiglu never returns to the host: its
+`rockchip_int8_swiglu_pack` does **dequantise + silu + quantise** in one kernel (the same description `bench_swiglu_vec`
+gives it: 1.10 ms/call for 128x6144), so the down projection's payload is produced without a CPU boundary and the
+layer's tasks can chain on the device.
+
+Our tree crosses the CPU for swiglu, which forces a submit boundary between gate/up and down. That boundary is worth
+**22 submits x 21 us = 0.46 ms** of tinyllama's 0.80 ms gap - and it is the only remaining item on that row that is
+large enough.
+
+Two ways to get it, both real changes:
+1. `pack_ffn_tail.py` already emits dequant+silu+quantise and writes a down payload; wire it as the FFN-tail kernel and
+   have the down plan run with its pre-supplied payload (`params[9] = skip_quantise` already exists). That removes the
+   CPU round-trip and one kernel launch, but the submit boundary stays unless the pack itself is a device task.
+2. Move the pack onto the NPU as a chained task, which is what the reference does - a much larger change.
+
+So delta 1 alone buys ~1 launch + the fp32 round-trip (measured earlier at 0.68 ms launch for the swiglu *alone*, but
+M380 showed that folding it into the dequantise serialised it and lost; a standalone pack kernel is the different arm
+that has not been tried).
