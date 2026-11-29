@@ -89,6 +89,17 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## The attention loads are not the attention cost
+
+The `nh==2` V hoist — one V load per key feeding both heads that share a KV head — renders behind
+`RK_F16 && RK_VHOIST2` (source shas `ac0698e5` / `28ddad53`), is bitwise (certified ids unchanged), and measures
+**0.9989 (3/8)** decode, 1.0015 (5/8) TTFT over 8 valid pairs.
+
+Together with the K hoist (M388), the `nh==8` V hoist (M392) and the 4-wide softmax (M396), that is every
+structural rewrite of this kernel measured and flat: the loads are L1/L2-hot and the exp is negligible. What is left
+inside the 0.7-0.9 ms is the arithmetic itself — the per-key `(__fp16)s[j]` broadcast and the fp16 H8 multiply-add
+chain — and that cannot be reordered without changing the summation order, i.e. without leaving bitwise.
+
 ## Attention is 0.7-0.9 ms in model, and the replay was never inactive
 
 Two corrections that re-open the last lever and close a wrong conclusion.

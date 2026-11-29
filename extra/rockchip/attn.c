@@ -229,6 +229,34 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
   }
+#if RK_F16 && RK_VHOIST2
+  if (nh == 2) {
+    /* Two query heads share this KV head: load each V vector ONCE per key and feed both heads'
+       accumulators, instead of walking the keys twice. Same per-head accumulations in the same j
+       order, so it is bitwise against the per-head PV_NEW. */
+    for (int d0 = 0; d0 < D_; d0 += 16) {
+      H8 b0[2], b1[2];
+      for (int t = 0; t < 2; t++) { b0[t] = (H8){0,0,0,0,0,0,0,0}; b1[t] = (H8){0,0,0,0,0,0,0,0}; }
+      for (int j = 0; j <= last; j++) {
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const H8 v0 = *(const H8 *)(vj), v1 = *(const H8 *)(vj + 8);
+        for (int t = 0; t < 2; t++) {
+          const __fp16 p16 = (__fp16)sc[t][j];
+          const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+          b0[t] = b0[t] + pv * v0;
+          b1[t] = b1[t] + pv * v1;
+        }
+      }
+      for (int t = 0; t < 2; t++) {
+        float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_ + d0;
+        *(F4 *)(oi)     = (F4){b0[t][0], b0[t][1], b0[t][2], b0[t][3]};
+        *(F4 *)(oi + 4) = (F4){b0[t][4], b0[t][5], b0[t][6], b0[t][7]};
+        *(F4 *)(oi + 8) = (F4){b1[t][0], b1[t][1], b1[t][2], b1[t][3]};
+        *(F4 *)(oi + 12)= (F4){b1[t][4], b1[t][5], b1[t][6], b1[t][7]};
+      }
+    }
+  } else
+#endif
 #if RK_VHOIST
   if (nh == 8) {
     /* V hoisted across the eight query heads: one V load per key for all eight instead of eight
