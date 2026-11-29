@@ -3791,6 +3791,16 @@ updates 4-8 query accumulators at a time would cut the QK half's K traffic by th
 half is where the D=256 dots live. That is the concrete, unbuilt candidate: it is a restructure of
 `attn_headgroup` (and of the `for i` loop in `rockchip_attn_part`), not a flag.
 
+**The tiling also moved a second row that was never re-run: qwen3-06b's prefill went from 196.9 to
+181.84 ms.** Its artefact predated the wiring, so its parity gate was re-run at the shipped Q=8 kernel
+(`cb30e91817239109...` unchanged) and the 3+3 reads **181.8 / 181.3 / 182.0 ms** TTFT and 38.87/38.86/
+38.82 tok/s decode, band 67.5-70.2 C, zero drift, 259 submits/step. Against oNPU 184.83 that column
+goes from **+6.6% behind to 1.6% ahead**; decode stays 4.0% behind, so the row is still not on par but
+its prefill is now on the right side.
+
+That is the general lesson for the remaining table: every pinned row whose artefact predates the tiling
+understates its prefill, because `attn_headgroup8` is now the shipped kernel for all of them.
+
 **And it is built: Q=4 query tiling is bitwise and 1.24x.** `bench_attn_tile4.py` compiles the real
 `attn.c` text and a variant that walks the keys once for four tokens, keeping each token's ascending-d
 dot and its softmax/PV stages verbatim (`bench_attn_tile4.py`; (16,4,256), cap 512, TOK 128, pos 0):
