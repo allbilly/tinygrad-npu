@@ -318,7 +318,10 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
   const float inv = 1.0f / 16.0f;
   const int lastmax = pos + i + 7;
-#if RK_QK44
+#if RK_SKIPQK8
+  /* attribution only: leave the score row zero, so QK contributes nothing */
+  for (int t = 0; t < nh; t++) for (int qi = 0; qi < 8; qi++) for (int j = 0; j <= lastmax; j++) sc[t][qi][j] = 0.0f;
+#elif RK_QK44
   /* Four queries x four keys per block, fully unrolled so all 16 accumulators live in registers.
      Per d step that is 4 q loads + 4 k loads for 16 FMAs (1.5 ops/FMA against 2.1), and each q
      vector is re-read 4x fewer times. Every accumulator still sums d ascending with the same four
@@ -512,13 +515,22 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
     const int last = pos + i + qi;
     for (int t = 0; t < nh; t++) {
       float *s = sc[t][qi];
+#if !RK_SKIPSM8
       float mx = s[0];
       for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
       float sum = 0.0f;
       for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
       const float inv_sum = 1.0f / sum;
       for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+#else
+      (void)log2e;   /* attribution only: PV then consumes raw scores */
+#endif
       float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_;
+#if RK_SKIPPV8
+      (void)oi;   /* attribution only: no PV accumulation, the output keeps whatever it had */
+#elif RK_PVHOIST8
+      (void)oi;   /* done once for all eight queries below */
+#else
       for (int d0 = 0; d0 < D_; d0 += 16) {
         F4 b0 = (F4){0, 0, 0, 0}, b1 = (F4){0, 0, 0, 0}, b2 = (F4){0, 0, 0, 0}, b3 = (F4){0, 0, 0, 0};
         for (int j = 0; j <= last; j++) {
@@ -535,8 +547,31 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
         *(F4 *)(oi + d0 + 8)  = b2;
         *(F4 *)(oi + d0 + 12) = b3;
       }
+#endif
     }
   }
+#if RK_PVHOIST8
+  /* PV hoisted across the eight queries: one V load and one widen per key per 4-lane block instead of
+     eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.
+     Measured: PV was 46.2 ms of this kernel's 69.5 ms exposed (M419). */
+  for (int t = 0; t < nh; t++) {
+    for (int d0 = 0; d0 < D_; d0 += 4) {
+      F4 a[8];
+      for (int qi = 0; qi < 8; qi++) a[qi] = (F4){0, 0, 0, 0};
+      for (int j = 0; j <= (pos + i + 7); j++) {
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+        for (int qi = 0; qi < 8; qi++) {
+          if (j > pos + i + qi) continue;   /* later queries have a larger causal bound */
+          const float p = sc[t][qi][j];
+          a[qi] = a[qi] + (F4){p, p, p, p} * vv;
+        }
+      }
+      for (int qi = 0; qi < 8; qi++)
+        *(F4 *)(out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0) = a[qi];
+    }
+  }
+#endif
 }
 
 static void rockchip_attn_part(void *args, int group) {

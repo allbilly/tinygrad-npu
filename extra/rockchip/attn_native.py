@@ -66,6 +66,10 @@ QK2 = False
 # 70.2 C the arms read 576.01 / 574.75 / 576.87 / 564.94 ms, i.e. an 11.07 ms drift bracket and an effect inside
 # it - the kernel is not load-bound in practice either.
 QK44 = False
+# Attribution only: "qk"/"sm"/"pv" stubs one phase of attn_headgroup8 (prefill). Results are garbage.
+ATTN8_PHASE = None
+# Prefill PV hoisted across the 8 queries: bitwise, one V load per key per 4-lane block.
+PVHOIST8 = True
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
 # while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
 # on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
@@ -173,6 +177,11 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # `RK_VHOIST2` into `02`, which is zero - the arm silently never fired (verified by source hash).
   body = body.replace("RK_NOATTN8", "1" if NOATTN8 else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")
+  # Phase stubs for the prefill kernel's attribution (M417/M419); no-op unless a probe sets ATTN8_PHASE.
+  body = body.replace("RK_SKIPQK8", "1" if ATTN8_PHASE == "qk" else "0")
+  body = body.replace("RK_SKIPSM8", "1" if ATTN8_PHASE == "sm" else "0")
+  body = body.replace("RK_SKIPPV8", "1" if ATTN8_PHASE == "pv" else "0")
+  body = body.replace("RK_PVHOIST8", "1" if PVHOIST8 else "0")
   body = body.replace("RK_QK16", "1" if QK16 else "0")
   body = body.replace("RK_QK2", "1" if QK2 else "0")
   body = body.replace("RK_VHOIST2", "1" if V_HOIST2 else "0")

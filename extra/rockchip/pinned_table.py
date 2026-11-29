@@ -45,7 +45,7 @@ SRC = {
   "qwen3-06b": "qwen3-06b-normfuse-d",
   "qwen2-05b": "qwen2-05b-headchain-cert",
   "tinyllama": "tinyllama-ktiles",
-  "gemma4-e2b": "gemma4-tile8",
+  "gemma4-e2b": "gemma4-pvhoist-cert",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
 }

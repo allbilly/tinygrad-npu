@@ -216,6 +216,26 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## Phase split, then the first prefill gain: PV hoisted across the eight queries
+
+In-model phase stubs on `attn_headgroup8` at m=128 (bracket drift 1.25 ms):
+
+| arm | TTFT ms | phase |
+| -- | --: | --: |
+| base | 574.29 | - |
+| no QK | 550.39 | **QK 23.3** |
+| no softmax | 561.04 | **softmax 12.6** |
+| no PV | 527.52 | **PV 46.2** |
+| base | 573.04 | - |
+
+PV dominates, and it was re-reading and re-widening V for each of the eight queries. One load per key per 4-lane
+block feeding eight accumulators is bitwise and measures 570.31 / **559.38** / **561.51** / 574.68 ms - both hoisted
+arms below both baselines, **-12.05 ms paired** against a 4.37 ms drift.
+
+Certified 3+3: **552.01 ms** (551.87 / 552.89 / 552.01, spread 0.2%), ids `[101,101,101]`, 297 submits. The row
+moves 553.0 -> **552.0 ms** prefill and its decode cell now reads 11.4597 against oNPU's 11.37 - **the row's decode
+column is ahead**. Only the prefill 12 ms is attributable; the same kernel is prefill-only (`TOK>=8`), so the
+decode cell is a fresh measurement of unchanged code (`mistake.md` M419, M420).
 ## The prefill QK does not respond to load blocking either - and its drift is 11 ms
 
 Four queries x four keys, fully unrolled so all 16 accumulators are registers (the dynamic-indexed first version

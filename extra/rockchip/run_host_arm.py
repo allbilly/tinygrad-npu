@@ -28,6 +28,12 @@ elif arm == "qk44":
   AN.QK44 = True
 elif arm == "qk44off":
   AN.QK44 = False
+elif arm in ("p8qk", "p8sm", "p8pv"):
+  AN.ATTN8_PHASE = arm[2:]
+elif arm == "pvh":
+  AN.PVHOIST8 = True
+elif arm == "pvhoff":
+  AN.PVHOIST8 = False
 from bench_llm import main
 if "--npu" not in sys.argv:
   sys.exit("requires --npu")
