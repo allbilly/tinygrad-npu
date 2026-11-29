@@ -5059,3 +5059,27 @@ plane pool returns a buffer for `(1, 896, 2)` at all. That is a two-line print, 
 
 Device state after every arm: smoke `max_abs_err=0.0000`, no orphans, no lock holder - these are
 host-side segfaults in the emitted C, not NPU faults.
+
+**Fourth refutation: the plane buffers are large enough, so it is not the `out` binding either.**
+Measured without the k2 patch (plane_slots is reachable directly through `_fused_plan`):
+
+| plane_slots | `out.size` | required `rows*n*4*slots` | verdict |
+| --: | --: | --: | --- |
+| 1 | 4096 | 3584 | OK |
+| 2 | 8192 | 7168 | OK |
+| - | `payload.size` 8192 | header + row*stride = 4928 | OK |
+
+So the pointer is valid and the first write in the minimal dequantise cannot be what faults.
+
+**The method has to change.** Five turns have produced four refuted theories (parts overrun, heterogeneous
+k, two-window quantise, `out` binding), each costing a patch-and-run cycle, and each refuted by a
+measurement that was cheaper than the theory. The defect is inside generated C that runs on the NPU
+thread with buffers mapped by the driver - the right instrument is a **faulting address and instruction**,
+not another arm. Concretely: run the crashing arm under `gdb`, `bt` at the SIGSEGV, and print the
+faulting pointer against `plan.out.dma`/`plan.payload.dma`. That distinguishes "bad pointer value" from
+"valid pointer, bad access width/alignment" in one look, which is the distinction every theory so far has
+guessed at and none has tested.
+
+**Status of the lever:** submit proven working (tasks 6, 1 submit vs 2 shipped), dequantise faulting in a
+minimal form, buffer sizes verified. The lever is real and half-built; the remaining work is a debugger
+session, not a design.
