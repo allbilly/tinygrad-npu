@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
         const __fp16 *kj = kv + (size_t)(bh_kv * CAP + j) * D_;
         double a = 0.0;
         for (int d = 0; d < D_; d++) a += (double)qi[d] * (double)kj[d];
-        sc[j] = a / 16.0; if (sc[j] > mx) mx = sc[j];
+        sc[j] = a * (1.0 / sqrt((double)D_)); if (sc[j] > mx) mx = sc[j];   /* the kernel's inv, any D */
       }
       double sum = 0.0;
       for (int j = 0; j <= last; j++) { sc[j] = exp(sc[j] - mx); sum += sc[j]; }
@@ -71,6 +71,8 @@ int main(int argc, char **argv) {
 }
 """
 
+if len(sys.argv) > 2 and sys.argv[2] == 'nopv8':
+  AN.PVHOIST8 = False
 base = AN._source(TOK, 512, H, KVH, D, False, False)
 for arm in ("QK16=0", "QK16=1"):
   AN.QK16 = arm.endswith("1")
