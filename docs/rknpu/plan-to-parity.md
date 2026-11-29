@@ -936,3 +936,18 @@ task (the reference's architecture), not a CPU kernel. So the honest split is:
   two plans - a multi-session change, not a patch.
 
 Both statements are measured/sized; the second is the only one worth starting.
+
+## The "24 prefill submits" behind the 0.46 ms target is an inference, and unverified
+
+`8152 = 64 x 127 + 24` was an arithmetic guess at how the published request splits between prefill and decode, and the
+whole "the reference chains a layer into one submit" story rests on it. Two checks are negative so far:
+
+- `MERGE_SUBMITS` does not exist anywhere in the published backend tree (`grep -rn MERGE_SUBMITS ~/tinygrad` -> no
+  match), so nothing in the published code implements layer chaining;
+- the direct measurement (one `max_tokens=1` request through the same API, whose `npu_submissions` would be
+  prefill + 1 token) has not run: the probe's readiness handshake fails against the app's `/api/status` shape
+  (`AssertionError` at the profile check, twice, with the server up and serving).
+
+Until that number is read, the 0.46 ms device-chain target is **unproven** and must not be built against. The probe is
+`docs/rknpu/results/ref-qwen2/prefill-submits/probe.py`; it needs its startup wait replaced with a fixed sleep (the
+import call already queues behind readiness), then the two requests print `npu_submissions` for 1 and 2 tokens.
