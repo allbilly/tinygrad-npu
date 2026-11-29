@@ -48,9 +48,12 @@ Four of the five came from repairing a defect, not from making anything faster:
    by read: frame size, pool stacks, `F16PV`, `PVHOIST8`, my probe reference, the NPU expert path, prefill, and the
    attention body at both token counts. Next: dump the 18 kernels for that key and bisect them in halves.
    ```
-   `dump_decode_kernels.py` cannot do this for this row: it refuses the checkpoint with
-   `error: checkpoint hash mismatch` because it is pinned to a recorded workload. Adapt a copy, or run the
-   bench with a debug hook that prints each kernel name at launch, then read the last name before the fault.
+   Neither shipped instrument can name it: `dump_decode_kernels.py` refuses the checkpoint (`checkpoint hash
+   mismatch`, it is pinned to a recorded workload) and `census_model.py --phase decode --segs 1` dies before
+   printing its table (only the `sc[MAXG][CAP]` compile warnings survive in the log). What is needed is a hook
+   that prints each kernel name **as it executes and flushes**, so the last line before SIGSEGV is the faulting
+   kernel - e.g. wrap the per-call site in `replay_c.Compiled.run` (or the executor's `run_linear`) with an
+   unbuffered `print(name, flush=True)`, then bisect the 18-kernel set in halves.
 
    ```
    DEBUG=2 DEV=CPU HALF=1 JIT=1 CAPTURING=1 PARALLEL=0 .venv/bin/python extra/rockchip/bench_replay_c.py \
