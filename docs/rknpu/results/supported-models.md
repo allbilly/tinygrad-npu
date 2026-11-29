@@ -3434,6 +3434,12 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**qwen3-06b under the same cool start: band ~0.4%, decode deficit 3.7% intact.** Launch at 54.5 C,
+3+3: 179.1/179.7/179.4 ms TTFT and 39.01/38.981/39.059 tok/s at 68.4-70.2 C, zero drift. Against the
+previous artefact that is -1.3% prefill and +0.4% decode, so prefill is now -2.9% ahead of oNPU's 184.83
+and the decode deficit against 40.48 stays at 3.7%. With qwen2-05b's 0.5%, the band coefficient for both
+decode-trailing rows is under 1% - the deficits are not thermal.
+
 **qwen2-05b under a pre-declared cool start: the deficit is not thermal.** Waited for the board to
 reach **54.5 C** before launch; 3+3 reads 135.0/135.1/134.9 ms TTFT and 46.243/46.438/46.498 tok/s,
 trials at 67.5-68.4 C (the same band as the row it replaces, so like-for-like), zero drift. Against the
