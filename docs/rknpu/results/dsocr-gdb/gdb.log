@@ -1,0 +1,59 @@
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib/aarch64-linux-gnu/libthread_db.so.1".
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+[New Thread 0x7fe117f100 (LWP 391065)]
+[New Thread 0x7fe096f100 (LWP 391066)]
+[New Thread 0x7fe015f100 (LWP 391067)]
+fused 13 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 12.1s, 71 linears, prompt tokenizer
+[Detaching after vfork from child process 391080]
+[Detaching after vfork from child process 391081]
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:219:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:220:7: warning: array index 2 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:221:7: warning: array index 3 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+4 warnings generated.
+[Detaching after vfork from child process 391082]
+[Detaching after vfork from child process 391083]
+[Detaching after vfork from child process 391084]
+[Detaching after vfork from child process 391085]
+[Detaching after vfork from child process 391086]
+[Detaching after vfork from child process 391087]
+[Detaching after vfork from child process 391088]
+[Detaching after vfork from child process 391089]
+[Detaching after vfork from child process 391090]
+[Detaching after vfork from child process 391092]
+[Detaching after vfork from child process 391093]
+[Detaching after vfork from child process 391094]
+[Detaching after vfork from child process 391096]
+[Detaching after vfork from child process 391097]
+[Detaching after vfork from child process 391099]
+[New Thread 0x7fa5175100 (LWP 391100)]
+[New Thread 0x7fa4965100 (LWP 391101)]
+[New Thread 0x7fa4155100 (LWP 391102)]
+
+Thread 7 "python" received signal SIGSEGV, Segmentation fault.
+[Switching to Thread 0x7fa4155100 (LWP 391102)]
+0x0000007fa392b324 in ?? ()
+#0  0x0000007fa392b324 in ?? ()
+Backtrace stopped: not enough registers or memory available to unwind further
