@@ -500,3 +500,19 @@ close 0.544 ms with margin.
 C call. `replay_c` already emits `((void(*)(void*))addr)(a)` with the arguments packed in C - the gap is that the
 fused Linear bypasses it, so the port has to wrap the fused-Linear call as a replay-callable kernel rather than
 reimplementing it.
+
+## Head chain: paired A/B done (2/3 pairs, median +0.62%)
+
+Chain on (97 submits) against chain off (103 submits), same protocol, back to back:
+
+| trial | on | off | ratio |
+| --- | --: | --: | --: |
+| 1 | 47.663 | 47.156 | 1.0108 |
+| 2 | 47.617 | 47.324 | 1.0062 |
+| 3 | 45.722 | 46.982 | 0.9732 (on ran 1-2 C hotter) |
+| median | | | **1.0062** |
+
+Predicted from 6 fewer submits at 21 us = 0.126 ms on 21.04 = +0.60%, and the median is +0.62%. `generated_ids` were
+identical 63/63 in all three trials against the 103-submit baseline.
+
+So `qwen2-05b` moves 47.52 -> ~47.6, **not** to 48.78. Its remaining gap is ~1.1 ms/token, and the row stays behind.
