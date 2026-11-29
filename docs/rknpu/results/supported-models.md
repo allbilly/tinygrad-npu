@@ -5255,3 +5255,24 @@ its own plan.
 Cost to verify: the packing change is memory-layout only; the risk is the wider packed tensor moving other
 plans' addresses, so it wants the parity hash before a 3+3. Worth 5 submits = 0.105 ms on qwen2-05b
 (103 -> 98) and qwen3-06b (119 -> 114).
+
+**Correction to the previous entry: single-tensor packing is NOT bitwise-safe - it moves mappings (M150).**
+The "pack a wide Linear's full width in one tensor, then `col_tiles` works unchanged" route is wrong. A
+weight row's INT8 scale is per-row, so the *scales* would indeed be identical - but the change alters the
+number and size of device allocations, and this tree has measured that consequence:
+
+```
+npu_linear.py:949   "...later mapping and changes the model's logits (M150)"
+npu_linear.py:1163  the build arenas are reserved at model build, in BOTH arms, so no arm allocates during
+                    the capture and control and split see identical device mappings
+```
+
+That is exactly why the norm-quant patch kept its params array at 13 entries (`norm-quant-patch.md:17`:
+"so no allocation moves (M150)"). A packing-granularity change moves everything after it, so it would fail
+the parity hash for a reason unrelated to the head chain, and the failure would look numerical.
+
+**So the per-tile weight base remains the correct route**: it adds fields to `srcs` and allocates nothing
+new, which is the property M150 demands. The construction-only probe already showed the plan is otherwise
+fine (`out.size 585728 >= 585216`, `tasks 18`, `cols 6`), so the work is: carry a per-tile `weight_dma` into
+the `col_tiles` sources, concatenate the six scale vectors in `prepare` (the `wscale_all` pattern, which
+allocates at build time and therefore also respects M150), and relax `columns <= TILE` for the m==1 case.
