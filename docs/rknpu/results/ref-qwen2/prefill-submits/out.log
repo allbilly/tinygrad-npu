@@ -1,0 +1,2 @@
+{"max_tokens": 1, "prompt_tokens": 128, "npu_submissions": 151, "ttft_ms": 100.75799599871971, "decode_tps": null}
+{"max_tokens": 2, "prompt_tokens": 128, "npu_submissions": 278, "ttft_ms": 100.53604099084623, "decode_tps": 47.157984017834394}

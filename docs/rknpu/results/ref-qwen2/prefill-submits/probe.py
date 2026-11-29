@@ -12,13 +12,7 @@ child=None
 try:
   env={**os.environ,"PYTHONPATH":f"{R}:{A}","PYTHONUNBUFFERED":"1"}
   child=subprocess.Popen(["taskset","-c","0-7",str(A/".venv/bin/python"),"-m","onpu","--host","127.0.0.1","--port","8092","--backend",str(R),"--data-dir",str(H/"data")],cwd=str(A),env=env,stdout=(H/"api.log").open("w"),stderr=subprocess.STDOUT)
-  d=time.monotonic()+300
-  while True:
-    try:
-      s=req("/api/status",timeout=3)
-      if "ROCKCHIP" in s.get("profiles", {}): break
-    except Exception: pass
-    assert child.poll() is None and time.monotonic()<d; time.sleep(.5)
+  time.sleep(20)   # fixed wait: the import call queues behind readiness
   mid=req("/api/models/import",{"path":CK})["id"]
   req(f"/api/models/{mid}/load",{"profile":"ROCKCHIP","context":512,"realize":True,"npu_prefill":"auto","npu_decode":"auto","vision_gpu":False})
   d=time.monotonic()+1800

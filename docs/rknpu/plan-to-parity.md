@@ -951,3 +951,26 @@ whole "the reference chains a layer into one submit" story rests on it. Two chec
 Until that number is read, the 0.46 ms device-chain target is **unproven** and must not be built against. The probe is
 `docs/rknpu/results/ref-qwen2/prefill-submits/probe.py`; it needs its startup wait replaced with a fixed sleep (the
 import call already queues behind readiness), then the two requests print `npu_submissions` for 1 and 2 tokens.
+
+## MEASURED: the reference costs 127 submits per decode token and 24 per prefill - chaining is a prefill behaviour
+
+The probe now runs (fixed 20 s wait, no profile-shape check) and returns, for the published configuration:
+
+```
+max_tokens=1 : 151 submits, prompt 128, ttft 100.76 ms
+max_tokens=2 : 278 submits, prompt 128, ttft 100.54 ms, decode 47.16 tok/s
+=> decode  = 278 - 151 = 127 submits/token
+=> prefill = 151 - 127 = 24 submits for 128 tokens
+```
+
+So the `8152 = 64 x 127 + 24` inference was right, and it settles both halves:
+
+1. **Prefill is one submit per layer** (24 for 24 layers) - the reference does chain a layer's work in prefill, which is
+   a plausible part of why its live TTFT (103.3 ms) beats ours (136.9 ms).
+2. **Decode is 127 submits/token, more than our 97 on qwen2-05b and 89 on tinyllama.** Layer chaining is *not* a
+   decode behaviour of the reference; it spends more submits per token than we do and still wins 0.9 ms, because its
+   host round-trip is zero and ours is not.
+
+**This kills the 0.46 ms tinyllama device-chain target**: it would be a novel optimization, not a replication, and the
+reference's own decode (127 submits, 20.15 ms) shows that fewer submits is not where its advantage lives. The prefill
+chaining is real but belongs to a column where we are already ahead of the published cell.
