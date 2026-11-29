@@ -243,3 +243,25 @@ What is genuinely missing is only the **slot map**: which index in `a[]` holds `
 `args`), so the loop can be emitted with the two indices baked in as literals.
 
 Gate stays: `logits_sha256=cb30e91817239109ffd0a5870046e128` plus generated ids for a fixed prompt, then 3+3.
+
+## Sizing the DecodeLoop before writing it: 0.138 ms/token, not the whole host column
+
+Measured directly - the per-token work a C loop removes that our loop does in Python, on the row's own
+vocabulary size:
+
+```
+copy logits (151,936 fp32) + numpy argmax : 0.138 ms
+copy alone                                : 0.066 ms
+```
+
+Against the gaps that is **36% of qwen3-06b (0.384), 25% of qwen2-05b (0.544), 15% of tinyllama (0.945)**.
+
+Correction to the earlier claim: the DecodeLoop does **not** recover the whole 2.8-3.9 ms host column. That
+column is dominated by CPU kernels - attention alone is 1.49 ms on qwen3-06b and 4.08 ms on tinyllama - which
+a decode loop does not touch. What it removes is the token round-trip: logits copy, argmax, tensor
+construction and the `.realize()` hop, of which 0.138 ms is measured here and the Python-call remainder is
+not.
+
+So the port is worth having and is not sufficient alone: it closes 25-36% of two gaps, which combined with the
+head chain (0.105) and the fp16 shortfall (0.24) is the first combination that could plausibly close
+`qwen3-06b` (0.384) end to end.
