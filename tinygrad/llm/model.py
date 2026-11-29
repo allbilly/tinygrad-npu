@@ -223,11 +223,13 @@ SWIGLU_NATIVE = True
 # two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
 # with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
 GELU_NATIVE = True
-# Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x/denom)*w` before its
-# max scan, so the graph's norm kernel and its pass disappear (docs/rknpu/results/norm-quant-patch.md;
-# the C path is bitwise, probe_norm_quant.py 0 of 1024). Off by default: it is wired but unmeasured
-# in-model, and the gate below must stay narrow until it is.
-NORM_IN_QUANT = True
+# Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x*rms)*w` before its
+# max scan, so the graph's norm kernel and its pass disappear. The plan is numerically right (0 of
+# 1152 against the explicit norm at 896, 0 of 2560 at 2048), but IN MODEL the fused decode graph reads
+# 1.08 logits away from the explicit-norm graph even with the FFN site switched off, so the path is
+# not verified and ships OFF (mistake.md M391). Turning it on again needs that difference explained
+# first - a passing plan-level probe is not a gate.
+NORM_IN_QUANT = False
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
 # of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
@@ -235,8 +237,11 @@ KV_FP32 = False
 
 
 def _norm_quant_ok(config) -> bool:
-  # Among the twelve rows this selects Qwen3-0.6B only: qk_norm plus a 1024-wide hidden state.
-  return bool(NORM_IN_QUANT) and bool(config.qk_norm) and config.hidden_dim == 1024
+  # The gate is the model WIDTH (`config.dim`), not `config.hidden_dim`: that field is the FFN width,
+  # which no row has, so the previous `hidden_dim == 1024` clause could never fire and the "shipped"
+  # norm-into-quantise gain was row noise (mistake.md M389). Enabling this also needs the bias add
+  # and the shape restore the old early return skipped (M390).
+  return bool(NORM_IN_QUANT) and config.dim in (896, 1024, 2048)
 # Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
@@ -694,8 +699,9 @@ class FFNBlock:
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
         nrm = None
         if _nq:
-          nrm = (self.attn_norm.weight,
-                 (h.pow(2).sum(-1, keepdim=True) * (1.0/self.config.hidden_dim) + 1e-6).sqrt())
+          # The fused quantise computes the rms multiplier from the activation itself, so the graph
+          # emits no norm and no denominator pass at all - `(weight, eps)` is all it needs.
+          nrm = (self.attn_norm.weight, float(self.attn_norm.eps))
         else:
           h = self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
@@ -727,8 +733,7 @@ class FFNBlock:
       x, idx_mask = res_attn(x, attend)
       def _ffn(h, r=None):
         if _nq:
-          dn = (h.pow(2).sum(-1, keepdim=True) * (1.0/self.config.hidden_dim) + 1e-6).sqrt()
-          return (self._feed_forward(h, tokens, r, norm=(self.ffn_norm.weight, dn)), None)
+          return (self._feed_forward(h, tokens, r, norm=(self.ffn_norm.weight, float(self.ffn_norm.eps))), None)
         return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out

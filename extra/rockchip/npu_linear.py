@@ -478,9 +478,9 @@ class _FusedKey:
     # stream; adding it here deletes a separate 5-stream pass (`E_65536_4` is 4.9 ms of TinyLlama's
     # prefill). Same two fp32 operations in the same order, so it is bitwise.
     residual: bool = False
-    # Consume the activation BEFORE its rmsnorm: the quantise applies `(x/denom)*w` on the fly, so the
+    # Consume the activation BEFORE its rmsnorm: the quantise applies `(x*rms)*w` on the fly, so the
     # graph can skip attn_norm/ffn_norm and its `E_256_4` pass (the reference's ONPU_NORM_QUANT).
-    # params[11] = fp16 weight, params[12] = one fp32 denominator per row, written by the graph's
+    # params[11] = fp16 weight, params[12] = one fp32 rms multiplier per row, written by the graph's
     # r_256_4 reduce. Both slots are probe-only today, so the params array stays 13 entries and no
     # allocation moves (M150). With norm=False the emitted source is unchanged byte for byte.
     norm: bool = False
@@ -498,13 +498,22 @@ class _FusedKey:
 # Measured 3.02x (depth 2560) and 3.06x (depth 9728).
 _QZ_HELPER = r"""
 /* Scalar twin of `qz_row` that normalises first: same max scan, same `x * (1/scale)`, same
-   `__builtin_nearbyintf` and the same +-127 clamp, so it is bitwise with (E_256_4 -> qz_row).
-   params[11] is the fp16 rmsnorm weight, params[12] one fp32 denominator per row. */
+   `__builtin_nearbyintf` and the same +-127 clamp.
+   The rms multiplier is computed HERE, from the activation, not passed in as a tensor: a CPU
+   program reads its tensor arguments through a pointer slot, and a tensor produced inside the
+   capture is not ordered against that read - the FFN's denominator depends on the attention
+   submits, so a passed-in value raced them and read stale memory (mistake.md M391). Computing it
+   from `xr` makes the plan depend on nothing but `x`, which IS a scheduled kernel input, and it
+   also deletes the graph's own reduce + rsqrt passes.
+   params[11] is the fp16 rmsnorm weight, params[12] carries `eps` as its low 32 bits. */
 static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *scale_out,
-                     float denom, const __fp16 *w) {
+                     const __fp16 *w, float eps) {
+  float ss = 0.0f;
+  for (int i = 0; i < depth; i++) ss += xr[i] * xr[i];
+  const float rms = 1.0f / __builtin_sqrtf(ss / (float)depth + eps);
   float largest = 0.0f;
   for (int i = 0; i < depth; i++) {
-    float v = (xr[i] / denom) * (float)w[i];
+    float v = (xr[i] * rms) * (float)w[i];
     float a = v < 0.0f ? -v : v;
     if (a > largest) largest = a;
   }
@@ -513,7 +522,7 @@ static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *s
   *scale_out = scale;
   float inv = 1.0f / scale;
   for (int i = 0; i < depth; i++) {
-    float v = (xr[i] / denom) * (float)w[i];
+    float v = (xr[i] * rms) * (float)w[i];
     float q = __builtin_nearbyintf(v * inv);
     if (q > 127.0f) q = 127.0f;
     if (q < -127.0f) q = -127.0f;
@@ -651,7 +660,7 @@ def _fused_source(key: _FusedKey) -> str:
     qzfn = "qz_row_h" if key.in_half else "qz_row"
     if key.norm:
       qzfn = "qz_row_n"
-    qz_args = ", dn[row], (const __fp16*)params[11]" if key.norm else ""
+    qz_args = ", (const __fp16*)params[11], *(const float*)&params[12]" if key.norm else ""
     dump_x = "" if key.norm else f"""
     if (params[12]) {{ float *d = (float*)params[12];
       for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}"""
@@ -715,8 +724,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
 }}"""
     regions = 2 if key.m_rows else 1
     _tiles = key.cols or ((0, key.column_offset, key.parts),)
-    res_decl = ("const float *dn = *((const float **)args + 3);" if key.norm else
-                "const float *r = *((const float **)args + 3);" if key.residual else "")
+    res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
     if key.k2:
@@ -901,11 +909,10 @@ def _fused_program(key: _FusedKey) -> UOp:
         inp = UOp.placeholder((key.row_stride * (key.row_offset + key.m),),
                               dtypes.half if key.in_half else dtypes.float, 1)
         params = UOp.placeholder((_PARAMS,), dtypes.uint64, 2)
-        if key.residual or key.norm:
-            # Slot 3 carries the residual (an m*n activation) or, for a norm plan, the per-row rmsnorm
-            # denominator (m floats). A qkv/gate-up plan never takes a residual and a down plan never
-            # takes a norm, so one slot serves both - but the placeholder shape has to follow the flag.
-            res = UOp.placeholder((key.m,) if key.norm else (key.m * key.n,), dtypes.float, 3)
+        if key.residual:
+            # Slot 3 carries the residual: an m*n activation, added inside the dequantise. A norm plan
+            # has no slot 3 - its rms multiplier is computed from `x` inside the kernel (M391).
+            res = UOp.placeholder((key.m * key.n,), dtypes.float, 3)
             sink = UOp.sink(out, inp, params, res, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
             renderer = _cpu_renderer()
             info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
@@ -1073,8 +1080,7 @@ class _FusedInt8Plan:
       except Exception:
         return None
 
-    def __call__(self, x: Tensor, residual: Tensor | None = None,
-                 denom: Tensor | None = None) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
         # The ioctl runs at realize time, so a failure is only visible here, on the next call.
         # Failing loud on the next Linear is better than silently returning zeroes.
         if (err := self.status.value) != 0:
@@ -1097,8 +1103,7 @@ class _FusedInt8Plan:
             if residual is None: raise ValueError("this plan fuses a residual but none was given")
             call = self.program.call(out.uop, x.uop, self.params, residual.uop)
         elif self.key.norm:
-            if denom is None: raise ValueError("this plan consumes a rmsnorm denominator but none was given")
-            call = self.program.call(out.uop, x.uop, self.params, denom.uop)
+            call = self.program.call(out.uop, x.uop, self.params)
         else:
             call = self.program.call(out.uop, x.uop, self.params)
         if self.key.raw_out:
@@ -1703,11 +1708,11 @@ class NPULinear:
         # width clamped to the columns.
         tile = self.tile if rows > 1 else (TILE if TILE in self.grids else self.tile)
         if norm is not None:
-            # Norm-fused call: the quantise applies `(x/denom)*w` before its max scan, so the graph's
+            # Norm-fused call: the quantise applies `(x*rms)*w` before its max scan, so the graph's
             # norm kernel and its pass disappear (see docs/rknpu/results/norm-quant-patch.md). Single
             # column tile and single K tile only - the arithmetic is elementwise, but the plan has one
-            # slot (3) for the denominator and the row tiling would have to carry it per block.
-            w, dn = norm
+            # slot (3) for the rms multiplier and the row tiling would have to carry it per block.
+            w, eps = norm
             if self.columns > tile or self.depth > K_TILE:
                 raise ValueError(f"norm fusion needs one column and K tile: {self.columns} wide, "
                                  f"{self.depth} deep")
@@ -1717,15 +1722,28 @@ class NPULinear:
             _g, _c0, _k0, weight, scales = entry[0]
             if w.dtype is not dtypes.half or w.shape[-1] != self.depth:
                 raise ValueError(f"norm weight must be fp16 of depth {self.depth}, got {w.dtype} {w.shape}")
+            # The GGUF keeps the rmsnorm weight f32 and the f16 copy is a lazy CAST, so the buffer
+            # address below does not exist until it is realized (`w.uop.buffer` asserts otherwise).
+            w = w.contiguous().realize()
             plan = _fused_plan(_device(self.device), rows, self.columns, self.depth, self.depth, 3, 0,
                                self.depth, 0, 0, weight, scales, norm=True)
-            # params[11] = the static fp16 weight; slot 3 carries the per-row denominator.
+            # params[11] = the static fp16 weight, params[12] = eps (low 32 bits). The multiplier
+            # itself is computed from `x` inside the kernel, so no tensor argument is passed.
             buf = plan.params.buffer._buf
             base = buf if isinstance(buf, int) else ctypes.addressof(buf)
             wb = w.uop.buffer._buf
             ctypes.memmove(base + 11 * 8, ctypes.byref(ctypes.c_uint64(
                 wb if isinstance(wb, int) else ctypes.addressof(wb))), 8)
-            return plan(dense, denom=dn.reshape(-1))
+            ctypes.memmove(base + 12 * 8, ctypes.byref(ctypes.c_uint32(
+                struct.unpack("<I", struct.pack("<f", float(eps)))[0])), 4)
+            # The plan returns a flat (rows, columns) buffer, so this branch has to repeat the tail
+            # the general path runs: restore the caller's shape and add the bias. Returning the plan
+            # directly dropped the bias (Qwen2's qkv has one) - `probe_norm_quant` fed a bias-free
+            # plan on both arms, so it could not see it; the in-model logits did (mistake.md M390).
+            out = plan(dense)
+            out = out.reshape(*shape[:-1], self.columns)
+            if self.bias is not None: out = out + self.bias
+            return out
         # `residual` is the block's stream, fused into the dequantise of the plan that produces the
         # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
         # graph adds the dequantised partials and folding the residual into the last one changes the
@@ -2095,8 +2113,44 @@ def replace_linears(model) -> int:
     return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) else NPULinear(linear))
 
 
+def materialize_norms(model) -> int:
+    """Realize every rmsnorm weight as a contiguous f16 BUFFER, before any capture.
+
+    The norm-fused quantise reads the weight's address from `params[11]`, and the GGUF hands the
+    weight over as a lazy f32->f16 CAST: realizing it later is illegal inside the captured decode
+    graph ("usage of device CPU disallowed", measured). Materialising it here is numerics-neutral -
+    the f16 value is the same one the graph already used - and costs 2 bytes per element.
+    """
+    seen, count = set(), 0
+
+    def walk(node):
+        nonlocal count
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        attrs = getattr(node, "__dict__", None)
+        if not isinstance(attrs, dict):
+            return
+        for name, value in list(attrs.items()):
+            if type(value).__name__ == "RMSNorm" and hasattr(value, "weight"):
+                value.weight = value.weight.cast(dtypes.half).contiguous().realize()
+                count += 1
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    walk(item)
+            elif isinstance(value, Tensor):
+                continue
+            else:
+                walk(value)
+
+    walk(model)
+    return count
+
+
 def prepare_linears(model) -> int:
     """Pack weights for every NPULinear reachable from `model`; returns the count."""
+    materialize_norms(model)
+
     def prepare(linear):
         if isinstance(linear, NPULinear):
             linear.prepare(_DOMAINS)
