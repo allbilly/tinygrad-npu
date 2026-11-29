@@ -5141,3 +5141,24 @@ Everything else in the merge is already verified: the chain submits (`tasks 6`, 
 write length, not the buffer size), and the two-plane dequantise matches the shipping template. The five
 earlier theories were all wrong because none of them looked at the instruction - the store's *offset* named
 the bug in one line.
+
+**FIXED AND VERIFIED: the K-wall merge is bitwise identical to `p0 + p1` and issues ONE submit.**
+
+```
+BITWISE True   differing 0 of 896   max|diff| 0.000e+00
+SUBMITS merged 1   vs two-call 2
+```
+
+on the real geometry (n=896, k=4096+768). The fix was the one argument the gdb store identified:
+`qz_row(xr + depth_in, k2, k2, o + depth_in, ...)` - its `k` is the write length and must be the window,
+not the row stride. With the stride it wrote 4096+4864 = 8960 bytes from `codes` into an 8128-byte
+payload, i.e. 832 bytes past the end.
+
+Landed in `npu_linear.py`: a `k2` field on `_FusedKey`, the two-window quantise, the `k_accum`
+dequantise (`dst[j] = (float)s0[j]*a0*w[off+j] + (float)s1[j]*a1*w[n+off+j]`, fp-contract off), and a
+single `int8_task_plan_multi` chain over the two sources with their own weight bases and planes.
+
+**Not yet wired into `NPULinear.forward`**, so no certified number changes: what remains is the caller
+(select the merged plan for `m == 1 and depth > K_TILE` with a concatenated weight-scale vector), then
+`fused_breakdown` 127 -> 103, an unchanged parity hash, and a 3+3. The measured ceiling stays 0.36-0.49 ms
+of qwen2-05b's 1.03 ms.

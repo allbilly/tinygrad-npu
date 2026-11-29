@@ -453,6 +453,7 @@ class _FusedKey:
     payload_stride: int = 0
     # Adjacent int32 plane slots the plan may write into (a split pair needs two).
     plane_slots: int = 0
+    k2: int = 0
     # Second-submit depth, 0 = single submit. Both submits and the summed dequant are emitted by
     # the same C function, so this stays one PROGRAM.
     split_k: int = 0
@@ -651,6 +652,17 @@ def _fused_source(key: _FusedKey) -> str:
     signed char *o = codes + (long)row*{key.payload_stride or key.k};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row{qz_args});{dump_x}
   }}"""
+    if key.k2:
+      # window 1 is k2 wide: qz_row's k is the WRITE length (it zero-fills [depth,k)), so passing the
+      # row stride here overran the payload by 832 bytes - 'str q0, [x9, #9024]' in gdb.
+      quantize = f"""
+  for (int row = 0; row < {key.m_rows or key.m}; row++) {{
+    const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    signed char *o = codes + (long)row*{key.payload_stride};
+    {qzfn}(xr, {key.depth_in}, {key.payload_stride}, o, scales + row);
+    {qzfn}(xr + {key.depth_in}, {key.k2}, {key.k2}, o + {key.depth_in},
+           scales + {key.m_rows or key.m} + row);
+  }}"""
     qrows = key.m_rows or key.m
     POOL_TYPES = """
 typedef void rkq_fn_t(void **,int,int);
@@ -698,7 +710,18 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
                 "const float *r = *((const float **)args + 3);" if key.residual else "")
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
-    if key.split_k:
+    if key.k2:
+      planes_serial = "".join(f"""
+  for (int row = 0; row < {key.m}; row++) {{
+    const int *s0 = raw + {offset * key.m} + (long)row*{width};
+    const int *s1 = s0 + {key.m * key.n};
+    float *dst = out + (long)row*{key.n} + {offset};
+    float a0 = scales[row], a1 = scales[{key.m} + row];
+    for (int j = 0; j < {width}; j++)
+      dst[j] = (float)s0[j]*a0*w_scale[{key.column_offset + offset} + j]
+             + (float)s1[j]*a1*w_scale[{key.n + key.column_offset + offset} + j];
+  }}""" for offset, width in key.parts)
+    elif key.split_k:
       # Two int32 planes summed before the single dequantise. Adding dequantised fp32 partials
       # instead differs in 51.65% of elements; the int32 sum is bit-identical to one 2*k submit.
       planes_serial = "".join(f"""
@@ -906,7 +929,8 @@ class _FusedInt8Plan:
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
-                 col_tiles: tuple = (), residual: bool = False, norm: bool = False):
+                 col_tiles: tuple = (), residual: bool = False, norm: bool = False,
+                 k2: int = 0):
         self.status = ctypes.c_int(0)
         self.norm = norm
         self._raw_tensor = None
@@ -977,11 +1001,18 @@ class _FusedInt8Plan:
               weight_b_dma + column_offset * split_k)
           if (tasks_b, parts_b, mask_b, subcores_b) != (tasks, parts, core_mask, subcores):
             raise ValueError("split chain geometry disagrees with the first chain")
+        if k2:
+          cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, (
+              (m, n, k, self.payload.dma + header + payload_offset,
+               weight_dma + column_offset * k, self.out.dma + plane_offset),
+              (m, n, k2, self.payload.dma + header + payload_offset + k,
+               weight_b_dma + column_offset * k2, self.out.dma + plane_offset + m * n * 4)))
+          cmd_b = task_b = None
         self.owned = (cmd, task, cmd_b, task_b)
         self.key = _FusedKey(
             m=m, n=n_merged, k=k, depth_in=depth_in, header=header, row_stride=row_stride, row_offset=row_offset,
             k_offset=k_offset, column_offset=column_offset, parts=parts,
-            payload_stride=stride, plane_slots=plane_slots, split_k=split_k,
+            payload_stride=stride, plane_slots=plane_slots, split_k=split_k, k2=k2,
             dump=dump_buf is not None,
             in_dump=in_dump_buf is not None,
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
@@ -1221,7 +1252,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 weight_b: Tensor | None = None, private: bool = False,
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
                 buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False,
-                norm: bool = False) -> _FusedInt8Plan:
+                norm: bool = False, k2: int = 0) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1233,7 +1264,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
     m_task, m_rows = ((64, m) if (m == 128 and k > 2048
                                  and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
-    key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset,
+    key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, k2,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
            raw_out, buffer_slot, col_tiles, residual, norm)
@@ -1252,7 +1283,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       weight_b_dma=weight_b_dma,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
-                                                      residual=residual, norm=norm)
+                                                      residual=residual, norm=norm, k2=k2)
     return plan
 
 
