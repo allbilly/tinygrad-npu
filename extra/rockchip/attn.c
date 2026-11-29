@@ -27,6 +27,7 @@
 typedef float F4 __attribute__((vector_size(16), aligned(1)));
 typedef int   I4 __attribute__((vector_size(16), aligned(1)));
 typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));
+typedef __fp16 H8 __attribute__((vector_size(16), aligned(1)));   /* fp16 x8, used by the f16 arms */
 
 #define EXP2_POLY(s) ((((((0.00015359208919107914f*(s)+0.0013392627006396651f)*(s) \
   +0.009618384763598442f)*(s)+0.055503472685813904f)*(s)+0.24022644758224487f)*(s) \
@@ -303,8 +304,94 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const __fp16 *v,
                              int i, int pos, int h0, int nh, int bh_kv) {
   float sc[MAXG][8][CAP];
+#if RK_QK16
+  /* Numerics-changing: q is rounded to fp16 once per call and the QK dot accumulates in fp16 H8
+     lanes, which halves the register traffic of the fp32 form. The softmax and PV stay fp32. Gate is
+     `ppl_gate` + ids, not bitwise (mistake.md M408). */
+  static __fp16 qh[MAXG][8][CAP];
+  for (int t = 0; t < nh; t++)
+    for (int qi = 0; qi < 8; qi++)
+      for (int d = 0; d < D_; d++) qh[t][qi][d] = (__fp16)q[((size_t)(h0 + t) * TOK + (i + qi)) * D_ + d];
+#endif
   const float inv = 1.0f / 16.0f;
   const int lastmax = pos + i + 7;
+#if RK_QK16
+  for (int j = 0; j <= lastmax; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    for (int t = 0; t < nh; t++) {
+      H8 acc[8];
+      for (int qi = 0; qi < 8; qi++) acc[qi] = (H8){0,0,0,0,0,0,0,0};
+      for (int d = 0; d < D_; d += 8) {
+        const H8 kv = *(const H8 *)(kj + d);
+        for (int qi = 0; qi < 8; qi++) acc[qi] = acc[qi] + *(const H8 *)(qh[t][qi] + d) * kv;
+      }
+      for (int qi = 0; qi < 8; qi++) {
+        float ssum = 0.0f;
+        for (int l = 0; l < 8; l++) ssum += (float)acc[qi][l];
+        sc[t][qi][j] = ssum * inv;
+      }
+    }
+  }
+#elif RK_QK2
+  /* Two keys per iteration: every q vector is loaded once for two keys instead of once per key.
+     Each accumulator still sums over d ascending with the same four lane partials, so the result
+     is bitwise - only the loop's trip count and the load count change. */
+  for (int j = 0; j <= lastmax; j += 2) {
+    const int two = (j + 1 <= lastmax);
+    const __fp16 *kj0 = k + ((size_t)bh_kv * CAP + j) * D_;
+    const __fp16 *kj1 = k + ((size_t)bh_kv * CAP + (j + 1)) * D_;
+    for (int t = 0; t < nh; t++) {
+      const float *q0 = q + ((size_t)(h0 + t) * TOK + (i + 0)) * D_;
+      const float *q1 = q + ((size_t)(h0 + t) * TOK + (i + 1)) * D_;
+      const float *q2 = q + ((size_t)(h0 + t) * TOK + (i + 2)) * D_;
+      const float *q3 = q + ((size_t)(h0 + t) * TOK + (i + 3)) * D_;
+      const float *q4 = q + ((size_t)(h0 + t) * TOK + (i + 4)) * D_;
+      const float *q5 = q + ((size_t)(h0 + t) * TOK + (i + 5)) * D_;
+      const float *q6 = q + ((size_t)(h0 + t) * TOK + (i + 6)) * D_;
+      const float *q7 = q + ((size_t)(h0 + t) * TOK + (i + 7)) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+      F4 a4 = (F4){0, 0, 0, 0}, a5 = (F4){0, 0, 0, 0}, a6 = (F4){0, 0, 0, 0}, a7 = (F4){0, 0, 0, 0};
+      F4 b0 = (F4){0, 0, 0, 0}, b1 = (F4){0, 0, 0, 0}, b2 = (F4){0, 0, 0, 0}, b3 = (F4){0, 0, 0, 0};
+      F4 b4 = (F4){0, 0, 0, 0}, b5 = (F4){0, 0, 0, 0}, b6 = (F4){0, 0, 0, 0}, b7 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv0 = __builtin_convertvector(*(const H4 *)(kj0 + d), F4);
+        const F4 kv1 = __builtin_convertvector(*(const H4 *)(kj1 + d), F4);
+        const F4 qv0 = *(const F4 *)(q0 + d);
+        const F4 qv1 = *(const F4 *)(q1 + d);
+        const F4 qv2 = *(const F4 *)(q2 + d);
+        const F4 qv3 = *(const F4 *)(q3 + d);
+        const F4 qv4 = *(const F4 *)(q4 + d);
+        const F4 qv5 = *(const F4 *)(q5 + d);
+        const F4 qv6 = *(const F4 *)(q6 + d);
+        const F4 qv7 = *(const F4 *)(q7 + d);
+        a0 = a0 + qv0 * kv0; a1 = a1 + qv1 * kv0; a2 = a2 + qv2 * kv0; a3 = a3 + qv3 * kv0;
+        a4 = a4 + qv4 * kv0; a5 = a5 + qv5 * kv0; a6 = a6 + qv6 * kv0; a7 = a7 + qv7 * kv0;
+        if (two) {
+          b0 = b0 + qv0 * kv1; b1 = b1 + qv1 * kv1; b2 = b2 + qv2 * kv1; b3 = b3 + qv3 * kv1;
+          b4 = b4 + qv4 * kv1; b5 = b5 + qv5 * kv1; b6 = b6 + qv6 * kv1; b7 = b7 + qv7 * kv1;
+        }
+      }
+      sc[t][0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[t][1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      sc[t][2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      sc[t][3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+      sc[t][4][j] = (a4[0] + a4[1] + a4[2] + a4[3]) * inv;
+      sc[t][5][j] = (a5[0] + a5[1] + a5[2] + a5[3]) * inv;
+      sc[t][6][j] = (a6[0] + a6[1] + a6[2] + a6[3]) * inv;
+      sc[t][7][j] = (a7[0] + a7[1] + a7[2] + a7[3]) * inv;
+      if (two) {
+        sc[t][0][j + 1] = (b0[0] + b0[1] + b0[2] + b0[3]) * inv;
+        sc[t][1][j + 1] = (b1[0] + b1[1] + b1[2] + b1[3]) * inv;
+        sc[t][2][j + 1] = (b2[0] + b2[1] + b2[2] + b2[3]) * inv;
+        sc[t][3][j + 1] = (b3[0] + b3[1] + b3[2] + b3[3]) * inv;
+        sc[t][4][j + 1] = (b4[0] + b4[1] + b4[2] + b4[3]) * inv;
+        sc[t][5][j + 1] = (b5[0] + b5[1] + b5[2] + b5[3]) * inv;
+        sc[t][6][j + 1] = (b6[0] + b6[1] + b6[2] + b6[3]) * inv;
+        sc[t][7][j + 1] = (b7[0] + b7[1] + b7[2] + b7[3]) * inv;
+      }
+    }
+  }
+#else
   for (int j = 0; j <= lastmax; j++) {
     const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
     for (int t = 0; t < nh; t++) {
@@ -338,6 +425,7 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
       sc[t][7][j] = (a7[0] + a7[1] + a7[2] + a7[3]) * inv;
     }
   }
+#endif
   const float log2e = 1.4426950216293335f;
   for (int qi = 0; qi < 8; qi++) {
     const int last = pos + i + qi;

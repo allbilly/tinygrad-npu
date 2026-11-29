@@ -51,6 +51,23 @@ wall value, measured the only way that counts (paired, 8/8 valid, one process):
 result SwiGLU (M380) and argmax (M386) got. Both sites stay off (`NORM_IN_QUANT = False`), and the lever
 is closed on correctness **and** on timing (`mistake.md` M393).
 
+## The numerics path, first attempt: fp32 loads are already hot, fp16 scratch is shared
+
+gemma4-e2b's prefill attention is the largest measured line (71.1 ms) and the only place a numerics change was
+expected to pay. Two attempts, both gated on ids:
+
+| arm | change | result |
+| -- | -- | -- |
+| `QK2` | two keys per QK iteration, bitwise | **0.9995 / 1.0011** - flat |
+| `QK16` | q pre-rounded to fp16, dot in H8 lanes | **segfault** on the first prefill |
+
+`QK2` was flat for the reason every hoist here has been flat: the q vectors are L1-hot. Its first ABBA was also
+invalid - clearing `CG.to_program_cache` recompiled all ~380 prefill kernels, so every arm measured 9.5 s of
+compilation against a 574 ms prefill.
+
+`QK16` is the arm that could still pay, and it dies on a concrete bug: `static __fp16 qh[MAXG][8][CAP]` is shared
+by the four pool threads that run `attn_headgroup8`. The buffer has to be per-call (32 KB on the stack, beside the
+64 KB `sc`) or per-thread. Both flags ship False with the code wired.
 ## Inside the fused call, all three host classes are exposed - and each is already at its floor
 
 Certified bench, one process per arm, baseline bracketed at both ends (drift **+0.024 ms**):
