@@ -3718,6 +3718,14 @@ attention, 25% other kernels; there is no cheap host or batching lever.
 | class | ms | headroom measured | best case |
 | --- | --: | --- | --- |
 | fused Linears | 371.57 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
+**Byte reduction is unavailable by construction, not by refusal.** The three decode rows are bytes-bound
+(27.5-30.1 GB/s = 81-89% of the DDR ceiling) while gemma4's prefill is compute-bound (7.6 GB/s, 22%), so a
+smaller weight format would help the decode rows in proportion and cannot help gemma4 at all. But the
+device has exactly two weight formats: `grep -n "int4|INT4|4bit|W4A"` over
+`tinygrad/runtime/ops_rockchip.py` and `tinygrad/llm/kernels/*.py` returns **nothing**, and the only body
+builders are `_matmul_body` (fp16) and `_int8_matmul_body` (INT8). There is no 4-bit task to submit, so no
+canary is needed and none was run: the class is closed by the recipe, with the grep as its evidence.
+
 **The device is at 1.94 TFLOP/s (32% of 6 TOPS), not 72%, and the better tiling is already neutral in
 model.** `probe_our_shape.py`, pinned clocks, the real fused plan, device time from its own submit
 counters: m=128 n=12288 k=1536 is **1.94 TFLOP/s at 7.6 GB/s**, half width (n=6144) is **2.25**, and
