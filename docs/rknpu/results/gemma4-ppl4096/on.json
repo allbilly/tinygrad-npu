@@ -1,0 +1,10 @@
+{
+ "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf",
+ "tokens_scored": 512,
+ "mean_nll_nats": 1.8290857190807677,
+ "ppl": 6.228189739589154,
+ "nll_sha256_16": "287c59054f5545e9",
+ "ppl_same_index": 25183753927.42781,
+ "ppl_ratio": 0.9264410292566986,
+ "verdict": "PASS"
+}

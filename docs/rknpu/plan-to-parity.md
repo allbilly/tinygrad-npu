@@ -51,6 +51,19 @@ wall value, measured the only way that counts (paired, 8/8 valid, one process):
 result SwiGLU (M380) and argmax (M386) got. Both sites stay off (`NORM_IN_QUANT = False`), and the lever
 is closed on correctness **and** on timing (`mistake.md` M393).
 
+## The PPL anomaly is settled: the shipped fp32 attention is correct, the fp16 arm is 1000x less accurate
+
+Checked as pure functions against a double reference (140 sampled lanes, gemma4-e2b (16,4,256), pos=191):
+
+| arm | max rel err vs fp64 |
+| -- | --: |
+| fp32 (shipped) | **1.566e-06** |
+| QK16 (fp16 scores) | **1.527e-03** |
+
+So there is no defect in the certified row: its prefill attention is accurate to fp32. The fp16 form carries
+~1.5e-3 relative error, and that extra noise is what moved PPL from 6.7227 to 6.228 at 4096 tokens (ratio 0.926,
+matching the 10% at 512) - a smoothing effect, not an improvement. With QK16 also flat in time (1.0014), the
+prefill attention arm is closed on both counts (`mistake.md` M410).
 ## The numerics path, first attempt: fp32 loads are already hot, fp16 scratch is shared
 
 gemma4-e2b's prefill attention is the largest measured line (71.1 ms) and the only place a numerics change was
