@@ -44,6 +44,11 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
 # understood the logits path stays the default.
 HEAD_FUSED_ARGMAX = True
+#: One submit for all head column tiles instead of one per tile. The plan chains every 24384-wide
+#: group with `col_wdma` (each group is its own packed matrix), writes the raw planes into one
+#: buffer at disjoint column ranges (`n_merged` = 151936), and the argmax reads seven slices of it.
+#: Numerics unchanged: same per-row quantise, same per-tile GEMM, same `((float)raw * a) * w`.
+HEAD_CHAIN = True
 TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 # Ablation only: drop every K-wall tile after the first, so a decode step can be timed WITHOUT that
@@ -1403,7 +1408,8 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
                              m: int, row_offset: int = 0, k_offset: int = 0, column_offset: int = 0,
                              cores: int = 3, dump_buf=None, raw_out: bool = False,
                              plan_out: list | None = None, private: bool = False,
-                             buffer_slot: int = 0, residual: Tensor | None = None) -> Tensor:
+                             buffer_slot: int = 0, residual: Tensor | None = None,
+                             col_tiles: tuple = (), col_wdma: tuple[int, ...] | None = None) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
@@ -1427,7 +1433,7 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
                        row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
-                       private=private, buffer_slot=buffer_slot,
+                       private=private, buffer_slot=buffer_slot, col_tiles=col_tiles, col_wdma=col_wdma,
                        residual=residual is not None and not raw_out)
     if plan_out is not None:
         plan_out.append(plan)
@@ -1635,6 +1641,33 @@ class NPULinear:
                 return None
         dense = x.reshape(-1, x.shape[-1]).contiguous()
         if dense.shape[0] != 1: return None
+        if HEAD_CHAIN and len(self.head_dma.get(TILE, ())) > 1:
+            # All head groups in ONE submit. `col_wdma` carries each group's own packed weight base
+            # (they are separate pack_weight results, not slices of one matrix), and the chained
+            # dequantise writes group `g` at `(g*n_merged + dst)*m`, so the pieces are slices of one
+            # buffer at their column offsets. `_plane_buffer(slot=0)` is this plan's own buffer, so
+            # nothing overwrites the earlier groups (the reason the per-tile path needed slot=c0).
+            tiles = [(c0, 0, min(TILE, self.columns - c0)) for c0 in range(0, self.columns, TILE)]
+            picked = []
+            for c0, _wc, _n in tiles:
+                e = [q for q in self.packed if q[0] == TILE and q[1] == c0]
+                if len(e) != 1: return None
+                picked.append(e[0])
+            widths = [n for _c, _w, n in tiles]
+            wsc = [p[4][0:n] for p, (_c, _w, n) in zip(picked, tiles)]
+            wdma = tuple(int(p[3].uop.buffer._buf.dma) for p in picked)
+            plans: list = []
+            out = packed_matmul_int8_fused(dense, picked[0][3], picked[0][4], TILE, self.device, 1,
+                                           column_offset=0, cores=3, raw_out=True, plan_out=plans,
+                                           buffer_slot=0, col_tiles=tuple(tiles), col_wdma=wdma)
+            plan = plans[0]
+            pieces = [Tensor(Tensor.from_blob(plan.out.addr + c0 * 4, (1, n), dtype=dtypes.float,
+                                              device="CPU").uop.after(out.uop))
+                      for c0, _wc, n in tiles]
+            a_addr = plan.payload.addr
+            if not a_addr or not _ok(pieces, widths): return None
+            idx, logits, best, gidx = argmax_tiles(pieces, wsc, widths, a_addr, dbg)
+            return idx if dbg is None else (idx, logits, best, gidx)
         pieces, wsc, widths, a_addr = [], [], [], 0
         for c0 in range(0, self.columns, TILE):
             n = min(TILE, self.columns - c0)
