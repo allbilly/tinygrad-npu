@@ -143,6 +143,7 @@ def main() -> int:
 
   tp = Tensor([0.0])
   nll, n_scored = [], 0
+  nll0 = []           # alternative alignment: logits[t] against tokens[t], not [t+1]
   for start in range(0, toks.size - args.chunk - 1, args.chunk):
     ids = Tensor(toks[start:start + args.chunk], dtype="int32").reshape(1, args.chunk)
     # Full-vocabulary logits are needed here, and a plain `Transformer` has no path to them: its
@@ -153,9 +154,11 @@ def main() -> int:
     arr = model(ids, (vs,), tp).realize().numpy().astype(np.float64)
     logits = arr.reshape(args.chunk, -1)
     tgt = toks[start + 1:start + args.chunk + 1]
+    tgt0 = toks[start:start + args.chunk]
     m = logits.max(-1, keepdims=True)
     lse = (m + np.log(np.exp(logits - m).sum(-1, keepdims=True))).squeeze(-1)
     nll.extend((lse - logits[np.arange(args.chunk), tgt]).tolist())
+    nll0.extend((lse - logits[np.arange(args.chunk), tgt0]).tolist())
     if not n_scored:
       # diagnostic: if the argmax rarely equals the next token, the stream is wrong rather than the model
       top1 = float((logits.argmax(-1) == tgt).mean())
@@ -167,6 +170,8 @@ def main() -> int:
   ppl = float(math.exp(nll.mean()))
   out = {"checkpoint": str(args.ckpt), "tokens_scored": n_scored, "mean_nll_nats": float(nll.mean()),
          "ppl": ppl, "nll_sha256_16": hashlib.sha256(nll.astype(np.float32).tobytes()).hexdigest()[:16]}
+  out["ppl_same_index"] = float(math.exp(float(np.mean(nll0))))
+  print(f"[ppl_gate] alignment check: shift-1 PPL {ppl:.3f} | same-index PPL {out['ppl_same_index']:.3f}")
   print(json.dumps(out, indent=1))
   if args.baseline is not None:
     ratio = ppl / args.baseline
