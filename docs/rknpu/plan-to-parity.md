@@ -105,7 +105,7 @@ PV = 0.01 ms, QK = 0.05 ms. So removing the **entire** attention call buys 0.06 
 `probe_attn_split.py` shows why isolation lies here: it reads 2184 us/call where the model reads 62.
 
 That leaves one unretired host class on every decode row: **executor dispatch**. qwen3-06b: 24.97 (step) -
-21.00 (device) - 0.67 (quantise/dequantise/sync) = **3.3 ms over ~259 captured nodes, 12.7 us each**;
+21.00 (device) - 0.67 (quantise/dequantise/sync) = **3.3 ms for 113 submits / 357 tasks per token**;
 qwen2-05b the same subtraction gives 2.6 ms. It is the class the reference's `scalar_decode_loop` deletes by
 running the token in one C frame, and the only one that has never been attacked directly.
 ## Work order and decisions
