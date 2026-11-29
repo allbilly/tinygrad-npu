@@ -79,6 +79,8 @@ NOATTND = False
 PVHOISTD = False
 # fp16 PV for the fp32-head geometries (qwen2-05b 7:1 / dim 64). NUMERICS-CHANGING: gate with ppl_gate.
 F16PV = True
+# fp16 H8 QK for the 8:1 / dim-64 decode geometry (tinyllama). NUMERICS-CHANGING: ppl gate.
+F16D = False   # fp16 QK for 8:1/dim-64: SLOWER, 37.676/39.905 against 37.635/38.635 off (+1.27 ms at the same 69.3 C), ids identical
 # Attribution only: "qk"/"sm" stub that phase of the decode kernel. Results are garbage.
 ATTN_D_PHASE = None
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
@@ -190,6 +192,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_NOATTND", "1" if NOATTND else "0")
   body = body.replace("RK_PVHOISTD", "1" if PVHOISTD else "0")
   body = body.replace("RK_F16PV", "1" if F16PV else "0")
+  body = body.replace("RK_F16D", "1" if F16D else "0")
   body = body.replace("RK_SKIPQKD", "1" if ATTN_D_PHASE == "qk" else "0")
   body = body.replace("RK_SKIPSMD", "1" if ATTN_D_PHASE == "sm" else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")

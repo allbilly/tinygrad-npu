@@ -160,6 +160,27 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 #if RK_SKIPQKD
   for (int t = 0; t < nh; t++) for (int j = 0; j <= last; j++) sc[t][j] = 0.0f;  /* attribution */
 #else
+#if RK_F16D
+  if (nh == 8 && D_ % 8 == 0) {
+    /* fp16 H8 QK for the 8:1 / dim-64 geometry (tinyllama): q rounded once per call, then each key's dot
+       runs in 8 half lanes instead of 4 fp32 lanes with a widen per vector. NUMERICS-CHANGING - ppl gate. */
+    __fp16 qh[8][D_];
+    for (int t = 0; t < 8; t++) {
+      const float *qt = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      for (int d = 0; d < D_; d++) qh[t][d] = (__fp16)qt[d];
+    }
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      for (int t = 0; t < 8; t++) {
+        H8 acc = (H8){0,0,0,0,0,0,0,0};
+        for (int d = 0; d < D_; d += 8) acc = acc + *(const H8 *)(qh[t] + d) * *(const H8 *)(kj + d);
+        float ssum = 0.0f;
+        for (int l = 0; l < 8; l++) ssum += (float)acc[l];
+        sc[t][j] = ssum * inv;
+      }
+    }
+  } else
+#endif
   if (nh == 2) {
     /* Two query heads share this KV head, so the K row is loaded and widened once per key and fed to
        both accumulators. Each head keeps its own ascending-d sum, so this is bitwise (bench_attn_hoist:
@@ -287,7 +308,7 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 #endif
   {
 #if RK_F16PV
-    if (D_ % 8 == 0 && nh <= 4) {
+    if (D_ % 8 == 0 && nh <= 4) {   /* qwen2-05b's 3/4-head groups only; nh<=8 was a silent change to tinyllama */
       /* fp16 PV for the fp32-head geometries (qwen2-05b's 7:1 / dim-64 parts get nh=3 or 4): one H8 load and
          one half-precision FMA per key per 8 lanes, instead of four H4 loads, four widens and four fp32 FMAs per
          16 lanes. NUMERICS-CHANGING - the accumulation runs in fp16; gate with ppl_gate, not parity. */
