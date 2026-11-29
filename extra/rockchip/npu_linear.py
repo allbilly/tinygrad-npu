@@ -606,6 +606,11 @@ SKIP_SYNCS = False
 # Ablation only: do not submit to the NPU. The planes hold stale data, so results are garbage;
 # this isolates how much of the host half is device contention rather than the loop.
 SKIP_SUBMIT = False
+# Ablation only, same contract as SKIP_SYNCS: drop the quantise or the dequantise from the emitted C.
+# The payload then holds stale codes (SKIP_QZ) or the output stale planes (SKIP_DQ), so results are
+# garbage; they exist to say which of the three host classes is exposed rather than inferred.
+SKIP_QZ = False
+SKIP_DQ = False
 QZ_THREADS = 4
 QZ_MIN_ELEMS = 32768
 # DISABLED, and measured neutral rather than harmful. An early comparison read 62.46 -> 67.85 ms of
@@ -687,11 +692,11 @@ typedef void rkq_fn_t(void **,int,int);
 typedef int rkq_dispatch_t(rkq_fn_t *,void **,int);"""
     # A norm plan runs serial: the pooled group would need params[11]/[12] through ctx[4] and its
     # own copy of the qz_row_n call, and the fused row is one row at m=1 anyway.
-    qpool = (_pool_addr() if (PARALLEL_QUANT and not key.norm
+    qpool = (_pool_addr() if (not SKIP_DQ and PARALLEL_QUANT and not key.norm
                               and qrows * key.depth_in >= QZ_MIN_ELEMS) else None)
     if qpool is None:
       qz_prelude = qz_group = ""
-      qz_body = quantize
+      qz_body = quantize if not SKIP_QZ else ""
     else:
       nq = QZ_THREADS
       qz_prelude = """
@@ -765,7 +770,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
     if dpool is None:
       dq_prelude = dq_group = ""
-      planes = "" if key.raw_out else planes_serial
+      planes = "" if (key.raw_out or SKIP_DQ) else planes_serial
     else:
       dq_rows = "".join(f"""
     {{{{

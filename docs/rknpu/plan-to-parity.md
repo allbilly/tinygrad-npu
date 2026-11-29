@@ -51,6 +51,26 @@ wall value, measured the only way that counts (paired, 8/8 valid, one process):
 result SwiGLU (M380) and argmax (M386) got. Both sites stay off (`NORM_IN_QUANT = False`), and the lever
 is closed on correctness **and** on timing (`mistake.md` M393).
 
+## Inside the fused call, all three host classes are exposed - and each is already at its floor
+
+Certified bench, one process per arm, baseline bracketed at both ends (drift **+0.024 ms**):
+
+| arm | step ms | delta | share |
+| -- | --: | --: | --: |
+| baseline (first) | 20.851 | - | - |
+| no cache syncs | 20.630 | **+0.221** | 1.06% |
+| no quantise | 20.613 | **+0.238** | 1.14% |
+| no dequantise | 20.532 | **+0.319** | 1.53% |
+| baseline (last) | 20.875 | - | - |
+
+So the 1.27 ms that `prefill_split` attributes to them is 0.78 ms of *exposed* wall, and the graph-level kernels
+(norm, swiglu, argmax, softmax) are the ones that are not exposed - which is exactly why fusing those was flat while
+these three have never been attacked. Their sum exceeds the 0.375 ms gap this harness measures.
+
+Each is nevertheless at its own floor: `qz_row` already ships an aarch64 NEON twin whose 2.5 us is call plus payload
+header; the dequantise moves its 78 KB at 24 GB/s; and the two syncs are ioctls for buffers that
+`RockchipDevice.allocate` creates `RKNPU_MEM_CACHEABLE`, where an uncached mapping would cost more in writes than the
+2.3 us it saves (`mistake.md` M405, M406).
 ## Each decode step is `traffic + 20.5 us x submits + host`, and the host is the whole gap
 
 `probe_submit_cost.py` fits the device from the driver's own counter (`dev.submit_seconds`), on three

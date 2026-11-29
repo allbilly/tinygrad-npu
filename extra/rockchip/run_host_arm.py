@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Run the certified bench with one host-ablation arm selected (separate process per arm).
+
+The fused plans are carved from a build-time arena that is never freed, so `_FUSED_PLANS` cannot be
+rebuilt more than a few dozen times in one process - the in-process ABBA this would otherwise use
+(`ab_host_ablate.py`) exhausts it. Each arm therefore runs in its own process, bracketed by baseline
+runs at both ends so drift is measurable rather than assumed.
+
+  python extra/rockchip/run_host_arm.py <base|sync|qz|dq> --ckpt ... --npu --prompt 128 --gen 16 ...
+"""
+import sys
+arm = sys.argv[1]
+sys.argv = [sys.argv[0]] + sys.argv[2:]
+import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import thread_split
+thread_split.install()
+from tinygrad.llm.kernels import replay_c
+replay_c.install()
+import npu_linear as NL
+NL.SKIP_SYNCS = arm == "sync"
+NL.SKIP_QZ = arm == "qz"
+NL.SKIP_DQ = arm == "dq"
+from bench_llm import main
+if "--npu" not in sys.argv:
+  sys.exit("requires --npu")
+raise SystemExit(main())
