@@ -48,6 +48,11 @@ Four of the five came from repairing a defect, not from making anything faster:
    by read: frame size, pool stacks, `F16PV`, `PVHOIST8`, my probe reference, the NPU expert path, prefill, and the
    attention body at both token counts. Next: dump the 18 kernels for that key and bisect them in halves.
    ```
+   `dump_decode_kernels.py` cannot do this for this row: it refuses the checkpoint with
+   `error: checkpoint hash mismatch` because it is pinned to a recorded workload. Adapt a copy, or run the
+   bench with a debug hook that prints each kernel name at launch, then read the last name before the fault.
+
+   ```
    DEBUG=2 DEV=CPU HALF=1 JIT=1 CAPTURING=1 PARALLEL=0 .venv/bin/python extra/rockchip/bench_replay_c.py \
      --ckpt "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
      --npu --prompt 1 --gen 1 --context 512 --warmups 0 --runs 1 --name ds-dbg --out docs/rknpu/results/dsocr-dbg
