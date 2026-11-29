@@ -3427,6 +3427,13 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+Progress on the gate, and its limit: a Viterbi SentencePiece encoder over the vocab's own scores, plus
+the **final logit softcap** that the `LOGITS_ALL` path was skipping, moved Gemma4 from 3,061,230 to
+**5,804** - both fixes are correct and committed - but 5,804 is still two orders above the 10-30
+expected, so the residual error is in the segmentation (unknowns for punctuation), not in the logits.
+Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
+ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
+
 The file does carry everything a tokenizer needs except the regex: 262,144 tokens,
 `tokenizer.ggml.model = gemma4`, scores and merges, and `add_space_prefix`. A greedy longest-match
 SentencePiece over those ids (`ppl_gate.spm_encode`, no scores, no byte fallback) reads **PPL 15,785** -
