@@ -89,6 +89,25 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## The m=128 INT8 task is compute-bound at 2 TOPS, not memory-bound
+
+One task at a time, device time from the driver counter (`probe_task_cost.py`, 30 reps):
+
+| m | n | k | weight MB | device µs | GB/s | TFLOP/s |
+| --: | --: | --: | --: | --: | --: | --: |
+| 1 | 12288 | 1536 | 18.87 | 621 | 30.4 | 0.06 |
+| 128 | 4096 | 1536 | 6.29 | 759 | 8.3 | 2.12 |
+| 128 | 8192 | 1536 | 12.58 | 1432 | 8.8 | 2.25 |
+| 128 | 12288 | 1536 | 18.87 | 2529 | 7.5 | 1.91 |
+
+Two things follow. The memory path is healthy: the same 18.87 MB streams at 30.4 GB/s (97% of the ceiling) when m=1.
+And at m=128 the time is **linear in total weight columns at ~2 TFLOP/s**, i.e. the MAC array runs at a third of the
+6 TOPS recipe while the bus sits at a quarter of its rate. That is the whole of gemma4's 268.0 ms device time against
+a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16 segments, 982 C calls, 0 fallbacks).
+
+A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
+the knob never changed the task layout.
+
 ## gemma4-e2b: the prefill device runs at 8.6 GB/s, a third of the ceiling
 
 The row is reproducible again after the `materialize_norms` repair (M400): TTFT 573.95 ms, decode 11.4575 tok/s,
