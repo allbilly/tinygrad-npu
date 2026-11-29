@@ -5038,3 +5038,24 @@ The two ways forward, neither of which is a small edit:
 2. pad tile 1 from 768 to a uniform depth so the chain is same-k - which reads 5.3x more weight bytes for
    that tile (4096 vs 768), i.e. more than the 21 us the merge saves.
 rted: `npu_linear.py` is clean at HEAD and no certified number changed.
+
+**Bisected again: the dequantise segfaults even in its minimal form, so the fault is the `out` binding.**
+Reduced the `k_accum` dequantise to `dst[j] = (float)s0[j]` - plane 0 only, no second plane, no
+activation scale, no weight scale, no concatenated `w_scale`, indices trivial:
+
+```
+raw_out=True   (dequantise not emitted at all) → runs, shape (1,896), 1 submit
+minimal dequantise (one plane, one multiply)   → SIGSEGV, exit 139
+```
+
+That clears every candidate of the last four turns at once: the two-plane sum, the per-plane scales, the
+concatenated `w_scale[n+...]` indexing, the `scales[m+row]` header, and the parts/width arithmetic are
+all absent from the crashing arm. What remains is the difference between the two arms: **`out`**. With
+`raw_out=True` the function returns the int32 planes buffer and never touches `self.out`; with any
+dequantise it writes `self.out`, which for this plan is `_plane_buffer(dev, rows, n, plane_slots=2,
+buffer_slot)`. A SIGSEGV on the first write to `out` means that pointer is not valid for the shape this
+plan declares - so the next check is `plan.out.size` against `rows*n*4*plane_slots`, and whether the
+plane pool returns a buffer for `(1, 896, 2)` at all. That is a two-line print, not a device experiment.
+
+Device state after every arm: smoke `max_abs_err=0.0000`, no orphans, no lock holder - these are
+host-side segfaults in the emitted C, not NPU faults.
