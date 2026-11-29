@@ -516,3 +516,19 @@ Predicted from 6 fewer submits at 21 us = 0.126 ms on 21.04 = +0.60%, and the me
 identical 63/63 in all three trials against the 103-submit baseline.
 
 So `qwen2-05b` moves 47.52 -> ~47.6, **not** to 48.78. Its remaining gap is ~1.1 ms/token, and the row stays behind.
+
+## The published config cannot be profiled through its own app - measured, not assumed
+
+Ran the same API reproduction with `ONPU_REPLAY_PROFILE=1` (verified first that the flag is NOT in qwen2's
+30-entry registry recipe, so the worker's `os.environ.update(required_environment)` cannot overwrite it):
+
+```
+complete: true    npu_submissions 8152    decode 48.17 tok/s (48.86 unprofiled, -1.4% for the counters)
+metrics keys: ... no profile field
+api.log lines mentioning profile/kernels: 0     worker output: nothing
+```
+
+So the app path yields the rate and the submit count but **no per-kernel table**. The archive's published report
+declares `native_execution.decode.profile = []`, and the worker does not print or expose the labels it accumulates.
+The only per-kernel reference data that exists is the retime build's profile (`ref-qwen2/kernel-profile.md`), which is
+a different flag set and is quoted as shares only.

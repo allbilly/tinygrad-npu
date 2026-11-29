@@ -43,7 +43,14 @@ def main() -> int:
   args = ap.parse_args()
 
   kv, _ = gguf_parse(args.ckpt)
-  ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT)[:args.prompt]
+  # Some GGUFs (TinyLlama) have no `tokenizer.ggml.pre`; the prompt's content does not matter for
+  # per-kernel attribution, only its length, so fall back to synthetic ids like bench_llm does.
+  try:
+    ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT)[:args.prompt]
+  except Exception as e:
+    print(f"[tokenizer] {type(e).__name__}: {e}; using synthetic ids", flush=True)
+    vocab = int(kv.get(f"{kv['general.architecture']}.vocab_size") or 32000)
+    ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(args.prompt - 1)]
   model, _ = Transformer.from_gguf(args.ckpt, max_context=args.context)
   NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
   pt = Tensor(ids, dtype="int32").reshape(1, len(ids)); tp = Tensor([0.0])
