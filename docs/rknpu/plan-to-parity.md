@@ -1,0 +1,94 @@
+# Plan: from 8/12 to on par with oNPU
+
+State at `dd0e04d79`: **8/12** (`ahead of oNPU on both`). Three certified gains this session —
+`qwen2-05b` 46.44→47.52, `tinyllama` 26.27→26.47, `qwen3-06b` 39.26→39.86 — and no row closed. All numbers
+below are measured; every gate is the two-run check this session validated (submit count + logits hash).
+
+## Phase 0 — settle the reference, because two of the four verdicts are unproven
+
+The published cells are not all reproducible and one has no recorded configuration at all. Until this is
+settled, "on par" is being judged against numbers of unknown provenance.
+
+| row | recorded configuration | status |
+| --- | --- | --- |
+| `tinyllama` | `~/tg-minicpm4-retime-candidate` @ `1107c67b2`+`b98eee00` | **reproduced: 25.0 vs published 27.04 (-7.5%)** |
+| `qwen2-05b` | `~/tg-retime-pack-fix` @ `1107c67b2`+`b98eee00`, ckpt `a07bd33b`, `--tile-columns 24576 --chunk-size 128`, 3+5 | **not yet run** (my two attempts used the wrong checkpoint, then the wrong flags - M376) |
+| `qwen3-06b` | **none** - no artifact directory in either retime cohort | cannot be settled from the archive |
+| `gemma4-e2b` | coldstart artifacts only, no measured retime | cannot be settled |
+
+**Action 0.1** — run `qwen2-05b` on `~/tg-retime-pack-fix` with ckpt `Qwen2-0.5B-Instruct-Q8_0.gguf`
+(`a07bd33b`), `--tile-columns 24576 --chunk-size 128`, 3+5. Two outcomes, both actionable:
+- ≈48.78 → our −2.6% is a real kernel deficit; continue Phase 1 unchanged.
+- ≈45.1 (−7.5% like tinyllama) → our 47.52 is **already ahead** of the live reference; the row is a staleness
+  artefact and the table should say so rather than chase it.
+
+**Action 0.2** — for `tinyllama`, decide the basis. Against the published 27.04 we are −2.1%; against the
+reference as it runs today (25.0) we are **+5.8%**. Both are true; the table must state which it uses.
+
+## Phase 1 — the one row that is reachable: `qwen3-06b` (9th row)
+
+Gap **0.385 ms** (25.088 → 24.703). Three measured items sum to almost exactly that:
+
+| item | worth | cumulative step | tok/s |
+| --- | --: | --: | --: |
+| now | - | 25.088 | 39.86 |
+| head chain (6 groups → 1 submit) | 0.105 | 24.983 | 40.03 |
+| fp16 arm's unrecovered shortfall | 0.240 | 24.743 | 40.42 |
+| head tail chained too | 0.021 | 24.722 | 40.45 |
+| target | | 24.703 | 40.48 |
+
+It ends **0.02 ms (0.08%) short** — inside that row's 1.5% trial spread, i.e. a parity-in-band result of the
+same kind already recorded for `qwen3-vl-2b`. Steps, in order:
+
+1. **Head chain** — the slice route (`954a8f963`): thread `plan_out` through `_fused_plan`, build one
+   `col_tiles` plan over the head's six 24384-wide groups in `head_argmax` with `col_wdma` from
+   `self.head_dma` (landed, inert, `6f1113dfc`) and scales from `self.head_scale` (`017a6e953`), slice the
+   raw buffer into six pieces plus the 5632 tail, and pass them unchanged to `argmax_tiles`.
+   Gate: submits 119 → 114, `logits_sha256=cb30e918…` unchanged, hit counter non-zero.
+2. **Recover the fp16 shortfall** — the arm saves 0.39 ms where the pooled bench predicts 0.63. The gap is
+   the only unexplained number in the row; measure the 28 calls at the row's key count with the pool idle vs
+   loaded before changing anything.
+3. 3+3 in the 68–70 °C band, commit if ≥ 40.48 or record as parity-in-band if within the measured spread.
+
+## Phase 2 — `qwen2-05b` and `tinyllama`: no measured lever reaches them
+
+| row | gap | head chain | remainder | only known path |
+| --- | --: | --: | --: | --- |
+| `qwen2-05b` | 0.544 ms | 0.105 | **0.44** | attention: `nh=7/dim=64` is outside the fp16 arm, and the generalised hoist measured **1.00×** there |
+| `tinyllama` | 0.945 ms | 0.105 | **0.84** | none measured |
+
+For `qwen2-05b` the remainder is one class — decode attention — with a measured 1.00× result. A new idea is
+required there (a two-head-group kernel for `nh=7` that splits 4+3, or a KV layout that halves the re-read),
+and it should be benched in isolation against the current kernel before any wiring, with the same tolerance
+question settled first (fp16 arithmetic is not bitwise: max rel diff 3.2e-3).
+
+## Phase 3 — `gemma4-e2b`: a device problem, not a kernel problem
+
+Prefill 553.0 vs 479.1 ms (**+15.4%**), device at **1.94 TFLOP/s against a 6 TOPS recipe ceiling**, and the
+alternate 6144-column tile measured **21% worse** in model. Nothing host-side bears on it. The only paths
+that move it are structural:
+
+- **4-bit weight body** — halves the bytes each submit reads. No `_matmul_body` variant exists for it; this is
+  a new device format, multi-session, and must be gated per-shape before it touches the table.
+- **Or accept the cell**: it is the one row where the published number may simply be out of reach for this
+  recipe.
+
+## The honest ceiling of this plan
+
+- **9/12** is achievable: `qwen3-06b` with the head chain and the fp16 shortfall recovered, as parity-in-band.
+- **10–11/12** requires a *new* attention idea for `qwen2-05b` and something unmeasured for `tinyllama`.
+- **12/12** requires the 4-bit weight body (or asynchronous submit with a two-stream forward, which changes
+  what a row measures).
+
+Every step above has a measured gate and a known cost. None of it needs a decision from the user except the
+last: whether a parity-in-band result counts as "on par", and whether a row's meaning may change.
+
+## Method rules that cost the most time this session, to be followed in the plan
+
+1. Read the faulting instruction before building behavioural arms — the K-merge bug was found in one gdb
+   store offset after five refuted theories.
+2. Enumerate every artifact directory matching a model before saying a published cell cannot be reproduced
+   (M376).
+3. Take the configuration from the model's own receipt/manifest, never from a neighbouring model's.
+4. Gate every change with submit count + logits hash in the same commit; three activations failed silently
+   because they were written before the gate existed.
