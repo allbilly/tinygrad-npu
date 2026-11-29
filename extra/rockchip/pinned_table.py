@@ -47,7 +47,7 @@ SRC = {
   "tinyllama": "tinyllama-tile8",
   "gemma4-e2b": "gemma4-tile8",
   "qwen25-15b": "qwen25-15b-clean",
-  "qwen3-vl-2b": "qwen3-vl-2b-clean",
+  "qwen3-vl-2b": "qwen3-vl-2b-hoist",
 }
 
 

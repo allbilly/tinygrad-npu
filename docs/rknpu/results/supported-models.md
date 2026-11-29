@@ -3434,6 +3434,16 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**The hoist also applies to qwen3-vl-2b (its ratio is 2 as well), and it improves both columns.**
+Launch at 54.5 C, 3+3: 321.4/326.7/321.4 ms TTFT and 16.157/16.167/16.159 tok/s at 71.2-73.0 C, zero
+drift. Against the previous artefact (333.9 / 16.13) that is **-3.7% prefill and +0.2% decode**, at a
+slightly hotter band - so the row is now -11.2% ahead on prefill and **+0.5% on decode**, firmer than
+the +0.3% that was recorded as parity-in-band.
+
+Note for the remaining rows: the hoist is gated on `nh == 2` and only qwen3-06b (16/8) and qwen3-vl-2b
+(16/8) qualify. tinyllama is 32/4, qwen2-05b 14/2 and gemma4 16/4, so re-certifying those would measure
+an unchanged kernel.
+
 **The K/V hoist is wired and it moves the decode column, which the tiling could not.** `attn_headgroup`
 now loads and widens the shared K row once per key for the two query heads that share a KV head
 (`nh == 2`, with the original loop kept for other geometries). Parity: `cb30e91817239109...` unchanged.
