@@ -556,3 +556,24 @@ another submit reduction - the same shape as `qwen2-05b`.
 
 qwen3-06b's own table lists attention 1.49 ms of a 25.09 ms step, which does fit inside its 3.02 residual, so that one
 stands.
+
+## VIZ=2 works, but the aggregate mixes prefill and decode
+
+Ran tinyllama with `VIZ=2` (1 warm-up + 1 measured, 2 decode tokens). The tool saved its pkls and
+`python -m tinygrad.viz.cli` lists the sources (`CPU`, `TINY`, `PYTHON:COPY`). The CPU top table is dominated by the
+**prefill** shapes because both prefills are in the same profile:
+
+| entry | total | calls |
+| --- | --: | --: |
+| `E_352_64_32_8_4` | 2623.62 ms | 22 |
+| `r_2816_4_512_4` | 959.55 ms | 44 |
+| `E_64_128_32_8_4` | 943.36 ms | 22 |
+| `E_360448_32_2` | 775.63 ms | 22 |
+
+Decode's CPU kernels (attention, swiglu, argmax at m=1) are each below 2% of that aggregate and therefore not
+separable from it. `--interval` needs start/end markers, and `bench_replay_c`/`bench_llm` emit none; `-q` matches
+rewrite sources, not kernel names.
+
+So a decode-only `VIZ` timeline needs either a marker around the decode loop or `--prompt 1` (which changes the
+shapes). That is the next instrumentation step, and it is why the 2.7-3.0 ms residual of the three decode rows is
+still split only into "named CPU kernels 1.46 ms + rest" for qwen2-05b and not at all for tinyllama.
