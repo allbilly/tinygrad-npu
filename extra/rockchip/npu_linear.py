@@ -989,7 +989,10 @@ class _FusedInt8Plan:
           # slices of one packed matrix - the head's 6 x 24384 groups, each its own pack_weight_int8
           # result (`:1513-1514`). Nothing passes it yet; when it is None the arithmetic below is
           # unchanged, so this is inert until the caller opts in. No allocation moves (M150).
-          _wdma = col_wdma or (weight_dma + wc * k for _d, wc, _w in col_tiles)
+          # Materialised, not a generator: the `regions` loop below reads it once per row half, and a
+          # generator is exhausted by the first pass - which built 2 of 4 sources and crashed phi3-38b
+          # in the part_tables guard (M436/M437). Same arithmetic, read twice.
+          _wdma = col_wdma or tuple(weight_dma + wc * k for _d, wc, _w in col_tiles)
           srcs = tuple((m, w, k, self.payload.dma + header + g * m * k,
                         _wd, self.out.dma + (g * n_merged + dst) * m * 4)
                        for g in range(regions)

@@ -41,7 +41,7 @@ REF = {
 # and both re-ran at 0% spread with zero drift on all three clocks.
 SRC = {
   "deepseekocr-3b": "dsocr-split-clean2",
-  "phi3-38b": "cool-phi3-38b",
+  "phi3-38b": "cert-wdma-phi3",
   "qwen3-06b": "cert-mrowsoff-qwen3-06b",
   "qwen2-05b": "qwen2-05b-f16pv-mrows",
   "tinyllama": "cert-mrowsoff-tinyllama",
