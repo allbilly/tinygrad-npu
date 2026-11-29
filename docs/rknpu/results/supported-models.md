@@ -4949,3 +4949,25 @@ does say the row's deficit is, at least partly, an artefact of comparing our run
 historical number whose own recipe no longer reaches it. Settling it needs the two engines measured
 back-to-back in one thermal window (ours 3+3, reference 1+3, alternating), not two numbers taken weeks
 apart.
+
+**K-tile chain: construction verified, execution terminates - reverted unshipped.** Implemented behind a
+`k2` key field (two-window `qz_row` quantise into a 4864-stride payload, `k_accum` dequantise, one
+`int8_task_plan_multi` with two sources and two planes). Verification on the real geometry
+(n=896, k=4096+768):
+
+| check | result |
+| --- | --- |
+| packed tiles | A (28,128,32,32), B (28,24,32,32) - each its own tensor, as expected |
+| concatenated weight scales | 1792 = 2 x 896 |
+| plan construction | **OK - `tasks 6`** (2 sources x 3 cores), `planes 2`, `k2 768` |
+| execution | **process terminates with no output** (no traceback, i.e. a hard fault, not an exception) |
+
+Device health after: smoke test `max_abs_err=0.0000`, no orphaned processes, no lock holder - so it was a
+host-side termination, not a wedge. The chain construction being right (6 tasks) says the remaining
+fault is in the submit or in the `k_accum` dequantise - most likely the dequantise writing over
+`key.parts`, whose three parts cover `round_up(n/3,32)` columns and can exceed `key.n` when `n` is not
+divisible by 96 (896/3 -> 320, i.e. 960 > 896). That is the first thing to check next time, before any
+device run: it is an out-of-bounds write into the second plane, which is exactly how a silent segfault
+in this path would present.
+
+Reverted: `npu_linear.py` is clean at HEAD and no certified number changed.
