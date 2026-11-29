@@ -3427,6 +3427,16 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+**Implemented for Gemma4 and gated: it fails, at PPL ratio 1.0717.** `gemma4.py:110` now takes
+`dtypes.float` under `KV_FP32` and `:136` casts the store to the cache's own dtype, so the arms provably
+differ - the gate went from a vacuous 1.000000 to **1856.99 against 1732.74, ratio 1.0717, limit 1.005,
+FAIL**. So with a genuinely fp32 cache Gemma4's perplexity is 7.2% *worse*, i.e. the fp32 read path is
+not numerically equivalent to the fp16 one for this decoder.
+
+Flag back off; the store-dtype fix stays (it is correct regardless). The hand-off is now a measured
+negative rather than an untested claim: it would have to be debugged before it could be considered, and
+its ceiling is 29 ms of a 73.9 ms gap.
+
 **Why the arms were identical: `KV_FP32` never applied to Gemma4.** `gemma4.py:110` allocates its own
 `cache_kv` - Gemma4 never runs `TransformerBlock._init_state`, where the flag lives - and
 `gemma4.py:136` casts the store to `dtypes.half` unconditionally. So both arms ran an fp16 cache, the
