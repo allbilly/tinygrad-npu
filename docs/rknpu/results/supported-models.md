@@ -3434,6 +3434,19 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**Generalising the hoist to nh > 2 is bounded at 4-7% of the deficits it would target, so it is not
+worth its wiring.** The nh==2 path bought 1.13x on the attention class; applied to each row that still
+takes the unhoisted loop:
+
+| row | attention/step | gain at 1.13x | new rate | target | share of deficit |
+| --- | --: | --: | --: | --: | --: |
+| `tinyllama` | 1.230 ms | 0.142 | 26.30 | 27.04 | **4%** |
+| `qwen2-05b` | 0.625 ms | 0.072 | 46.60 | 48.78 | **7%** |
+| `gemma4-e2b` | 4.518 ms | 0.520 | 11.44 | 11.37 | would clear it, but that row is blocked on **prefill** |
+
+So the generalised kernel - a generated unroll per nh, three benches, three parity gates and three
+cool-start runs - cannot close a row. Recorded instead of built, with the numbers.
+
 **The hoist also applies to qwen3-vl-2b (its ratio is 2 as well), and it improves both columns.**
 Launch at 54.5 C, 3+3: 321.4/326.7/321.4 ms TTFT and 16.157/16.167/16.159 tok/s at 71.2-73.0 C, zero
 drift. Against the previous artefact (333.9 / 16.13) that is **-3.7% prefill and +0.2% decode**, at a
