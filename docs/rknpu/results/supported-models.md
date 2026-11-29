@@ -5292,3 +5292,24 @@ codes, scales and dequantise are unchanged element for element, which the plan-l
 (0 of 896 differ) and the model now confirms end to end.
 
 So `qwen2-05b` 46.44 -> 47.52 and `tinyllama` 26.27 -> 26.47 are timing-only changes, and both rows stand.
+
+**Head-chain sites 3-4 written once, did not engage, reverted - with the silent-failure cause identified.**
+The activation block was added before `pieces = []`, building one `col_tiles` plan over the head's whole
+groups plus a `cat` with the tail. Gated on both required checks:
+
+```
+fused_breakdown submits/step: 103   (expected 98 -> the branch did NOT fire)
+parity_split logits_sha256:   cb30e91817239109ffd0a5870046e128   (unchanged - tree was still correct)
+-> reverted automatically
+```
+
+The cause is a silent skip in my own condition: the block looks `self.head_scale` / `self.head_dma` up by
+the loop's `tile`, but those dicts are keyed by the **packed grid** (`self.packed[i][0]`, i.e. `TILE =
+24384`). For a wide Linear the loop's `tile` need not equal that, so the lookup returns `None` and the
+branch is skipped with no error. Any re-attempt must key on the packed grid and **assert** that the branch
+fired (e.g. a counter that must be non-zero after one forward), because a condition that can only fail
+silently is what made this cost a run.
+
+Nothing else was wrong: the plan probe had already shown the chain is legal (`out.size 585728 >= 585216`,
+`tasks 18`, `cols 6`), the per-tile bases and concatenated scales are landed and parity-clean, and the
+parity hash survived even with the block present.
