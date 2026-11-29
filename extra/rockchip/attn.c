@@ -476,8 +476,13 @@ static void rockchip_attn_part(void *args, int group) {
     int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
     if (a >= b) continue;
     for (int i = 0; i < TOK; i += 8) {
+#if RK_NOATTN8
+      /* attribution only: skip the whole prefill attention call, leaving the output untouched */
+      (void)a; (void)i;
+#else
       if (i + 7 < TOK) attn_headgroup8(out, q, k, v, i, pos, a, b - a, bh_kv);
       else for (int kk = i; kk < TOK; kk++) attn_headgroup(out, q, k, v, kk, pos, a, b - a, bh_kv);
+#endif
     }
   }
 }

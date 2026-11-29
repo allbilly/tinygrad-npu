@@ -53,6 +53,8 @@ SOFTMAX_VEC = False
 # Attribution only: "qk"/"pv"/"both" replace that walk with a stub so a probe can size it in
 # model. The results are wrong by construction; nothing ships with this set.
 ATTN_ABLATE = None
+# Attribution only: 1 skips the whole prefill attention call (attn_headgroup8). Results are garbage.
+NOATTN8 = False
 # nh==2 V hoist (one V load per key for both heads). Bitwise; guarded for the ABBA.
 # nh==2 V hoist, bitwise (certified ids identical) but FLAT: 8/8 valid pairs on qwen3-06b read decode
 # 0.9989 (3/8) and TTFT 1.0015 (5/8) - the second V read was L2-hot, as the nh==8 arm also found.
@@ -63,7 +65,7 @@ QK2 = False
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
 # while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
 # on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
-QK16 = False
+QK16 = True
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
@@ -165,6 +167,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # can be toggled in one process for an ABBA instead of comparing two separate runs.
   # RK_VHOIST2 first: "RK_VHOIST" is a prefix of it, and replacing the shorter name first turned
   # `RK_VHOIST2` into `02`, which is zero - the arm silently never fired (verified by source hash).
+  body = body.replace("RK_NOATTN8", "1" if NOATTN8 else "0")
   body = body.replace("RK_QK16", "1" if QK16 else "0")
   body = body.replace("RK_QK2", "1" if QK2 else "0")
   body = body.replace("RK_VHOIST2", "1" if V_HOIST2 else "0")

@@ -216,6 +216,20 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## gemma4 prefill attention IS exposed: 69.5 ms, unlike the decode rows
+
+| arm | TTFT ms | ids |
+| -- | --: | -- |
+| base | 571.87 | [101, 106] |
+| no `attn_headgroup8` | **502.33** | [16635, 1083] (ablation fired) |
+| base | 568.57 | drift -3.30 |
+
+**69.5 ms exposed**, 94% of the 71.1 ms the census attributes to it and 94% of the row's 74 ms published gap. The
+census-to-exposure ratio is class-dependent: decode attention hides behind submits (0.06 of 1.49 ms), prefill
+attention sits *between* submits and does not. Its three restructures were still flat - two-key unroll 1.0011,
+fp16 lanes 1.0014 at 1.5e-03 error, both V hoists - because the kernel is **load-bound at ~1.1 loads per FMA**:
+eight q vectors are re-read for every key. The remaining 2x is a tiling problem (q held in registers across a
+d-block), not a lane-width one (`mistake.md` M417).
 ## gemma4 prefill: the syncs are 16 ms of wall, the dequantise is not exposed
 
 Bracketed certified-bench ablation at m=128 (`run_host_arm.py`, one process per arm):

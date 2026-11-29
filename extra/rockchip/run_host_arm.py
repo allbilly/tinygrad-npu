@@ -21,6 +21,9 @@ import npu_linear as NL
 NL.SKIP_SYNCS = arm == "sync"
 NL.SKIP_QZ = arm == "qz"
 NL.SKIP_DQ = arm == "dq"
+if arm == "noattn8":
+  import attn_native as AN
+  AN.NOATTN8 = True
 from bench_llm import main
 if "--npu" not in sys.argv:
   sys.exit("requires --npu")
