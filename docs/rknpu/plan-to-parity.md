@@ -216,6 +216,25 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## Speculation has no slot to fill, and the cell it must beat is ordinary decode
+
+Decoding qwen2-05b while a second thread submits an independent `1x896x896` GEMM:
+
+| arm | ms/step |
+| -- | --: |
+| solo decode | 25.45 |
+| with an intruder thread | **35.29** |
+| intruder submits per step | 7.4 |
+| their own device time (46 us each) | 0.34 |
+
+**+9.83 ms for 0.34 ms of work** - 1.3 ms per competing submit, 28x its own cost. Submission serialises and the
+decode pipeline loses far more than the intruder gains, so the device has no cheap idle slot for a speculative
+token to occupy.
+
+The protocol question is separate and settled by the published cell itself: the reproduced report reads
+`generation_mode: ordinary`, `speculation_routing.requested: off`, `selected: ordinary`, `decode_timing_basis:
+generated_tokens`. A lookahead row would be a different measurement from the one the table compares against
+(`mistake.md` M414).
 ## Submit chaining: the mechanism works, the pairs do not exist
 
 `int8_task_plan_multi` accepts two sources with independent lhs/rhs/out (`tasks 6, cores 7, parts 2`), and
