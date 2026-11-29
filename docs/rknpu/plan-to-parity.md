@@ -51,6 +51,30 @@ wall value, measured the only way that counts (paired, 8/8 valid, one process):
 result SwiGLU (M380) and argmax (M386) got. Both sites stay off (`NORM_IN_QUANT = False`), and the lever
 is closed on correctness **and** on timing (`mistake.md` M393).
 
+## Each decode step is `traffic + 20.5 us x submits + host`, and the host is the whole gap
+
+`probe_submit_cost.py` fits the device from the driver's own counter (`dev.submit_seconds`), on three
+shapes with the task array built once per plan: 0.8 MB -> 48.25 us, 8.7 MB -> 298.88, 21.8 MB -> 718.30.
+That is **31.3 GB/s and 20.5 us of fixed cost per submit**, so the constant is silicon, not our task
+construction — the earlier idea that it might be register-program building is retired. 97 submits is
+therefore 1.99 ms of any decode token, and chaining is the only way to reclaim it (the head chain already
+did: 5 x 21 us = 0.105 ms measured).
+
+The same subtraction on the certified reports, which record the driver's `decode_npu_ms_per_token`:
+
+| row | weights MB | traffic @31.3 GB/s | submits | submit cost | predicted device | measured device | step | **host** | oNPU step | gap |
+| -- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| qwen2-05b | 494.0 | 15.78 | 97 | 1.99 | 17.77 | 18.05 | 20.96 | **2.91** | 20.50 | 0.46 |
+| qwen3-06b | 596.0 | 19.04 | 113 | 2.32 | 21.36 | 21.00 | 24.97 | **3.97** | 24.70 | 0.27 |
+| tinyllama | 1034.4 | 33.05 | 90 | 1.85 | 34.90 | 34.10 | 37.78 | **3.68** | 36.98 | 0.80 |
+
+Predicted device agrees with the measured counter to 2% on all three rows, so the decomposition is closed:
+the device is at the ceiling, the submit cost is silicon, and **the entire gap is host**. The bound each row
+needs to clear is 16% of its host (qwen2-05b), 7% (qwen3-06b) and 22% (tinyllama) — and with the host
+removed entirely the rows would read 55.4 / 47.6 / 29.3 tok/s, all ahead of oNPU. So these rows are
+reachable, but only by *removing* host work: every fusion tried so far moved the work into the serial C
+path instead (M380, M393), which is why none of them moved the wall.
+
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`
