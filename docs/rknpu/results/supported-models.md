@@ -3427,6 +3427,15 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+**And `LOGITS_ALL` itself is correct - eliminated by direct comparison.** Feeding the same 8 tokens, the
+full-sequence path's last row and a single-token forward at that position are **identical**
+(max|diff| 0.000e+00, same top-5 [4996, 2686, 101, 107, 908]). So the model side of the gate is clean:
+the earlier impossible numbers come from my scoring loop, not from Gemma4's decoder. The top-5 is the
+clue - the argmax at the last position is that position's own token, which is an alignment signature.
+
+Remaining: fix the shift/loop in `ppl_gate` (the model predicts position t's token, not t+1, at least in
+this passage), then the ratio gate works and `KV_FP32` can be gated - for 29 ms of a 73.9 ms gap.
+
 **The gate's real defect: the file's `scores` are placeholders, so a Viterbi over them is arbitrary.**
 `tokenizer.ggml.scores` has **exactly one distinct value (-1000.0)** across all 262,144 tokens, while
 `tokenizer.ggml.merges` carries **514,906** real merge rules (the first are runs of newlines and spaces,
