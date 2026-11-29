@@ -318,7 +318,85 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
   const float inv = 1.0f / 16.0f;
   const int lastmax = pos + i + 7;
-#if RK_QK16
+#if RK_QK44
+  /* Four queries x four keys per block, fully unrolled so all 16 accumulators live in registers.
+     Per d step that is 4 q loads + 4 k loads for 16 FMAs (1.5 ops/FMA against 2.1), and each q
+     vector is re-read 4x fewer times. Every accumulator still sums d ascending with the same four
+     lane partials, so the result is bitwise; keys past `lastmax` fall to the scalar tail. */
+  for (int t = 0; t < nh; t++) {
+    for (int qi0 = 0; qi0 < 8; qi0 += 4) {
+      const float *q0 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 0)) * D_;
+      const float *q1 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 1)) * D_;
+      const float *q2 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 2)) * D_;
+      const float *q3 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 3)) * D_;
+      int j = 0;
+      for (; j + 3 <= lastmax; j += 4) {
+        const __fp16 *kj0 = k + ((size_t)bh_kv * CAP + (j + 0)) * D_;
+        const __fp16 *kj1 = k + ((size_t)bh_kv * CAP + (j + 1)) * D_;
+        const __fp16 *kj2 = k + ((size_t)bh_kv * CAP + (j + 2)) * D_;
+        const __fp16 *kj3 = k + ((size_t)bh_kv * CAP + (j + 3)) * D_;
+        F4 a00 = (F4){0,0,0,0}, a01 = (F4){0,0,0,0}, a02 = (F4){0,0,0,0}, a03 = (F4){0,0,0,0}, a10 = (F4){0,0,0,0}, a11 = (F4){0,0,0,0}, a12 = (F4){0,0,0,0}, a13 = (F4){0,0,0,0}, a20 = (F4){0,0,0,0}, a21 = (F4){0,0,0,0}, a22 = (F4){0,0,0,0}, a23 = (F4){0,0,0,0}, a30 = (F4){0,0,0,0}, a31 = (F4){0,0,0,0}, a32 = (F4){0,0,0,0}, a33 = (F4){0,0,0,0};
+        for (int d = 0; d < D_; d += 4) {
+          const F4 qv0 = *(const F4 *)(q0 + d);
+          const F4 qv1 = *(const F4 *)(q1 + d);
+          const F4 qv2 = *(const F4 *)(q2 + d);
+          const F4 qv3 = *(const F4 *)(q3 + d);
+          const F4 kv0 = __builtin_convertvector(*(const H4 *)(kj0 + d), F4);
+          const F4 kv1 = __builtin_convertvector(*(const H4 *)(kj1 + d), F4);
+          const F4 kv2 = __builtin_convertvector(*(const H4 *)(kj2 + d), F4);
+          const F4 kv3 = __builtin_convertvector(*(const H4 *)(kj3 + d), F4);
+            a00 = a00 + qv0 * kv0;
+            a01 = a01 + qv0 * kv1;
+            a02 = a02 + qv0 * kv2;
+            a03 = a03 + qv0 * kv3;
+            a10 = a10 + qv1 * kv0;
+            a11 = a11 + qv1 * kv1;
+            a12 = a12 + qv1 * kv2;
+            a13 = a13 + qv1 * kv3;
+            a20 = a20 + qv2 * kv0;
+            a21 = a21 + qv2 * kv1;
+            a22 = a22 + qv2 * kv2;
+            a23 = a23 + qv2 * kv3;
+            a30 = a30 + qv3 * kv0;
+            a31 = a31 + qv3 * kv1;
+            a32 = a32 + qv3 * kv2;
+            a33 = a33 + qv3 * kv3;
+        }
+          sc[t][qi0 + 0][j + 0] = (a00[0] + a00[1] + a00[2] + a00[3]) * inv;
+          sc[t][qi0 + 0][j + 1] = (a01[0] + a01[1] + a01[2] + a01[3]) * inv;
+          sc[t][qi0 + 0][j + 2] = (a02[0] + a02[1] + a02[2] + a02[3]) * inv;
+          sc[t][qi0 + 0][j + 3] = (a03[0] + a03[1] + a03[2] + a03[3]) * inv;
+          sc[t][qi0 + 1][j + 0] = (a10[0] + a10[1] + a10[2] + a10[3]) * inv;
+          sc[t][qi0 + 1][j + 1] = (a11[0] + a11[1] + a11[2] + a11[3]) * inv;
+          sc[t][qi0 + 1][j + 2] = (a12[0] + a12[1] + a12[2] + a12[3]) * inv;
+          sc[t][qi0 + 1][j + 3] = (a13[0] + a13[1] + a13[2] + a13[3]) * inv;
+          sc[t][qi0 + 2][j + 0] = (a20[0] + a20[1] + a20[2] + a20[3]) * inv;
+          sc[t][qi0 + 2][j + 1] = (a21[0] + a21[1] + a21[2] + a21[3]) * inv;
+          sc[t][qi0 + 2][j + 2] = (a22[0] + a22[1] + a22[2] + a22[3]) * inv;
+          sc[t][qi0 + 2][j + 3] = (a23[0] + a23[1] + a23[2] + a23[3]) * inv;
+          sc[t][qi0 + 3][j + 0] = (a30[0] + a30[1] + a30[2] + a30[3]) * inv;
+          sc[t][qi0 + 3][j + 1] = (a31[0] + a31[1] + a31[2] + a31[3]) * inv;
+          sc[t][qi0 + 3][j + 2] = (a32[0] + a32[1] + a32[2] + a32[3]) * inv;
+          sc[t][qi0 + 3][j + 3] = (a33[0] + a33[1] + a33[2] + a33[3]) * inv;
+      }
+      for (; j <= lastmax; j++) {
+        const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+        F4 b0 = (F4){0,0,0,0}, b1 = (F4){0,0,0,0}, b2 = (F4){0,0,0,0}, b3 = (F4){0,0,0,0};
+        for (int d = 0; d < D_; d += 4) {
+          const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+          b0 = b0 + *(const F4 *)(q0 + d) * kv;
+          b1 = b1 + *(const F4 *)(q1 + d) * kv;
+          b2 = b2 + *(const F4 *)(q2 + d) * kv;
+          b3 = b3 + *(const F4 *)(q3 + d) * kv;
+        }
+        sc[t][qi0 + 0][j] = (b0[0] + b0[1] + b0[2] + b0[3]) * inv;
+        sc[t][qi0 + 1][j] = (b1[0] + b1[1] + b1[2] + b1[3]) * inv;
+        sc[t][qi0 + 2][j] = (b2[0] + b2[1] + b2[2] + b2[3]) * inv;
+        sc[t][qi0 + 3][j] = (b3[0] + b3[1] + b3[2] + b3[3]) * inv;
+      }
+    }
+  }
+#elif RK_QK16
   for (int j = 0; j <= lastmax; j++) {
     const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
     for (int t = 0; t < nh; t++) {

@@ -216,6 +216,22 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## The prefill QK does not respond to load blocking either - and its drift is 11 ms
+
+Four queries x four keys, fully unrolled so all 16 accumulators are registers (the dynamic-indexed first version
+spilled and read 581-595 ms):
+
+| arm | TTFT ms | temp |
+| -- | --: | --: |
+| QK44 off | 576.01 | 70.2 |
+| QK44 on | 574.75 | 70.2 |
+| QK44 on | 576.87 | 70.2 |
+| QK44 off | 564.94 | 70.2 |
+
+Bitwise (ids unchanged) and flat: the two arms of the **same** configuration differ by **11.07 ms**, and the effect
+(-5.3 ms) is inside that. So gemma4's prefill carries ~2% run-to-run drift and only the 69.5 ms attention ablation
+was well outside it. The kernel also does not respond to load blocking (QK2, QK44), lane width (QK16) or V hoisting,
+which means its 66.6 GFLOP/s at 46% of peak is not bound by any of those (`mistake.md` M418).
 ## gemma4 prefill attention IS exposed: 69.5 ms, unlike the decode rows
 
 | arm | TTFT ms | ids |
