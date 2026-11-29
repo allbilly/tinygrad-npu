@@ -202,22 +202,43 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
     for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
-    float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
-    for (int d0 = 0; d0 < D_; d0 += 16) {
-      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+  }
+  if (nh == 8) {
+    /* V hoisted across the eight query heads: one V load per key for all eight instead of eight
+       passes. K/marginal reads were L1-hot (M388) but V is 512 KB/layer for tinyllama, so the
+       eight passes stream it from L2/L3. d0 steps 4 here so the eight accumulators fit registers;
+       per head the j order is unchanged, so this is bitwise against the per-t loop. */
+    for (int d0 = 0; d0 < D_; d0 += 4) {
+      F4 b[8];
+      for (int t = 0; t < 8; t++) b[t] = (F4){0, 0, 0, 0};
       for (int j = 0; j <= last; j++) {
-        const float p = s[j];
         const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
-        const F4 pv = (F4){p, p, p, p};
-        a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
-        a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
-        a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
-        a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+        const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+        for (int t = 0; t < 8; t++) { const float p = sc[t][j]; b[t] = b[t] + (F4){p, p, p, p} * vv; }
       }
-      *(F4 *)(oi + d0)      = a0;
-      *(F4 *)(oi + d0 + 4)  = a1;
-      *(F4 *)(oi + d0 + 8)  = a2;
-      *(F4 *)(oi + d0 + 12) = a3;
+      for (int t = 0; t < 8; t++)
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + t)) * D_ + d0) = b[t];
+    }
+  } else {
+    for (int t = 0; t < nh; t++) {
+      float *s = sc[t];
+      float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+        F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+        for (int j = 0; j <= last; j++) {
+          const float p = s[j];
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 pv = (F4){p, p, p, p};
+          a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+          a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+          a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+          a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+        }
+        *(F4 *)(oi + d0)      = a0;
+        *(F4 *)(oi + d0 + 4)  = a1;
+        *(F4 *)(oi + d0 + 8)  = a2;
+        *(F4 *)(oi + d0 + 12) = a3;
+      }
     }
   }
 }

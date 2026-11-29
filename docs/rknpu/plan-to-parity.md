@@ -1043,3 +1043,22 @@ So the two candidate directions left in the plan are both closed by evidence rat
 * gemma4 "new recipe": the shape is legal by design and both axes are refuted.
 
 That leaves no lever in this tree that any measurement supports for the four trailing rows.
+
+## V hoist for the nh==8 arm: a real, bitwise gain (3/3, +0.59%)
+
+Unlike the K hoist (M388, flat because K lines are L1-hot), V is 512 KB/layer at 512 context, so the eight per-head
+passes stream it from L2/L3. Hoisting the V load across the eight query heads (one load per key, d0 step 4 so eight
+accumulators fit registers, j order unchanged) is bitwise:
+
+| arm | trials | median |
+| --- | --- | --: |
+| baseline (`tinyllama-ktiles`) | 26.5078 / 26.3753 / 26.4682 | 26.4682 |
+| V hoist | 26.6256 / 26.6449 / 26.6150 | **26.6256** |
+
+Same 67.5-69.3 C, ids identical 63/63, paired **+0.44% / +1.02% / +0.55%**, median **+0.59%**. It does not flip the row
+(27.04 needs +1.6%), but it is the first attention change that pays.
+
+**Caveat before touching the table:** TTFT read 249.99 ms against 230.2 for the baseline, although this change cannot
+touch prefill - prefill runs `attn_headgroup8`, a different function from the one edited. Tinyllama's TTFT has drifted
+230 -> 238 -> 244 -> 250 across today's runs of unchanged prefill code, so the move is environmental, not attributable.
+The row's prefill column must be re-measured before `pinned_table.py` points at this report.
