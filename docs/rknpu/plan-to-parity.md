@@ -342,3 +342,19 @@ The published report records `npu_submissions = 8152` for 64 decode tokens; subt
 Ours is better on both sub-classes we control — faster kernels and 24 fewer submits — and still loses, because the
 reference pays nothing per token on the host. That is the row in one table: `qwen2-05b` is a host-loop row, not a
 kernel row.
+
+## qwen2-05b: the checkpoint difference is metadata only - no confound
+
+M376 recorded that our certified row ran `checkpoints/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf` (`834f4115`) while the
+published cell ran `Qwen2-0.5B-Instruct-Q8_0.gguf` (`a07bd33b`). Measured now:
+
+```
+same tensor names (290)          True
+byte differences                 11,184 of 531,065,536   (0.0021%)
+all differences below            6,000,000 B  -> 0 above 6 MB
+tokenizer ids for the same text  identical
+```
+
+The weights are byte-identical from the data section onward; the differences are the `general.name` string and the
+tokenizer/metadata block. So the two checkpoints are the same model for timing purposes and **the -2.6% is not a
+checkpoint artefact**. One real difference remains: our certified argv uses `--gen 63` where the reference decodes 64.
