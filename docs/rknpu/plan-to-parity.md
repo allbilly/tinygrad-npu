@@ -26,6 +26,23 @@ FFN width), the fused branch dropped the bias, and passing the rms multiplier as
 depends on — 1.08 logits apart in model against 0 of 1152 at plan level. `NORM_IN_QUANT` therefore ships **off**; the
 wired path is correct up to the in-model dependency, which is the open question.
 
+## Norm fusion: exact at the certified context, unexplained at 8 tokens
+
+`probe_norm_quant_in_model.py` builds both arms fresh per cached length and reports the decode-step
+difference (prefill is 0.000e+00 at every length, because the fusion is gated to `T==1`):
+
+| cached length | max\|dlogits\| decode |
+| --: | --: |
+| 8 | **1.433** (reproduced 3/3) |
+| 32 | **0.000** (2/2, bitwise) |
+| 72 | 2.9e-06 |
+| 140 | 3.8e-06 |
+
+So the fused path is bitwise at 32 and fp32-rounding-exact at the certified 128-token context; the
+8-token case is deterministic and unexplained. That is not a race (it does not grow with attention work)
+and not arithmetic (it vanishes at 32). Until it is explained the fusion stays off, and the probe above is
+the smallest reproduction: two arms, one length, one comparison.
+
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`
@@ -49,16 +66,13 @@ wired path is correct up to the in-model dependency, which is the open question.
    SwiGLU experiments did not justify booking their profiler durations as savings (`mistake.md`, M380, M386–387).
    If a class cannot cover the gap alone, report its measured contribution rather than extrapolating.
 
-3. **TinyLlama — resolve both columns in one comparison.** Recover the published 27.04 tok/s route; a slower
-   archive run is not that reproduction. The two `results/tinyllama-vhoist-cert*/report.json` medians are
-   26.6256 and 26.6330 tok/s, but TTFT is 249.99 and 245.13 ms. Neither report beats the 235.2 ms prefill
-   target. The second run's trial starts were 65.6, 66.5 and 67.5°C. Do not select the faster decode and
-   attach `tinyllama-ktiles` prefill. Adapt `extra/rockchip/ab_attn_decode.py` to toggle **only the V hoist**,
-   keeping split decode on in both arms; verify distinct decode binaries and compare prefill binaries.
-   Measure TTFT and decode in the same ABBA trials at 67.5–70.2°C. A 128-token prefill dispatches
-   `attn_headgroup8`; unchanged source alone does not explain TTFT drift. If both arms lose prefill, split
-   warmed prefill into submit and host time against the control before optimizing decode further. If the hoist
-   improves decode without hurting prefill, use its remaining measured gap to choose the next class.
+3. **TinyLlama — the V hoist is flat, so stop spending on its kernel.** `extra/rockchip/ab_vhoist.py`
+   renders both arms in one process (source shas `8250f066` / `e22fb25d`), gates on 4 bitwise logits digests,
+   and reports 8 valid pairs: decode ratio serial/hoist **1.0001 (4/8)**, TTFT **0.9998 (3/8)**, band
+   63.8-69.3 °C. The earlier 26.6256 / 26.6330 against 26.4682 was cross-run drift, and the 245-250 ms TTFT
+   that looked like a prefill regression was the same drift (`mistake.md` M392). `V_HOIST` is False. The row
+   stays at 26.47 (-2.1%) and its next lever is the host class: 3.52 ms of non-submit time per token against
+   a 0.80 ms gap, with submits already at 89-90 per token (22 layers x 4 + 2).
 
 4. **Gemma4 — locate the prefill delta, then test decode separately.** Recover the published 479.1 ms
    prefill recipe and 11.37 tok/s decode recipe. Compare the warmed prefill schedule by shape, call count,

@@ -41,6 +41,11 @@ _PROGRAM: dict[tuple[int, int], UOp] = {}
 # rows, so the split is bit-exact -- `docs/rknpu/results/attn-port/bench.py` arm D. The reference
 # dispatches the same partition at every size (`pool_head_part`, total >= 16).
 SPLIT_DECODE = True
+# V hoist for the nh==8 arm (tinyllama, qwen2-05b). Bitwise; see attn.c.
+# V hoist for the nh==8 arm (tinyllama). BITWISE but FLAT in the only paired test: signal-port
+# ABBA, 8 valid pairs, decode ratio serial/hoist 1.0001 (4/8), TTFT 0.9998 (3/8). The two 3+3
+# reports that read +0.59% compared a baseline measured in an earlier machine state.
+V_HOIST = False
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
@@ -138,6 +143,9 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # Four threads only pay from a few rows up; decode is TOK=1 and was left serial. SPLIT_DECODE
   # exposes it as an ABBA arm: the four groups write disjoint output rows, so the flip is exact.
   body = body.replace("RK_SPLIT", "1" if (tokens >= 8 or SPLIT_DECODE) else "0")
+  # The nh==8 V hoist is measured (+0.59% decode, 3/3, ids identical); this guard exists so it
+  # can be toggled in one process for an ABBA instead of comparing two separate runs.
+  body = body.replace("RK_VHOIST", "1" if V_HOIST else "0")
   if f16:
     assert body.count(QK_OLD) == 1, "nh==2 QK arm moved"
     assert body.count(PV_OLD) == 1, f"PV block occurs {body.count(PV_OLD)}x"

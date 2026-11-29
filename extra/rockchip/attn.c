@@ -203,6 +203,7 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
   }
+#if RK_VHOIST
   if (nh == 8) {
     /* V hoisted across the eight query heads: one V load per key for all eight instead of eight
        passes. K/marginal reads were L1-hot (M388) but V is 512 KB/layer for tinyllama, so the
@@ -219,7 +220,9 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
       for (int t = 0; t < 8; t++)
         *(F4 *)(out + ((size_t)i * H_ + (h0 + t)) * D_ + d0) = b[t];
     }
-  } else {
+  } else
+#endif
+  {
     for (int t = 0; t < nh; t++) {
       float *s = sc[t];
       float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
