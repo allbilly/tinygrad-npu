@@ -1,0 +1,22 @@
+{
+ "prefill": {
+  "wall_ms": 1788.9790560002439,
+  "fused_calls": 111,
+  "fused_tasks": 402,
+  "submit_ms": 97.184904,
+  "quantise_ms": 9.900775,
+  "dequantise_ms": 25.882136,
+  "sync_ms": 5.924257,
+  "residual_ms": 1650.086984000244
+ },
+ "decode_per_token": {
+  "wall_ms": 37.66915450008431,
+  "fused_calls": 89.0,
+  "fused_tasks": 336.0,
+  "submit_ms": 34.14669625,
+  "quantise_ms": 0.2516085833333333,
+  "dequantise_ms": 0.3561935,
+  "sync_ms": 0.1799563333333333,
+  "residual_ms": 2.7346998334176416
+ }
+}

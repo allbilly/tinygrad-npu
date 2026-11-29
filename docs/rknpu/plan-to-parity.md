@@ -532,3 +532,27 @@ So the app path yields the rate and the submit count but **no per-kernel table**
 declares `native_execution.decode.profile = []`, and the worker does not print or expose the labels it accumulates.
 The only per-kernel reference data that exists is the retime build's profile (`ref-qwen2/kernel-profile.md`), which is
 a different flag set and is quoted as shares only.
+
+## tinyllama and qwen3-06b: in-model class split (first time for both)
+
+`prefill_split.py`, `DEV=CPU`, 128-token prompt, 12 decode tokens, per-token averages:
+
+| class | tinyllama | qwen3-06b |
+| --- | --: | --: |
+| submit (ioctl) | 34.15 (90.6%) | 21.12 (85.1%) |
+| quantise | 0.25 | 0.19 |
+| dequantise | 0.36 | 0.27 |
+| cache syncs | 0.18 | 0.21 |
+| residual (CPU kernels + dispatch) | 2.73 | 3.02 |
+| **wall** | **37.67** | **24.82** |
+| fused calls / tasks | 89 / 336 | 113 / 357 |
+
+Their gaps are 0.80 ms (tinyllama) and 0.384 ms (qwen3-06b), so both need **20-25% of the non-submit column** or
+another submit reduction - the same shape as `qwen2-05b`.
+
+**A stale figure is retired here:** `kernel-decomposition.md` lists tinyllama attention at **4.08 ms** (8.5% of its
+33.9 ms step). That is larger than the whole fresh residual (2.73 ms), so it cannot be current - it predates the
+`FP16_ATTN` ship. Any lever sizing for tinyllama's attention must be re-measured; the figure is not usable.
+
+qwen3-06b's own table lists attention 1.49 ms of a 25.09 ms step, which does fit inside its 3.02 residual, so that one
+stands.
