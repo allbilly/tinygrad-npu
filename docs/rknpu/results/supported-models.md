@@ -4963,11 +4963,19 @@ apart.
 | execution | **process terminates with no output** (no traceback, i.e. a hard fault, not an exception) |
 
 Device health after: smoke test `max_abs_err=0.0000`, no orphaned processes, no lock holder - so it was a
-host-side termination, not a wedge. The chain construction being right (6 tasks) says the remaining
-fault is in the submit or in the `k_accum` dequantise - most likely the dequantise writing over
-`key.parts`, whose three parts cover `round_up(n/3,32)` columns and can exceed `key.n` when `n` is not
-divisible by 96 (896/3 -> 320, i.e. 960 > 896). That is the first thing to check next time, before any
-device run: it is an out-of-bounds write into the second plane, which is exactly how a silent segfault
-in this path would present.
+host-side termination, not a wedge. The chain construction being right (6 tasks) says the remaining fault is in the submit or in the
+`k_accum` dequantise.
+
+**Retracted: the dequantise does NOT overrun.** The first write-up named `key.parts` as the cause on the
+theory that three parts of `round_up(n/3,32)` overrun a 896-wide output. Measured: `_matmul_parts` sums
+to `n` exactly - `n=896 -> (0,320),(320,320),(640,256)`, `n=1024 -> (0,352),(352,352),(704,320)`,
+`n=2048 -> (0,704),(704,704),(1408,640)`. The last part is a tail, so `sum(parts) == n` and the two-plane
+dequantise is in bounds. The termination is therefore still unexplained, and it is not this.
+
+What is known for certain about the fault: it is a hard termination with no output (a buffered-print
+artifact hid even that), it is not a device wedge (smoke test clean, no orphans, no lock holder), and it
+occurs after construction - so it is the submit or the first dequantise. The next attempt should print
+with `line_buffering` and capture the exit signal (139 = segfault, 137 = OOM kill) before changing
+anything, because the two point at completely different code.
 
 Reverted: `npu_linear.py` is clean at HEAD and no certified number changed.
