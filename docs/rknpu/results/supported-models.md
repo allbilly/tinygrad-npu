@@ -5313,3 +5313,19 @@ silently is what made this cost a run.
 Nothing else was wrong: the plan probe had already shown the chain is legal (`out.size 585728 >= 585216`,
 `tasks 18`, `cols 6`), the per-tile bases and concatenated scales are landed and parity-clean, and the
 parity hash survived even with the block present.
+
+**Why sites 3-4 failed twice: the head does not run the column loop at all.** `HEAD_FUSED_ARGMAX = True`
+(`:46`) and `:1628  if not HEAD_FUSED_ARGMAX or ... return None` - the output projection takes a **fused
+argmax path**, and its 6 submits are issued there, not from `NPULinear.forward`'s
+`for c0 in range(0, self.columns, tile)` loop. Both attempts put a correct-in-kind block in code the head
+never executes, so `_cand` was empty, `HEAD_CHAIN_HITS` stayed 0, and submits stayed 103.
+
+The first attempt's silent skip (dict keyed on the loop's `tile` rather than the packed grid) masked this:
+had the lookup been right it would still have found nothing, because the block is in the wrong function.
+
+**So the head chain belongs in the fused-argmax output path**, where the 6 groups are submitted. That path
+also decides the argmax, so chaining there has to keep the logits identical - the parity hash is the right
+gate and it already passes for the pieces that are landed (per-tile bases, concatenated scales).
+
+Nothing in sites 1-2 needs revisiting: they are inert, parity-clean, and are exactly what the fused path
+would use.
