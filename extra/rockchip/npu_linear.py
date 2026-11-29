@@ -1576,6 +1576,21 @@ class NPULinear:
         self.wscale_all = {key: (Tensor.cat(*[sc.reshape(-1) for _k0, sc in sorted(v)]).contiguous().realize()
                                  if len(v) == 2 else None)
                            for key, v in _grp.items()}
+        # Head-chain site 2: concatenate the per-group scale vectors in COLUMN order and record each
+        # group's weight base, so one chained plan can index w_scale[dst + off + j] across all groups.
+        # Sort by the integer column key only - sorting the tuples themselves compares Tensors and
+        # raises '__bool__ on Tensor is not defined' (measured). Built at prepare time, before capture,
+        # so every arm sees the same mapping (M150). Inert until a caller passes it.
+        _by_grid: dict = {}
+        for _g, _c, _k0, _codes, _sc in self.packed:
+            _by_grid.setdefault(_g, []).append((_c, _codes, _sc))
+        self.head_scale = {g: (Tensor.cat(*[sc.reshape(-1)
+                                            for _c, _co, sc in sorted(v, key=lambda e: e[0])]
+                                       ).contiguous().realize() if len(v) > 1 else None)
+                           for g, v in _by_grid.items()}
+        self.head_dma = {g: tuple(int(co.uop.buffer._buf.dma)
+                                  for _c, co, _sc in sorted(v, key=lambda e: e[0]))
+                         for g, v in _by_grid.items()}
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
 
     def _row_key(self, x: Tensor):
