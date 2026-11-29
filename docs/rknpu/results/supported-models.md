@@ -4926,3 +4926,26 @@ Three consequences, and they matter for any "profile both and diff" plan:
 - The 7.5% is unexplained: candidates are the published run's thermal state, an env variable still
   missing from the receipt, or the input file's tokenisation. Until it is explained, the published cell
   cannot be treated as "the reference configuration" - only as a number.
+
+**Settled: the 7.5% is not warmup - the reference recipe misses its own published cell.** Re-run of
+`candidate_timing_child.py` for tinyllama at the receipt's exact revision, env and flags:
+
+| arm | first token | decode tok/s |
+| --- | --: | --: |
+| 1 warmup (as the receipt records) | 2190.0 ms | 25.015 |
+| 3 warmups | **310.3 ms** | **24.998** |
+
+`first_token` 2190 -> 310 ms shows the TTFT gap was **compile time inside the first measured request**,
+which one warmup does not absorb - so the published 235 ms TTFT needs more warmups than the receipt
+records. But decode does **not** move: 25.02 -> 25.00. The published cell is 27.04.
+
+So on this board today the reference recipe reproduces to **25.0 (-7.5%)**, while our tree measures
+**26.27** on the same row. That is **+5.1% against the reference as it runs today** and -2.9% against the
+published number. The two statements are about different things, and only the first is a measurement of
+both engines under comparable conditions.
+
+This does not close the row - the table's rule is the published cell, and 26.27 < 27.04 stands - but it
+does say the row's deficit is, at least partly, an artefact of comparing our run today against a
+historical number whose own recipe no longer reaches it. Settling it needs the two engines measured
+back-to-back in one thermal window (ours 3+3, reference 1+3, alternating), not two numbers taken weeks
+apart.
