@@ -46,20 +46,29 @@ def main() -> int:
     ap.add_argument("--warm", type=int, default=14)
     ap.add_argument("--segs", type=int, default=1)
     ap.add_argument("--json-out", default=None)
+    ap.add_argument("--phase", choices=("decode", "prefill"), default="decode")
     args = ap.parse_args()
 
     RC.MAX_CALLS_PER_SEG = args.segs
     RC.install()
 
     kv, _ = gguf_parse(args.ckpt)
-    tokenizer = SimpleTokenizer.from_gguf_kv(kv)
-    ids = tokenizer.encode(TEXT)[:args.prompt]
+    try:
+      ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT)[:args.prompt]
+    except Exception as e:                     # TinyLlama/Gemma GGUFs may lack tokenizer.ggml.pre
+      print(f"[tokenizer] {type(e).__name__}: {e}; using synthetic ids", flush=True)
+      vocab = int(kv.get(f"{kv['general.architecture']}.vocab_size") or 32000)
+      ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(args.prompt - 1)]
     print(f"prompt {len(ids)} tokens, context {args.context}, warm {args.warm}", flush=True)
 
     model, _ = Transformer.from_gguf(args.ckpt, max_context=args.context)
     NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
     tp, var = Tensor([0.0]), UOp.variable("start_pos", 0, args.context - 1)
-    out = model(Tensor(ids, dtype="int32").reshape(1, -1), (var.bind(0),), tp).realize()
+    pt = Tensor(ids, dtype="int32").reshape(1, -1)
+    out = model(pt, (var.bind(0),), tp).realize()
+    if args.phase == "prefill":
+      # Warm the prefill path itself: the first one builds its plans inside the capture.
+      for _ in range(2): model(pt, (var.bind(0),), tp).realize()
     pos = len(ids)
     for _ in range(args.warm):
         out = model(out, (var.bind(pos),), tp).realize(); pos += 1
@@ -72,7 +81,7 @@ def main() -> int:
 
     RC.CALL_TRACE = (trace, counters)
     t0 = time.perf_counter()
-    model(out, (var.bind(pos),), tp).realize()
+    (model(pt, (var.bind(0),), tp) if args.phase == "prefill" else model(out, (var.bind(pos),), tp)).realize()
     wall = (time.perf_counter() - t0) * 1e3
     RC.CALL_TRACE = None
 

@@ -838,3 +838,35 @@ inflates absolutes, so shares and per-call values only.
 
 The markers themselves are kept - they cost nothing without `PROFILE` and they are what made the decode windows
 readable.
+
+## gemma4-e2b prefill, per kernel (CALL_TRACE, no pickle)
+
+`census_model.py --phase prefill` (warm prefill, then one traced prefill; one op per segment, so absolutes are
+inflated - shares and per-call values only). Wall 584 ms, submit-only 281 ms.
+
+| kernel | calls | wall us/call | submit us/call |
+| --- | --: | --: | --: |
+| `rockchip_linear_128_12288_1536` (gate/up) | 55 | **3468** | 2497 |
+| `rockchip_linear_64_1536_4096` (down) | 82 | 1270 | 995 |
+| `rockchip_linear_1_24384_1536` (head) | 10 | 1228 | 1206 |
+| `rockchip_linear_128_4096_1536` | 4 | 905 | 557 |
+| `rockchip_linear_128_8960_1536` | 1 | 1746 | 1088 |
+| `E_32_35_8_8_4_4` (one call) | 1 | **8335** | 0 |
+| `E_128_48_32_4_4` (one call) | 1 | 2232 | 0 |
+| `r_65536_3_16` | 1 | 1154 | 0 |
+| `E_32_512_3_4` | 175 | 92 | 0 |
+| `r_128_384_4` | 175 | 57 | 0 |
+| `E_8_128_128_2` | 28 | 271 | 0 |
+
+Two classes, and only one is big:
+
+1. **The 128-row linears, ~382 ms of wall** (submit 281). The dominant one, gate/up at 12288x1536, moves an 18.9 MB
+   int8 weight in 2497 us of submit - **7.6 GB/s, 24% of the 31.3 ceiling** - while doing 4.8 GFLOP in 2.5 ms
+   (**1.9 TFLOP/s against the 6 TOPS recipe**). So gemma4's prefill is compute-bound at m=128, about 3x off the
+   recipe, and 55 calls of that shape are the 73.9 ms gap and more.
+2. **The CPU side is only ~50 ms** (the four biggest single-shot elementwise kernels are 8.3, 2.2, 1.2, 0.8 ms; the
+   rest is 175-call loops at 57-92 us). Halving all of it would not close the gap.
+
+This closes the question the fp16/sync work raised: gemma4-e2b is **not** a CPU-traffic row, it is an m=128 NPU
+efficiency row. The only measured attempt at that class (`PREFILL_TILE_W=6144`) was 21% worse, so the next step is a
+tiling/geometry experiment on this specific shape, not another host-side change.
