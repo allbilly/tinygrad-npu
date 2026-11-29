@@ -720,3 +720,17 @@ every column in part 1 (the error my previous note described as a layout problem
 That makes the fusion a post-pass appended to the emitted dequantise for the gate/up geometry: the separate
 `rockchip_swiglu_1_5632` launch (0.68 ms/token on tinyllama) disappears, the dequantise work is unchanged, and the
 numerics are the same two fp32 multiplies plus the `swiglu.c` silu that is already bit-exact.
+
+## tinyllama's gate baseline is `tinyllama-ktiles`, not `tinyllama-11b` - they are different arms
+
+Three tinyllama reports on disk, and only one is the certified row:
+
+| report | decode tok/s | submits | first ids |
+| --- | --: | --: | --- |
+| `tinyllama-ktiles` (**the table's SRC**) | **26.4682** | 90 | `29871, 29896, 29900, ...` |
+| `pinned-tinyllama` | 26.1947 | - | `29871, 29896, 29900, ...` |
+| `tinyllama-11b` | 25.4097 | - | `29896, 29929, 29929, ...` |
+
+`pinned_table.py` maps `"tinyllama": "tinyllama-ktiles"`, and the certified band is 67.5-70.2 C. A swiglu gate run
+must compare `generated_ids` against **`tinyllama-ktiles/report.json`** and be certified in that band. `tinyllama-11b`
+is not the same arm - its ids differ at token 0 - so gating against it would fail for a reason unrelated to the change.
