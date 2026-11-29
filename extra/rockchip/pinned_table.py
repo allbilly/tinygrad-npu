@@ -43,6 +43,7 @@ SRC = {
   "deepseekocr-3b": "dsocr-split-clean2",
   "phi3-38b": "cool-phi3-38b",
   "qwen3-06b": "qwen3-06b-tile8",
+  "qwen2-05b": "qwen2-05b-tile8",
   "gemma4-e2b": "gemma4-tile8",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3-vl-2b-clean",
