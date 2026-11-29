@@ -3427,6 +3427,16 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+**Why the arms were identical: `KV_FP32` never applied to Gemma4.** `gemma4.py:110` allocates its own
+`cache_kv` - Gemma4 never runs `TransformerBlock._init_state`, where the flag lives - and
+`gemma4.py:136` casts the store to `dtypes.half` unconditionally. So both arms ran an fp16 cache, the
+identical PPL was *correct evidence of an inert flag*, and the hand-off was never implemented for this
+model at all.
+
+The lever as built covers `TransformerBlock` models only, and there it was measured on qwen3-06b:
+prefill 196.9 -> 166.5 ms (-15.4%), decode 38.97 -> 36.81 (-5.5%). For gemma4 it would need its own
+allocation plus an uncast store, and its ceiling there is 29 ms of a 73.9 ms gap.
+
 **The ratio gate runs and passes - too cleanly to trust.** With `KV_FP32=True` the PPL is
 **identical to the fp16 baseline to seven decimals** (ratio 1.000000 against 1732.7358, limit 1.005).
 Rounding K/V to fp16 versus keeping fp32 cannot leave a perplexity bit-identical, so in this path the
