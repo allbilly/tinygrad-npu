@@ -3434,6 +3434,20 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**Measured, not projected: the generalised hoist is bitwise on all three geometries and still cannot
+close a row.** `bench_attn_hoist_nh.py` builds the reference from `git show b3cd3d78d:attn.c` and a
+generated unroll per nh, at TOK=1:
+
+| geometry | nh | bitwise | per layer | ratio |
+| --- | --: | :--: | --- | --: |
+| (16,4,256) gemma4-e2b | 4 | yes, 0 differ | 0.12 -> 0.10 ms | **1.23x** |
+| (14,2,64) qwen2-05b | 7 | yes, 0 differ | 0.04 -> 0.04 ms | **1.00x** |
+| (32,4,64) tinyllama | 8 | yes, 0 differ | 0.07 -> 0.07 ms | 1.07x |
+
+qwen2-05b gains **nothing** (its attention is already too small for the shared load to matter),
+tinyllama 7% (0.1 ms of a 1.18 ms deficit), and gemma4 1.23x - 0.5 ms/token, enough to move its
+*decode* column past 11.37 but on the wrong axis, since that row is blocked on prefill.
+
 **Generalising the hoist to nh > 2 is bounded at 4-7% of the deficits it would target, so it is not
 worth its wiring.** The nh==2 path bought 1.13x on the attention class; applied to each row that still
 takes the unhoisted loop:
