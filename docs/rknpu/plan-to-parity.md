@@ -422,3 +422,50 @@ right about the order of magnitude and the 2.3 ms figure was wrong.
 
 The real split needs the fused Linear's own counters, which `prefill_split.py` reads per phase
 (`fused_stats`: submit / quantise / dequantise / sync) for both prefill and decode.
+
+## qwen2-05b per-kernel decomposition, ours vs the reference
+
+Ours, from one instrumented decode step (`census_model.py`, `--segs 1`, so absolutes are inflated and only the
+per-call column and the shares are used) plus the un-instrumented class split (`prefill_split.py`):
+
+| kernel | calls | us/call | submit us/call | class |
+| --- | --: | --: | --: | --- |
+| `rockchip_linear_1_9728_896` gate/up | 24 | 305.2 | 294.6 | NPU, 28.6 GB/s |
+| `rockchip_linear_1_896_4096` down (K-merged) | 24 | 190.0 | 179.8 | NPU, 22.9 GB/s |
+| `rockchip_linear_1_24384_896` head | 6 | 720.7 | 714.3 | NPU, 30.4 GB/s (96% ceiling) |
+| `rockchip_linear_1_1152_896` qkv | 24 | 56.4 | 50.7 | NPU, 18.3 GB/s (58%) |
+| `rockchip_linear_1_896_896` o | 24 | 50.7 | 45.2 | NPU, 15.8 GB/s (50%) |
+| `rockchip_linear_1_5632_896` head tail | 1 | 182.9 | 177.9 | NPU |
+| `rockchip_attn_1_512` | 24 | 31.1 | 0 | CPU |
+| `rockchip_swiglu_1_4864` | 24 | 23.3 | 0 | CPU |
+| `rockchip_logits_argmax_7_151936` | 1 | 129.8 | 0 | CPU |
+| `rockchip_q8_embed_1_896` | 1 | 2.3 | 0 | CPU |
+| `E_*` / `r_*` (norms, residual) | 171 | ~0.02-0.05 | 0 | CPU |
+
+Class split, un-instrumented, per decode token (`prefill_split.py`):
+
+| class | ms | share |
+| --- | --: | --: |
+| submit (ioctl wall) | 18.31 | 80.7% |
+| quantise (CPU, inside fused C) | 0.39 | 1.7% |
+| dequantise (CPU, inside fused C) | 0.58 | 2.5% |
+| cache syncs | 0.30 | 1.3% |
+| residual = CPU kernels + dispatch | 3.11 | 13.7% |
+| **step** | **22.68** | |
+
+Inside the residual, the named CPU kernels are attention 0.75, swiglu 0.58 and argmax 0.13 = **1.46 ms**; the
+remaining **1.65 ms** is executor/dispatch inside the captured call. Python glue outside the call is **0.315 ms**.
+
+Reference, from the live reproduction and its own profile:
+
+| quantity | value |
+| --- | --- |
+| submits / token | 127 (8152 = 64x127 + 24) |
+| step | 20.15 ms |
+| kernels seen in its profile | CPU reduce `r_14_28start_pos...` 618 us/call (its attention), `rockchip_int8_1_4096_1024` 149 us/call, `rockchip_int8_1_896_768` 181 us/call |
+| per-kernel profile of the *published* build | not recorded anywhere in the archive (its `native_execution.decode.profile` is `[]`) |
+
+The comparison that survives: ours makes **24 fewer submits** and pays **1.27 ms of fused-C CPU work + 1.46 ms of
+named CPU kernels + 0.32 ms of glue**, and still loses 0.89 ms/token. So the deficit is not submit count, not kernel
+width, and not Python glue - it is the **1.65 ms of in-call dispatch plus the 1.46 ms of CPU kernels**, against a
+reference that runs its whole token inside one C frame with its CPU attention inside that frame.

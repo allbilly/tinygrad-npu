@@ -77,6 +77,8 @@ def main() -> int:
   for _ in range(args.warm):
     out = model(out, (v_start.bind(pos),), temperature, embd=None).realize(); pos += 1
 
+  import copy
+  base = copy.deepcopy(RC.stats)
   phases = {k: [] for k in ("item_prev", "embd", "call", "realize", "item_new", "step")}
   for _ in range(args.gen):
     t0 = time.perf_counter()
@@ -105,6 +107,14 @@ def main() -> int:
     v = sorted(phases[k])
     print(f"{k:<12}{med[k]:>11.3f}{v[len(v)//10]:>9.3f}{v[9*len(v)//10]:>9.3f}")
   print(f"sum of phases (excluding step) = {sum(med[k] for k in ('item_prev','embd','call','realize','item_new')):.3f} ms")
+  print(f"{'replay stat':<16}{'per token':>12}")
+  for k in ("segs", "exec_ms", "c_ms", "py_ms", "arr_ms", "calls_c", "calls_py", "fell_back"):
+    if k in RC.stats:
+      try:
+        v = (RC.stats[k] - base.get(k, 0)) / args.gen
+      except TypeError:
+        v = RC.stats[k]
+      print(f"{k:<16}{v:>12.1f}")
   if args.json_out:
     import json
     pathlib.Path(args.json_out).write_text(json.dumps({k: v for k, v in phases.items()}, indent=1) + "\n")
