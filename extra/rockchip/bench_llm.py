@@ -294,6 +294,11 @@ def main(*, replay_installed: bool = False) -> int:
         s0 = npu_dev.submit_count if npu_dev else 0
         t0 = npu_dev.task_count if npu_dev else 0
         w0 = npu_dev.submit_seconds if npu_dev else 0.0
+        # Markers so `tinygrad.viz.cli --interval decode_start decode_end` can isolate the decode
+        # window: the whole-run aggregate is dominated by the prefill KV/mask kernels (one per layer),
+        # which is why a decode timeline could not be separated from it (see plan-to-parity.md).
+        from tinygrad.helpers import profile_marker
+        profile_marker("decode_start")
         generated, step_ms, last = [], [], begin
         for step in range(args.gen):
             # The embedding row for the token this step runs on. `out` is the previous step's sampled
@@ -307,6 +312,7 @@ def main(*, replay_installed: bool = False) -> int:
             if (step + 1) % 16 == 0:
                 rate = (step + 1) / (time.perf_counter() - begin)
                 print(f"  {tag} decode {step+1}/{args.gen} {rate:.2f} tok/s", flush=True)
+        profile_marker("decode_end")
         decode_seconds = time.perf_counter() - begin
         rate = args.gen / decode_seconds
         decode_submits = (npu_dev.submit_count - s0) if npu_dev else 0

@@ -577,3 +577,31 @@ rewrite sources, not kernel names.
 So a decode-only `VIZ` timeline needs either a marker around the decode loop or `--prompt 1` (which changes the
 shapes). That is the next instrumentation step, and it is why the 2.7-3.0 ms residual of the three decode rows is
 still split only into "named CPU kernels 1.46 ms + rest" for qwen2-05b and not at all for tinyllama.
+
+## Decode-only timeline via markers (the missing instrument, now working)
+
+Added `profile_marker("decode_start"/"decode_end")` around the decode loop in `bench_llm.py`; they are no-ops
+without `PROFILE`. Then `VIZ=2 ... && python -m tinygrad.viz.cli --interval decode_start decode_end -t 18 -s CPU`
+gives the decode window alone, for the first time:
+
+tinyllama, one token (sum 38.3 ms against a 37.7 ms step):
+
+| kernel | ms | calls | share |
+| --- | --: | --: | --: |
+| gate/up `rockchip_linear_1_11264_2048` | 16.65 | 22 | 43.1% |
+| down `rockchip_linear_1_2048_4096` | 8.92 | 22 | 23.1% |
+| qkv `rockchip_linear_1_2560_2048` | 4.38 | 22 | 11.3% |
+| o `rockchip_linear_1_2048_2048` | 3.64 | 22 | 9.4% |
+| head `rockchip_linear_1_32000_2048` | 2.09 | 1 | 5.4% |
+| attention `rockchip_attn_1_512` | **1.10** | 22 | 2.8% |
+| swiglu `rockchip_swiglu_1_5632` | 0.68 | 22 | 1.8% |
+| `E_512_4` + `r_512_4` | 0.77 | 113 | 2.0% |
+| argmax | 0.12 | 1 | 0.3% |
+
+**This retires the 4.08 ms tinyllama attention figure for good: the real decode attention is 1.10 ms/token**, 2.8% of
+the step. The cross-check is the sum: 38.3 ms attributed against a 37.7 ms measured step.
+
+Consequences for tinyllama's 0.80 ms gap:
+- attention can yield at most ~1.1 ms total and is already 2.8% - not the lever the old table implied;
+- the only kernel with real headroom is **down at 20.7 GB/s (66% of the 31.3 ceiling)**, 8.92 ms of the step;
+- swiglu 0.68 ms plus the E/r 0.77 ms are the rest of the non-submit budget.
