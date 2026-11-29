@@ -3700,6 +3700,35 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**Where the fp16 arm's missing half went: not the window, not the pool - and the row's remaining
+0.47 ms is not arithmetic.** `bench_attn_f16_split.py` runs the 2x2 the single-arm bench could not:
+{fp32, fp16} x {RK_SPLIT 0, 1} at the row's own key count (pos 160, 161 keys):
+
+| arm | fp32 us | fp16 us | ratio | 28 layers fp32 | saved |
+| --- | --: | --: | --: | --: | --: |
+| split=0 (serial) | 196.9 | 110.1 | 1.79x | 5.51 ms | 2.43 ms |
+| split=1 (pooled) | 50.2 | 27.4 | **1.83x** | 1.40 ms | 0.64 ms |
+
+- **The window is not the cause.** 196.9 us against 258.6 at 201 keys is 0.76x, which is just the
+  work ratio (161/201 = 0.80); the *ratio* between arms is unchanged.
+- **The pool is not the cause either.** Serial -> pooled is 3.92x on fp32, essentially the full four
+  threads, and the fp16 ratio is 1.83x pooled against 1.79x serial. `SPLIT_DECODE = True` ships, so
+  the model does run this kernel four-way at TOK=1.
+- So the "50% delivery" was an attribution error, not a mechanism: the 1.807 ms *class* is not all
+  arithmetic.
+
+The decomposition follows from the certified pair. A ratio of 1.83x that saves 0.39 ms in the step
+implies the arithmetic inside the call is `0.39 / (1 - 1/1.83) = 0.86 ms`, and the other **0.95 ms of
+the 1.807 ms call is not arithmetic** (argument staging, pool wake/join, the per-call prologue). Traced
+per-call at one op per segment, the call reads 1.72-1.92 ms in *both* arms - within noise of each other,
+so the instrument cannot resolve the delta, but it does confirm the class size.
+
+The bound that matters: after the 1.83x, **0.47 ms of attention arithmetic is left, which is exactly
+the row's remaining gap.** Making that arithmetic infinitely fast would land `qwen3-06b` at parity with
+zero margin, and no kernel change can go further. The only remaining target in the row is the 0.95 ms
+of non-arithmetic call cost, which kernel optimisation cannot touch - the same conclusion the deletion
+ablation reached for `qwen2-05b` (attention-free still 47.84 against 48.78).
+
 **The fp16 arm, wired in model and gated: +1.5%, not the 2.9% the bare kernel projected.**
 `extra/rockchip/attn_native.py` now emits an H8 (8-lane) QK and PV body for the `nh==2, dim==128` arm,
 gated by `FP16_ATTN` (shipped **False**). Three things had to be true first, and all were checked rather
