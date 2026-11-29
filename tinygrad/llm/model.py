@@ -224,11 +224,11 @@ SWIGLU_NATIVE = True
 # with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
 GELU_NATIVE = True
 # Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x*rms)*w` before its
-# max scan, so the graph's norm kernel and its pass disappear. The plan is numerically right (0 of
-# 1152 against the explicit norm at 896, 0 of 2560 at 2048), but IN MODEL the fused decode graph reads
-# 1.08 logits away from the explicit-norm graph even with the FFN site switched off, so the path is
-# not verified and ships OFF (mistake.md M391). Turning it on again needs that difference explained
-# first - a passing plan-level probe is not a gate.
+# max scan, so the graph's norm kernel and its pass disappear. CLOSED on both counts (mistake.md M393):
+# the FFN site is exact (1e-6 at every cached length from 8 up) but 0.9988x in a paired 8-pair ABBA -
+# the removed dispatch was not exposed time, the same result SwiGLU fusion got (M380) - while the
+# attention site changes the 4th greedy token at an 8-token prompt (82579 vs 18484) despite being
+# bitwise at plan level. Ships OFF; `probe_norm_quant_in_model.py` is the two-arm reproduction.
 NORM_IN_QUANT = False
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost

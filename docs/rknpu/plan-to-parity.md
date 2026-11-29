@@ -26,22 +26,30 @@ FFN width), the fused branch dropped the bias, and passing the rms multiplier as
 depends on — 1.08 logits apart in model against 0 of 1152 at plan level. `NORM_IN_QUANT` therefore ships **off**; the
 wired path is correct up to the in-model dependency, which is the open question.
 
-## Norm fusion: exact at the certified context, unexplained at 8 tokens
+## Norm fusion: closed — the exact site is worthless and the broken site is the one with headroom
 
-`probe_norm_quant_in_model.py` builds both arms fresh per cached length and reports the decode-step
-difference (prefill is 0.000e+00 at every length, because the fusion is gated to `T==1`):
+`probe_norm_quant_in_model.py` builds both arms fresh per cached length. Splitting the two call sites
+(a temporary switch, reverted) separates the verdicts:
 
-| cached length | max\|dlogits\| decode |
-| --: | --: |
-| 8 | **1.433** (reproduced 3/3) |
-| 32 | **0.000** (2/2, bitwise) |
-| 72 | 2.9e-06 |
-| 140 | 3.8e-06 |
+| cached length | both sites | FFN site only |
+| --: | --: | --: |
+| 8 | 1.433 | 4.8e-06 |
+| 10 | 1.027 (argmax flipped) | 2.9e-06 |
+| 32 | 0.000 | 1.9e-06 |
+| 128 | 3.8e-06 | 1.9e-06 |
 
-So the fused path is bitwise at 32 and fp32-rounding-exact at the certified 128-token context; the
-8-token case is deterministic and unexplained. That is not a race (it does not grow with attention work)
-and not arithmetic (it vanishes at 32). Until it is explained the fusion stays off, and the probe above is
-the smallest reproduction: two arms, one length, one comparison.
+So the FFN site is exact and the attention site is the one that is wrong — and at an 8-token prompt in the
+certified harness the attention site changes the 4th greedy token (`82579` vs `18484`). Then the FFN site's
+wall value, measured the only way that counts (paired, 8/8 valid, one process):
+
+| arm | decode ms/token | pairs |
+| -- | --: | --: |
+| fused FFN norm | 24.92-25.08 | 2/8 |
+| explicit norm | 24.94-25.08 | 6/8 |
+
+**0.9988x** — the FFN site is slightly *slower*, so the dispatch it deletes is not exposed time, the same
+result SwiGLU (M380) and argmax (M386) got. Both sites stay off (`NORM_IN_QUANT = False`), and the lever
+is closed on correctness **and** on timing (`mistake.md` M393).
 
 ## Work order and decisions
 
