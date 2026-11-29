@@ -3700,6 +3700,21 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**And the two K tiles' weight scales genuinely differ - measured, and it explains the retired split's
+parity failure.** `pack_weight_int8` of `(896, 4096)`, `(896, 768)` and the full `(896, 4864)`:
+
+| pair | equal | median relative difference |
+| --- | --- | --- |
+| tile A vs tile B | **no** | max abs 8.64e-04 |
+| tile A vs full | no | **0.000e+00** |
+| tile B vs full | no | **1.232e-01** |
+
+So tile A carries the full-row scale (the max over the first 4096 columns dominates) while tile B needs a
+scale 12% smaller, and the shared-scale split - one quantisation over the full depth - cannot represent
+that. That is the mechanism behind "cannot ship bitwise - the weight layout" in `k-split-gate.md`, and it
+confirms the merge must use the concatenated `w_scale[n + off + j]` form rather than one scale for both
+planes.
+
 **The K-wall merge needs no new parameter slots - it is ~40 lines at three sites, not a new kernel
 path.** The earlier handoff over-stated this. Checked against the emitter:
 
