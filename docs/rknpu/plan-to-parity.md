@@ -280,6 +280,22 @@ one C frame would fix it" is wrong: the token already runs as six C frames, and 
 paid (the work moved, it did not leave) and why the attention ablation does pay (it removes work from inside the
 frame).
 
+## Ceiling, with every term measured
+
+qwen2-05b, per decode token, all four classes measured:
+
+| term | ms | status |
+| -- | --: | -- |
+| weight traffic (493.96 MB) | 15.78 | at 92-97% of the 31.3 GB/s ceiling; the bytes are the model's int8 size |
+| 97 submits x 20.5 us | 1.99 | silicon, fitted exactly (`probe_submit_cost.py`) |
+| in-call host (syncs/qz/dq) | 0.78 exposed | each at its own floor (M405/M406) |
+| attention and other CPU kernels | ~0.1 | ablated in model (M397) |
+| **step** | **20.96** | oNPU 20.50 |
+
+4-bit weights would halve the first row and are not available: neither this tree nor the reference's int8 module
+contains any 4-bit path, and `REG_DPU_DATA_FORMAT` has no second datatype word to copy (`mistake.md` M412). The
+remaining two routes are a new device format from vendor documentation, or batching/a protocol change - neither is
+an optimisation of the path this tree implements.
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`
