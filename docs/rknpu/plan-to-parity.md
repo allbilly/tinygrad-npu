@@ -109,3 +109,28 @@ model there are at least three distinct checkpoints in play: the download manife
 row, and the file in `vlm-bench`. A row cannot be settled until the published hash is matched to a file that
 exists, so the first question for every cell is "do we have the published checkpoint at all", asked before
 any flags.
+
+## Phase 0 correction: the Qwen3-0.6B *prefill* cell used an f16 checkpoint, and we have it
+
+Digging again located the published hash on disk:
+
+```
+6782193c…  1,509,347,168 B  /home/orangepi/qwen3-bench/matched/roofline/gpu/Qwen3-0.6B-matched-f16.gguf
+9465e63a…    639,446,688 B  the Q8_0 file every qwen3-06b run in this repo has used
+```
+
+The Codex constant that names it is `QWEN3_PREFILL_CHECKPOINT`, and the arithmetic confirms the name: a
+1.51 GB checkpoint at the published 40.48 tok/s decode would be 61 GB/s, above the 33.79 GB/s bus, so it
+cannot have produced the decode cell. It is the **prefill** checkpoint.
+
+Consequences for the row, which must be stated in the table rather than hidden:
+
+- our **prefill 180.0 ms** was measured on Q8_0 against a published **184.83 ms** from an f16 model 2.4x
+  larger, so our prefill lead is flattered and not like-for-like;
+- our **decode 39.86** and the published **40.48** are plausibly both Q8_0, so that comparison stands;
+- to make the prefill column honest, either run our tree on `Qwen3-0.6B-matched-f16.gguf` or restate the cell
+  as "ours Q8_0 vs reference f16".
+
+This is the third checkpoint discovery in this phase (qwen2 `a07bd33b` present, gemma4 `bb145c0e` present,
+qwen3 `6782193c` present but a different file than the one in use), and it came from searching the filesystem
+rather than from declaring the cell unsettleable.
