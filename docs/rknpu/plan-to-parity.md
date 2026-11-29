@@ -216,6 +216,22 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## One C frame per token is not faster than six
+
+`MAX_CALLS_PER_SEG` is the only thing cutting a token's 342 inlined calls into segments (there are no fallbacks),
+so the cap decides the frame count. Bracketed certified bench on qwen2-05b:
+
+| arm | step ms |
+| -- | --: |
+| cap 64 (6 frames) | 20.822 |
+| cap 512 (1 frame) | 20.822 |
+| cap 512 (1 frame) | 20.729 |
+| cap 64 (6 frames) | 20.753 |
+
+**-0.02 ms against a 0.069 ms drift** - nothing. Per-frame cost is not a term. The host sits *inside* the frames:
+20.39 ms of segment time against 17.99 ms of NPU leaves ~2.4 ms there, which is the quantise/dequantise/sync trio
+(0.78 ms exposed) plus the CPU kernels. The earlier '4.77 ms between segments' was a TRACE artefact, since tracing
+disables the fast path and inflates the step to 25.16 ms (`mistake.md` M415).
 ## Speculation has no slot to fill, and the cell it must beat is ordinary decode
 
 Decoding qwen2-05b while a second thread submits an independent `1x896x896` GEMM:
