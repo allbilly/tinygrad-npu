@@ -5184,3 +5184,20 @@ merge's plan, quantise, chain and dequantise are unchanged and already verified 
 
 So the remaining work is: hoist the concatenation into `prepare`, wire the caller, then `fused_breakdown`
 127 -> 103, an unchanged parity hash, and a 3+3. No new runtime or emitter code is needed.
+
+**WIRED AND MEASURED IN MODEL: submits/step 127 -> 103, exactly the 24 the K merge removes.**
+
+```
+fused_breakdown, Qwen2-0.5B, pos 160, 5 steps:
+  wall 25.05 ms   submits/step 103   rate 39.912 tok/s
+  (same instrument before the merge: 127 submits, 39.15 / 39.04 tok/s)
+```
+
+The concatenation moved into `prepare` (`self.wscale_all`, one `Tensor.cat(...).realize()` per two-tile
+group, where device use is allowed) and the forward now passes it, so the capture performs no allocation.
+The submit count is the exact arithmetic prediction - 24 layers x 1 submit - which is the strongest
+available evidence that the merged plan is the one running.
+
+Note the rate column is the *instrument's*, not a certified row: `fused_breakdown`'s loop is slower than
+`bench_replay_c` (25.05 against 21.53 ms), so only the delta and the submit count are comparable. The
+certified 3+3 and the parity hash are still required before this can move `qwen2-05b`'s cell.

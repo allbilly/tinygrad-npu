@@ -1457,6 +1457,22 @@ def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor
     return plan(dense)
 
 
+def packed_matmul_int8_ktiles(dense: Tensor, weight_a: Tensor, weight_b: Tensor, scales_pair: Tensor,
+                              columns: int, device: str, m: int, row_offset: int = 0,
+                              k_offset: int = 0, cores: int = 3) -> Tensor:
+    """K beyond the 4096 wall as ONE submit carrying both tiles. Bitwise vs `p0 + p1` (0 of 896 differ at
+    n=896, k=4096+768) and one submit instead of two. `scales_pair` is [a0 x n, a1 x n], concatenated in
+    `prepare` because this runs inside a `@function` capture where device use is disallowed."""
+    dev = _device(device)
+    n = round_up(columns, 32)
+    k_a = weight_a.shape[1] * 32
+    k_b = weight_b.shape[1] * 32
+    plan = _fused_plan(dev, m, n, k_a, k_a, cores, 0, dense.shape[1], row_offset, k_offset,
+                       weight_a, scales_pair, dense.dtype is dtypes.half,
+                       payload_stride=k_a + k_b, plane_slots=2, weight_b=weight_b, k2=k_b)
+    return plan(dense)
+
+
 class NPULinear:
     #: `__call__` takes an optional residual and adds it inside the dequantise (model.py's `project`).
     accepts_residual = True
@@ -1543,6 +1559,15 @@ class NPULinear:
                     continue
                 codes, scales = pack_weight_int8(tile.pad(((0, 0), (0, padded - k))), self.device)
                 self.packed.append((grid, c0, k0, codes.realize(), scales.realize()))
+        # The 4096-wall merge needs [a0 x n, a1 x n] for each (grid, c0) group that has two K tiles.
+        # Built here, not in the forward: the forward runs inside a @function capture where
+        # ALLOW_DEVICE_USAGE=0 forbids allocating (device.py:32, codegen/__init__.py:499).
+        _grp: dict = {}
+        for _g, _c, _k0, _codes, _sc in self.packed:
+            _grp.setdefault((_g, _c), []).append((_k0, _sc))
+        self.wscale_all = {key: (Tensor.cat(*[sc.reshape(-1) for _k0, sc in sorted(v)]).contiguous().realize()
+                                 if len(v) == 2 else None)
+                           for key, v in _grp.items()}
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
 
     def _row_key(self, x: Tensor):
@@ -1722,6 +1747,14 @@ class NPULinear:
                     acc = None
                     entries = [e for e in self.packed if e[0] == tile and e[1] == c0]
                     i = 0
+                    # Mandatory 4096-depth wall: both K tiles in ONE chain (bitwise, 0 of 896 differ).
+                    _wp = getattr(self, "wscale_all", {}).get((tile, c0))
+                    if (part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
+                            and _wp is not None and not SPLIT_PROBE and not ALL_LAYER_DUMP):
+                      acc = packed_matmul_int8_ktiles(part, entries[0][3], entries[1][3], _wp, w2,
+                                                      self.device, part.shape[0], row_offset=r0,
+                                                      k_offset=0, cores=CORES_OVERRIDE.get(w2, 3))
+                      i = len(entries)
                     while i < len(entries):
                         _, pc, pk, weight, scales = entries[i]
                         # A shared-scale pair: same `scales` object, second k offset +2048.
