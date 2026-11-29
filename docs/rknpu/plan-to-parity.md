@@ -605,3 +605,22 @@ Consequences for tinyllama's 0.80 ms gap:
 - attention can yield at most ~1.1 ms total and is already 2.8% - not the lever the old table implied;
 - the only kernel with real headroom is **down at 20.7 GB/s (66% of the 31.3 ceiling)**, 8.92 ms of the step;
 - swiglu 0.68 ms plus the E/r 0.77 ms are the rest of the non-submit budget.
+
+## tinyllama's `down` lever: the harness that would measure it is stale
+
+`bench_splitk_merge.py` is the right instrument (it already carries the tinyllama `ffn_down, 2048 x 5632` geometry and
+measures submit count + median device time per arm in one process), but it cannot run against this tree:
+
+```
+AttributeError: '_FusedKey' object has no attribute 'split_merged'
+  bench_splitk_merge.py:150, in the MERGE_SPLIT_K arm check
+grep split_merged extra/rockchip/npu_linear.py -> no match
+```
+
+The attribute is gone from the implementation. `MERGE_SPLIT_K` has been replaced by the `k2` field / two-window
+`qz_row` / `k_accum` dequantise that the earlier session shipped, so the harness asserts on a plan-time discovery that
+no longer exists. It is not a bug in the model: the tail is already merged inside the `k2` plan.
+
+**Next step, precise:** add `(2048, 4096)` to `_SHAPE_IDS` and read `fused_stats[16+slot]` in model, which splits
+submit from kernel for that geometry without touching the plan API; or port `bench_splitk_merge.py` to `k2`
+(`km.k2 != 0` in place of `km.split_merged`).
