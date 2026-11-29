@@ -5000,4 +5000,21 @@ chain runs, the fault is in mixing k within one chain, not in the two-plane dequ
 Device state after: smoke test `max_abs_err=0.0000`, no orphans, no lock holder - host-side fault, not a
 wedge. Reverted again, `npu_linear.py` clean at HEAD.
 
-Reverted: `npu_linear.py` is clean at HEAD and no certified number changed.
+Reve
+**The same-k discriminator is already answered by the shipping code - no run needed.** Every caller of
+`int8_task_plan_multi` passes ONE `k` for all its sources: the `m_rows` pair is literally
+`(m, n, k, ...)` twice (`npu_linear.py:959-961`, two sources, two planes, shipping), and the `col_tiles`
+chain builds `(m, w, k, ...)` from a single `k` (`:944`). So a same-k two-source two-plane chain is
+production code, not a hypothesis, and the only untested dimension in the `k2` chain is that its two
+sources carry **different depths** (4096 and 768).
+
+That settles the discriminator without touching the device: the fault lives in heterogeneous-k chain
+generation - the bodies' `capacity`/`groups`/CBUF fields differ per source and `_encode_task_chain` has
+never had to link two of them - and NOT in the two-plane dequantise, which is in bounds by measurement.
+
+The two ways forward, neither of which is a small edit:
+1. teach `int8_task_plan_multi` to link heterogeneous bodies (runtime change, and the surface that has
+   wedged this board before), or
+2. pad tile 1 from 768 to a uniform depth so the chain is same-k - which reads 5.3x more weight bytes for
+   that tile (4096 vs 768), i.e. more than the 21 us the merge saves.
+rted: `npu_linear.py` is clean at HEAD and no certified number changed.
