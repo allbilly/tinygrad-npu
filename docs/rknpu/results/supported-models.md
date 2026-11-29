@@ -3434,6 +3434,15 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**The nh==4 branch is wired for gemma4 and its in-model gain is inside the band.** `attn_headgroup` now
+has an `nh == 4` arm (four accumulators, one K load per key), parity `edecb43dfe32c17bc5f2c4782ba8642b`
+unchanged. 3+3: 558.7/558.2/557.4 ms TTFT and **11.332/11.379/11.375** tok/s at 72.1-74.8 C, zero drift,
+against 553.0 / 11.31 before - decode **+0.5%**, prefill **+1% worse**, both inside the band.
+
+So the artefact is **not** swapped: the row is blocked on prefill, and this run reads that column worse
+for a decode gain the band cannot resolve. The kernel stays (it is bitwise and 1.23x on its class in
+the bench) and the decode gain will be collected by whichever later run fixes prefill.
+
 **Measured, not projected: the generalised hoist is bitwise on all three geometries and still cannot
 close a row.** `bench_attn_hoist_nh.py` builds the reference from `git show b3cd3d78d:attn.c` and a
 generated unroll per nh, at TOK=1:
