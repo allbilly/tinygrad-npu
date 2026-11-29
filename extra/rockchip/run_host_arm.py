@@ -36,6 +36,10 @@ elif arm == "splitoff":
   AN.SPLIT_DECODE = False
 elif arm == "spliton":
   AN.SPLIT_DECODE = True
+elif arm == "f16pv":
+  AN.F16PV = True
+elif arm == "f16pvoff":
+  AN.F16PV = False
 elif arm == "qk44":
   AN.QK44 = True
 elif arm == "qk44off":

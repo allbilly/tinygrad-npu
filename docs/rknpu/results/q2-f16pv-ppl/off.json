@@ -1,0 +1,8 @@
+{
+ "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf",
+ "tokens_scored": 384,
+ "mean_nll_nats": 0.6917586928317725,
+ "ppl": 1.9972249515498477,
+ "nll_sha256_16": "689bd731a647eac6",
+ "ppl_same_index": 1204602.6064297722
+}

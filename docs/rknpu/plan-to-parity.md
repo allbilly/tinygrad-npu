@@ -216,6 +216,22 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## qwen2-05b: fp16 PV is worth -0.25 ms and passes every gate, but cannot be banked today
+
+Extending the fp16 H8 PV to `D_ % 8 == 0 && nh <= 4` (qwen2's 7:1 / dim-64 parts get nh=3 or 4):
+
+| arm | step ms |
+| -- | --: |
+| off | 20.795 (64.7 C) |
+| **on** | **20.691** (66.5 C) |
+| **on** | **20.738** (67.5 C) |
+| off | 21.126 (67.5 C) |
+
+**-0.25 ms paired**, ids `[1817, 2150, 553]` unchanged, `ppl_gate` ratio **1.000000** on 512 tokens. Two 3+3 runs
+read decode **48.1213** and **48.2081** against the certified 47.7086, but both started at 70.2 C against the row's
+66-68 C band and their TTFT read 141.48 / 145.33 where the certified c-ool run read 138.77. Repointing would trade a
+valid prefill cell for a thermal artefact, so the row is left on `qwen2-05b-headchain-cert` until the board idles
+back into band (`mistake.md` M424).
 ## qwen2-05b: the exposed attention is call overhead, not arithmetic
 
 | arm | step ms | ids |

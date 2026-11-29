@@ -77,6 +77,8 @@ NOATTND = False
 # -0.02 ms effect. Decode V is 128 keys x 64 dim x 2 B = 16 KB and already hot, so the PV half is not where the
 # 0.79 ms of exposed decode attention lives.
 PVHOISTD = False
+# fp16 PV for the fp32-head geometries (qwen2-05b 7:1 / dim 64). NUMERICS-CHANGING: gate with ppl_gate.
+F16PV = True
 # Attribution only: "qk"/"sm" stub that phase of the decode kernel. Results are garbage.
 ATTN_D_PHASE = None
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
@@ -187,6 +189,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_NOATTN8", "1" if NOATTN8 else "0")
   body = body.replace("RK_NOATTND", "1" if NOATTND else "0")
   body = body.replace("RK_PVHOISTD", "1" if PVHOISTD else "0")
+  body = body.replace("RK_F16PV", "1" if F16PV else "0")
   body = body.replace("RK_SKIPQKD", "1" if ATTN_D_PHASE == "qk" else "0")
   body = body.replace("RK_SKIPSMD", "1" if ATTN_D_PHASE == "sm" else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")

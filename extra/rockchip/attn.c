@@ -286,6 +286,27 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   } else
 #endif
   {
+#if RK_F16PV
+    if (D_ % 8 == 0 && nh <= 4) {
+      /* fp16 PV for the fp32-head geometries (qwen2-05b's 7:1 / dim-64 parts get nh=3 or 4): one H8 load and
+         one half-precision FMA per key per 8 lanes, instead of four H4 loads, four widens and four fp32 FMAs per
+         16 lanes. NUMERICS-CHANGING - the accumulation runs in fp16; gate with ppl_gate, not parity. */
+      for (int t = 0; t < nh; t++) {
+        float *s = sc[t];
+        float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
+        for (int d0 = 0; d0 < D_; d0 += 8) {
+          H8 b = (H8){0,0,0,0,0,0,0,0};
+          for (int j = 0; j <= last; j++) {
+            const __fp16 p16 = (__fp16)s[j];
+            const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+            b = b + pv * *(const H8 *)(v + ((size_t)bh_kv * CAP + j) * D_ + d0);
+          }
+          *(F4 *)(oi + d0)     = (F4){b[0], b[1], b[2], b[3]};
+          *(F4 *)(oi + d0 + 4) = (F4){b[4], b[5], b[6], b[7]};
+        }
+      }
+    } else
+#endif
 #if RK_PVHOISTD
     if (nh == 4) {
       /* decode PV hoisted across the four heads that share this KV head: one V load and one widen per
