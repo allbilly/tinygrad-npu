@@ -280,6 +280,21 @@ one C frame would fix it" is wrong: the token already runs as six C frames, and 
 paid (the work moved, it did not leave) and why the attention ablation does pay (it removes work from inside the
 frame).
 
+## int4 weights: the vendor's own API refuses int8 x int4
+
+Measured with `rknpu2`'s `rknn_matmul_api_demo` on this board at our decode shape (1,896,9728):
+
+| matmul type | result |
+| -- | -- |
+| `RKNN_INT8_MM_INT8_TO_INT32` (2) | **0.79 ms/call**, result validated |
+| `RKNN_INT8_MM_INT4_TO_INT32` (11) | `rknn_matmul_create fail! ret=-5` |
+| `RKNN_FLOAT16_MM_INT4_TO_FLOAT32` (7) | `rknn_matmul_create fail! ret=-5` |
+| `RKNN_INT4_MM_INT4_TO_INT16` (10) | plan builds (A 448 B, B 4 358 144 B), run aborts (exit 134) |
+
+So int8 activations x int4 weights - exactly our recipe - is unsupported by the vendor's own runtime, which is
+consistent with no `int4` string existing in either tree's int8 path. The vendor's int8 API is also **2.7x slower**
+than our fused task for the same matmul (0.79 ms against 0.29 ms device), so copying its recipe is not a route
+either. The 493.96 MB/token traffic term is fixed at int8 (`mistake.md` M413).
 ## Ceiling, with every term measured
 
 qwen2-05b, per decode token, all four classes measured:
