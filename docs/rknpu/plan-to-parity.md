@@ -993,3 +993,29 @@ The shipped arm is already `SPLIT_DECODE`, so the work is a *better* kernel, not
 41.41 ms for 22 layers x 32 heads x d=64 at 512 context, i.e. ~1.9 ms/layer, against a KV-read bound of ~0.5 ms/layer
 (512 x 4 kv-heads x 64 x 2 x 2 B = 524 KB at 33 GB/s = 16 us). So there is roughly 4x of arithmetic/latency headroom
 inside the kernel itself, unlike the GEMMs which are at the memory ceiling.
+
+## tinyllama's attention misses the fp16 arm by its own gate, and that is the lever
+
+`attn_native.py:214`:
+
+```python
+f16 = bool(FP16_ATTN and kv.dtype is not dtypes.float and kv_heads and heads // kv_heads == 2
+           and dim == 128)
+```
+
+| row | heads / kv_heads | ratio | dim | fp16 arm |
+| --- | --- | --: | --: | --- |
+| qwen3-06b | 16 / 8 | 2 | 128 | **yes** |
+| tinyllama | 32 / 4 | 8 | 64 | **no** |
+| qwen2-05b | 14 / 2 | 7 | 64 | **no** |
+
+So tinyllama's decode attention runs the **fp32** path with an 8:1 GQA geometry, and the fp16 arm that already exists -
+whose comment records "K loaded once per key for both heads" and 8-lane vectors - only covers the 2:1 / d=128 case.
+
+That is the concrete headroom: an 8:1 / d=64 fp16 arm (one K/V load per key serving eight query heads, H8 vectors,
+2-byte cache) is the same transformation the existing arm already does for two heads, and the A/B above says the class
+is worth >= 2.86 ms exposed against a 0.80 ms gap. It is a source substitution in the same shape as `QK_NEW`/`PV_NEW`,
+gated the same way (ids, then 3+3 at 67.5-70.2 C), not a new algorithm.
+
+The d=64 H8 path needs 8 lanes of `__fp16` per 8 dims - d=64 gives 8 vectors per key, so the loop bound changes from
+`d0 + 8 <= D_` to 8 iterations, and the two `qh` halves become eight.
