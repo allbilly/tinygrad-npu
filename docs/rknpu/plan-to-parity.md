@@ -265,3 +265,41 @@ not.
 So the port is worth having and is not sufficient alone: it closes 25-36% of two gaps, which combined with the
 head chain (0.105) and the fp16 shortfall (0.24) is the first combination that could plausibly close
 `qwen3-06b` (0.384) end to end.
+
+## qwen2-05b: the published cell's own numbers, and the corrected DecodeLoop size
+
+The published `141.62 ms / 48.78 tok/s` cell is not a CLI run. It is `docs/benchmark-qwen-current-api-20261102.json`,
+whose row points at the HTTP-API report
+`~/vlm-bench/baseline-20261021/main-task-20261023/qwen-current-api-20261102-v2/results/qwen2.json`. That report records,
+per request (10 measured, 3 warm-ups, stock governors, backend `/home/orangepi/tinygrad`):
+
+| field | value |
+| --- | --- |
+| `npu_submissions` | **8152**, identical in all 10 requests |
+| `completion_tokens` | 64 |
+| decode submits per token | **(8152 - 24) / 64 = 127** if prefill is one submit per layer |
+| `ttft_ms` | median 141.6 (127.8 - 178.5) |
+| `decode_tps` | median 48.778 (47.44 - 48.83) |
+| step from `total_seconds` | **20.17 - 20.75 ms/token** |
+| `generation_mode` | `ordinary`, `scalar: True` in the entry |
+
+So the reference is **not** winning on submit count. It makes **127 submits/token** where our tree now makes **103**,
+and it is still 0.9 ms/token faster. The decomposition follows:
+
+| class | ours (pinned) | reference (stock governors) |
+| --- | --: | --: |
+| kernels | 16.0 ms | ~17.5 ms (implied: 20.17 - 127x21 us) |
+| per-submit fixed | 2.16 ms (103 x 21 us) | 2.67 ms (127 x 21 us) |
+| host (non-kernel) | **2.8 ms** | **~0** - the 64 tokens run inside one C frame |
+| step | 21.04 ms | 20.17 ms |
+
+Our kernels and our submit count are both *better* than the reference. The deficit is entirely the host column, and the
+reference's host is near zero because `scalar: True` compiles the decode loop into C.
+
+**This corrects `75ed9c4c5`.** That note sized the DecodeLoop at 0.138 ms (the logits copy + argmax) and concluded it "does
+not recover the whole 2.8-3.9 ms host column". The 2.8 ms column is: attention CPU kernels ~0.53 ms (2.5% of step) plus
+**~2.27 ms of Python round-trip per token**. A C loop removes the round-trip, not the attention. So the lever is
+**~2.3 ms/token**, i.e. **4x qwen2-05b's 0.544 ms gap**, and the 0.138 ms figure was only the part that is easy to measure
+in isolation.
+
+Gate unchanged: `logits_sha256=cb30e91817239109ffd0a5870046e128`, generated ids, then 3+3 in the 52-55 C band.
