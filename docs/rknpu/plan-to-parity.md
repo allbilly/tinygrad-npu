@@ -89,6 +89,22 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## gemma4 is compute-bound at 2.14 TOPS, and the shape knobs are exhausted
+
+`(128,4096,1536)` timed at one, two and three cores, with `(64,4096,1536)` for comparison:
+
+| m | cores=1 | cores=2 | cores=3 |
+| --: | --: | --: | --: |
+| 128 | 750.8 us | 751.9 | 752.1 |
+| 64 | 660.1 us | 529.7 | 381.6 |
+
+At m=64 the split helps; at m=128 it does nothing. But **neither exceeds ~2.1 TFLOP/s**, so the nominal 6 TOPS is
+not reached by this body at any shape and the m=64 gain is occupancy, not a core ceiling. The `banks` row-block
+term was the one multi-core-relevant difference between the shapes, and removing it changes nothing (751-753 us,
+2.14 TFLOP/s before and after). Both bodies are 108 words; only the `m` fields and `banks` differ.
+
+The row's prefill is consistent with that ceiling: ~512 GFLOP at 2.14 TOPS = 239 ms against 285.9 ms measured
+device, so the remaining ~270 ms is host and the 73.9 ms gap needs either +30% on the body or -26% on the host.
 ## The m=128 INT8 task is compute-bound at 2 TOPS, not memory-bound
 
 One task at a time, device time from the driver counter (`probe_task_cost.py`, 30 reps):
