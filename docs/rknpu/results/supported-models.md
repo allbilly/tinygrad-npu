@@ -5083,3 +5083,33 @@ guessed at and none has tested.
 **Status of the lever:** submit proven working (tasks 6, 1 submit vs 2 shipped), dequantise faulting in a
 minimal form, buffer sizes verified. The lever is real and half-built; the remaining work is a debugger
 session, not a design.
+
+**Fifth refutation, and the emitted code is fine: the dequantise is structurally identical to a working
+template.** Dumped `_fused_source(key)` for a two-plane `split_k` plan - the same symbol names, the same
+two-plane form:
+
+```c
+const int *src  = raw + 0 + (long)row*320;
+const int *src2 = src + 896;
+float *dst      = out + (long)row*896 + 0;
+float a = scales[row];
+for (int j = 0; j < 320; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[0 + j];
+```
+
+`raw`, `out`, `scales` and `w_scale` are all declared and used exactly as the `k_accum` branch uses them.
+And the parallel-dequantise pool is not involved either: `PARALLEL_DEQUANT = False` and
+`DQ_MIN_ELEMS = 32768` against 896 elements, so `dpool is None` (`:598`, `:724`).
+
+So five theories are now dead by measurement - parts overrun, heterogeneous k, two-window quantise, `out`
+binding, dequantise pool - and the emitted C matches a template that works. What is left is not a design
+question: it is the faulting **instruction**. The gdb run gave the frame (`0x7fd01362b0` in the JIT'd
+mapping) but not the access. The next command is one gdb batch, and it is the whole remaining diagnosis:
+
+```
+gdb -batch -ex run -ex "x/6i $pc" -ex "info registers x0 x1 x2 x3" \
+    --args .venv/bin/python extra/rockchip/probe_ktiles_crash.py
+```
+
+`x/6i $pc` names the instruction (a load vs a store, and its width); the registers give the address that
+faulted, which compared against `plan.out.addr` and `plan.payload.addr` says which buffer is mis-addressed.
+That is a single look, and it is what should have come before any of the five arms.
