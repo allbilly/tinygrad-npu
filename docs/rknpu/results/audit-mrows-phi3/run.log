@@ -1,0 +1,86 @@
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+fused 64 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 56.2s, 129 linears, prompt synthetic
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:219:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:220:7: warning: array index 2 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+<stdin>:221:7: warning: array index 3 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+4 warnings generated.
+Traceback (most recent call last):
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/bench_replay_c.py", line 48, in <module>
+    rc = main(replay_installed=True)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/bench_llm.py", line 498, in main
+    trial(f"warmup {i+1}/{args.warmups}")
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/bench_llm.py", line 284, in trial
+    out = model(prompt_tensor, (pos_zero,), temperature, embd=embd_of(ids)).realize()
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 1367, in __call__
+    return (self.prefill_jit if resolve(tokens.shape[1] != 1) else self.rollout_jit)(tokens.contiguous(), temperature, *positions, **({'embd': embd} if embd is not None else {}))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/.local/share/uv/python/cpython-3.12.12-linux-aarch64-gnu/lib/python3.12/contextlib.py", line 81, in inner
+    return func(*args, **kwds)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/engine/jit.py", line 129, in __call__
+    ret = self.fxn(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 1321, in forward
+    for block in self.blk: x, idx_mask = block(x, start_pos, idx_mask, t)
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 740, in __call__
+    out = _run(x, start_pos, idx_mask, tokens)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/function.py", line 64, in __call__
+    ret = self.fxn(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 738, in _run
+    out = res_ffn(x, _ffn)[0].contiguous()
+          ^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 728, in <lambda>
+    res_ffn = lambda xs, sublayer: sublayer(xs, xs)
+                                   ^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 737, in _ffn
+    return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 661, in _feed_forward
+    split = self.ffn_gateup(x, split_at=self._gateup_width)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1822, in __call__
+    out_rows.append(packed_matmul_int8_fused_cols(
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1484, in packed_matmul_int8_fused_cols
+    plan = _fused_plan(_device(device), m, n, k, depth_in, cores, 0, dense.shape[1],
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1303, in _fused_plan
+    _FUSED_PLANS[key] = plan = _FusedInt8Plan(dev, m_task, n, k, depth_in, cores, column_offset,
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1001, in __init__
+    if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1001, in <genexpr>
+    if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
+                                                           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+IndexError: tuple index out of range
+
+[thread_split] compile_cached calls 24, names [('E_3072_128_8_4', 2), ('qz_row_n', 2), ('E_294912_32_3', 1), ('E_786432_32_2', 1), ('r_1024_3_1024_4', 1), ('E_96_128_32_8_4', 1), ('E_3072_2', 1), ('E_294912_8_4', 1), ('r_1024_3_768_4', 1), ('E_96_96_32_8_4', 1), ('r_3072_3_768_4', 1), ('E_288_96_32_8_4', 1)]
+[thread_split] transforms applied: NONE
