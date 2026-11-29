@@ -4855,3 +4855,16 @@ headroom in the two dominant kernels is ~0.33 ms (swiglu) + ~0 (attention). **Th
 closed by kernel work on this tree.** Device is at 84% of the DDR ceiling, the fused call's host half is
 0.70 ms of which 0.24 ms is the cache syncs, and the two largest CPU kernels are at 92% and ~25% of peak
 respectively - the latter only via an inexact divide.
+
+**The K-tile chain also needs the runtime's task-plan API, not just the emitter.** `_int8_matmul_body`
+takes `(m, n, k, lhs, rhs, dst, stride)` where `stride` is the **output** row stride and the validator
+requires `stride == n` (`ops_rockchip.py:155-158`); it has no k offset, because the K-tile addressing
+comes from the packed weight layout and the single-tile path bakes `k_offset` elsewhere. And
+`int8_task_plan_multi` passes `rhs_dma + offset*k`, a column-block offset only (`:298-299`).
+
+So chaining two K tiles is **four** sites, not three: the two-window quantise, the `k_accum` dequantise,
+`srcs` carrying a per-source k offset (a change to `int8_task_plan_multi`), and the prepare-side
+concatenated scales - plus the caller that selects the merged plan for `m == 1 and depth > K_TILE`.
+That is why this has not been started in a turn that also requires `parity_split`, `fused_breakdown`
+(127 -> 103) and a 3+3: the change spans the runtime's submit geometry, where a partially-verified edit
+is the documented way this board wedges.
