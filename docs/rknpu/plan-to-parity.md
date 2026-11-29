@@ -870,3 +870,20 @@ Two classes, and only one is big:
 This closes the question the fp16/sync work raised: gemma4-e2b is **not** a CPU-traffic row, it is an m=128 NPU
 efficiency row. The only measured attempt at that class (`PREFILL_TILE_W=6144`) was 21% worse, so the next step is a
 tiling/geometry experiment on this specific shape, not another host-side change.
+
+## qwen3-06b's argmax: the threads split PIECES, so the widest piece is scanned by one core
+
+Needed to close this row: 24.96 -> 24.70 ms, i.e. **0.26 ms**. The decode timeline puts
+`rockchip_logits_argmax_7_151936` at **0.253 ms** - essentially the whole gap.
+
+Reading `logits_native.py`: `THREADS = 4` and the split is `for i in range(group, n, THREADS)`, i.e. **over the 7
+tiles**, and the inner loop `for (int j = 0; j < widths[i]; j++)` is scalar. So thread 0 scans a 24384-wide tile
+alone while the other three work on smaller tiles, and the cost is 151936 values in 253 us = **1.7 ns/value**, a
+scalar scan.
+
+Splitting **columns** across the four threads instead (per-thread partial max per tile, then the existing
+index-ordered combine) should take it to ~65-80 us, saving **~175 us** - about two thirds of the gap. It is a
+numerics-sensitive change (tie-breaking must stay lowest-index), which is why it needs the full id gate rather than a
+quick timing run. Even at 65 us it leaves ~85 us short, so this row needs one more small item beside it - the
+`E_16_64_2` / `E_8_64_2_2` / `r_16_32_4` / `r_8_32_4` rope+qk-norm cluster is 0.88 ms and is the only other CPU class
+of the right size.
