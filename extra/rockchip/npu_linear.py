@@ -998,9 +998,14 @@ class _FusedInt8Plan:
           # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
           # `regions == 2` first: with one region the index below is out of range, and evaluating
           # the `any` before the guard made a 2-tile decode chain raise IndexError (measured).
-          if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
-                 for i in range(len(col_tiles))):
-            raise ValueError("merged column tiles disagree across row halves")
+          if regions == 2:
+            # Name the mismatch instead of indexing off the end (phi3-38b crashed here, M436).
+            if len(part_tables) != 2 * len(col_tiles):
+              raise ValueError(f"expected {2 * len(col_tiles)} part tables for {len(col_tiles)} column tiles "
+                               f"across 2 row halves, got {len(part_tables)}")
+            if any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
+                   for i in range(len(col_tiles))):
+              raise ValueError("merged column tiles disagree across row halves")
           col_parts = tuple((dst, wc, tuple(part_tables[i])) for i, (dst, wc, _w) in enumerate(col_tiles))
           parts = col_parts[0][2]
         elif m_rows and m_rows == 2 * m:

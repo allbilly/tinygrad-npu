@@ -1,6 +1,6 @@
 [preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
 fused 64 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
-loaded in 56.2s, 129 linears, prompt synthetic
+loaded in 52.5s, 129 linears, prompt synthetic
 <stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
       sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
       ^  ~
@@ -65,22 +65,18 @@ Traceback (most recent call last):
   File "/home/orangepi/pr/tinygrad/tinygrad/llm/model.py", line 661, in _feed_forward
     split = self.ffn_gateup(x, split_at=self._gateup_width)
             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1822, in __call__
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1827, in __call__
     out_rows.append(packed_matmul_int8_fused_cols(
                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1484, in packed_matmul_int8_fused_cols
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1489, in packed_matmul_int8_fused_cols
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, 0, dense.shape[1],
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1303, in _fused_plan
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1308, in _fused_plan
     _FUSED_PLANS[key] = plan = _FusedInt8Plan(dev, m_task, n, k, depth_in, cores, column_offset,
                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1001, in __init__
-    if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
-                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1001, in <genexpr>
-    if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
-                                                           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
-IndexError: tuple index out of range
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/npu_linear.py", line 1004, in __init__
+    raise ValueError(f"expected {2 * len(col_tiles)} part tables for {len(col_tiles)} column tiles "
+ValueError: expected 4 part tables for 2 column tiles across 2 row halves, got 2
 
 [thread_split] compile_cached calls 24, names [('E_3072_128_8_4', 2), ('qz_row_n', 2), ('E_294912_32_3', 1), ('E_786432_32_2', 1), ('r_1024_3_1024_4', 1), ('E_96_128_32_8_4', 1), ('E_3072_2', 1), ('E_294912_8_4', 1), ('r_1024_3_768_4', 1), ('E_96_96_32_8_4', 1), ('r_3072_3_768_4', 1), ('E_288_96_32_8_4', 1)]
 [thread_split] transforms applied: NONE
