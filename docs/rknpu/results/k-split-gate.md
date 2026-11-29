@@ -228,3 +228,26 @@ DEV=CPU:CLANG .venv/bin/python extra/rockchip/run_split_probe.py
 The diagnostic constants are working-tree only; the shipped configuration remains
 `K_SPLIT_4096 = False`, and no code path in the shipped tree enables the split. The gate reference is
 `docs/rknpu/results/k-split/ref/fused.json`; the post-fix gate is `k-split/gate-cbuf-fix.log`.
+
+## Appendix: the two-submit merge, and why it was not worth building
+
+Before the retirement was re-read, the two submits of a shared-scale split were merged into one
+`int8_task_plan_multi` chain (two sources x 3 cores = 6 bodies) to remove one submit's fixed cost. It
+built correctly - `split_k=2048 split_merged=True tasks=6 | split: tasks=3`, i.e. the submit's `number`
+field doubles as it must - and it was then **reverted unmeasured**, because this path ships disabled:
+`K_SPLIT_4096 = False`, `paired` requires `part.shape[0] == 1 and K_SPLIT_4096`, and §1 above already
+prices the split at **+26.8 us/call**. A merge that makes a retired path marginally less bad is dead
+code, and it would have changed the submit count of nothing.
+
+**The trap it exposed, which is not specific to this path.** `_FUSED_PLANS` is keyed on the *argument
+tuple* (`m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, plane_offset,
+split_k, weight_b_dma, ...`). A feature selected by a module constant alone is **not** in that key, so
+an A/B that toggles the constant and rebuilds with identical buffers gets the **first arm's plan
+object back** - measured: `merged.split_merged=True, split.split_merged=True`, same object, and the
+"split" arm silently re-measured the merged configuration. `_FusedKey` carries the flag and so does the
+emitted C, but the plan cache short-circuits before either is consulted.
+
+So any arm that differs only by a module constant must either clear `_FUSED_PLANS` between arms or vary
+a real argument. This is the same failure as the PROGRAM/PLAN reuse rule in AGENTS.md, with the
+mechanism written down: a silent second-arm reuse produces two identical readings, which then look like
+a clean null result rather than a broken experiment.
