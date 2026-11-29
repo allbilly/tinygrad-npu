@@ -44,6 +44,10 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
 # understood the logits path stays the default.
 HEAD_FUSED_ARGMAX = True
+#: Row-split the m=128 prefill tile into 64+64 even when k <= 2048. The task-height axis, not the
+#: column width (PREFILL_TILE_W=6144 was measured 21% worse). Experiment for gemma4-e2b's
+#: 12288x1536 shape, which runs at 1.9 TFLOP/s against a 6 TOPS recipe.
+FORCE_MROWS64 = True
 #: One submit for all head column tiles instead of one per tile. The plan chains every 24384-wide
 #: group with `col_wdma` (each group is its own packed matrix), writes the raw planes into one
 #: buffer at disjoint column ranges (`n_merged` = 151936), and the argmax reads seven slices of it.
@@ -1274,7 +1278,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     # plan `n` is the combined width (16384 for Phi3's gate/up), which no single call may take, so
     # the decision uses the widest individual tile (12288) instead.
     n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
-    m_task, m_rows = ((64, m) if (m == 128 and k > 2048
+    m_task, m_rows = ((64, m) if (m == 128 and (k > 2048 or FORCE_MROWS64)
                                  and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, k2,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
