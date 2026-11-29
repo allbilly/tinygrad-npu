@@ -17,6 +17,8 @@ import attn_native as AN  # noqa: E402
 OUT = HERE.parent.parent / "docs/rknpu/results/attn-err"
 OUT.mkdir(parents=True, exist_ok=True)
 POS, TOK, H, KVH, D = 191, 128, 16, 4, 256
+if len(sys.argv) > 1:
+  TOK, H, KVH, D = (int(x) for x in sys.argv[1].split(","))
 
 HARNESS = r"""
 #include <stdio.h>
@@ -76,7 +78,7 @@ for arm in ("QK16=0", "QK16=1"):
   path = OUT / ("qk16_on.c" if AN.QK16 else "qk16_off.c")
   path.write_text(src + HARNESS % {"pos": POS})
   exe = OUT / ("qk16_on" if AN.QK16 else "qk16_off")
-  cc = subprocess.run(["clang", "-O2", "-fno-math-errno", "-o", str(exe), str(path), "-lm"], capture_output=True, text=True)
+  cc = subprocess.run(["clang", "-g", "-O2", "-fno-math-errno", "-o", str(exe), str(path), "-lm"], capture_output=True, text=True)
   if cc.returncode:
     print(arm, "clang failed", cc.stderr[:400]); continue
   r = subprocess.run([str(exe)], capture_output=True, text=True)

@@ -63,9 +63,9 @@ static inline F4 exp2_vec4(F4 x) {
 #define CAP 512
 #endif
 
-#define H_ 16
-#define KVH_ 4
-#define D_ 256
+#define H_ 10
+#define KVH_ 10
+#define D_ 128
 
 static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
                      int i, int pos, int bh_q, int bh_kv);
@@ -81,7 +81,7 @@ void rockchip_attn(void *args) {
   void *ctx[1];
   ctx[0] = args;
 #if 1
-  if (((int (*)(rk_fn_t *, void **, int))547840395760ULL)(rockchip_attn_group, ctx, 4) != 0)
+  if (((int (*)(rk_fn_t *, void **, int))548223846896ULL)(rockchip_attn_group, ctx, 4) != 0)
 #endif
     for (int g = 0; g < 4; g++) rockchip_attn_part(args, g);
 }
@@ -95,7 +95,7 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
                      int i, int pos, int bh_q, int bh_kv) {
   float scores[CAP];
   const int last = pos + i;                     /* absolute index of the last visible key */
-  const float inv = 0.062500000f;               /* 1/sqrt(256) */
+  const float inv = 0.088388348f;               /* 1/sqrt(256) */
   const float *qi = q + ((size_t)bh_q * TOK + i) * D_;
   for (int j = 0; j <= last; j++) {
     const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
@@ -156,7 +156,31 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
                            int i, int pos, int h0, int nh, int bh_kv) {
   float sc[MAXG][CAP];
   const int last = pos + i;
-  const float inv = 0.062500000f;
+  const float inv = 0.088388348f;
+#if 0
+  for (int t = 0; t < nh; t++) for (int j = 0; j <= last; j++) sc[t][j] = 0.0f;  /* attribution */
+#else
+#if 0
+  if (nh == 8 && D_ % 8 == 0) {
+    /* fp16 H8 QK for the 8:1 / dim-64 geometry (tinyllama): q rounded once per call, then each key's dot
+       runs in 8 half lanes instead of 4 fp32 lanes with a widen per vector. NUMERICS-CHANGING - ppl gate. */
+    __fp16 qh[8][D_];
+    for (int t = 0; t < 8; t++) {
+      const float *qt = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      for (int d = 0; d < D_; d++) qh[t][d] = (__fp16)qt[d];
+    }
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      for (int t = 0; t < 8; t++) {
+        H8 acc = (H8){0,0,0,0,0,0,0,0};
+        for (int d = 0; d < D_; d += 8) acc = acc + *(const H8 *)(qh[t] + d) * *(const H8 *)(kj + d);
+        float ssum = 0.0f;
+        for (int l = 0; l < 8; l++) ssum += (float)acc[l];
+        sc[t][j] = ssum * inv;
+      }
+    }
+  } else
+#endif
   if (nh == 2) {
     /* Two query heads share this KV head, so the K row is loaded and widened once per key and fed to
        both accumulators. Each head keeps its own ascending-d sum, so this is bitwise (bench_attn_hoist:
@@ -208,9 +232,11 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
       }
     }
   }
+#endif
   const float log2e = 1.4426950216293335f;
   for (int t = 0; t < nh; t++) {
     float *s = sc[t];
+#if !0
     float mx = s[0];
     for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
     float sum = 0.0f;
@@ -229,6 +255,9 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 #endif
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+#else
+    (void)log2e;
+#endif
   }
 #if RK_F16 && 0
   if (nh == 2) {
@@ -278,6 +307,49 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   } else
 #endif
   {
+#if 1
+    if (D_ % 8 == 0 && nh <= 4) {   /* qwen2-05b's 3/4-head groups only; nh<=8 was a silent change to tinyllama */
+      /* fp16 PV for the fp32-head geometries (qwen2-05b's 7:1 / dim-64 parts get nh=3 or 4): one H8 load and
+         one half-precision FMA per key per 8 lanes, instead of four H4 loads, four widens and four fp32 FMAs per
+         16 lanes. NUMERICS-CHANGING - the accumulation runs in fp16; gate with ppl_gate, not parity. */
+      for (int t = 0; t < nh; t++) {
+        float *s = sc[t];
+        float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
+        for (int d0 = 0; d0 < D_; d0 += 8) {
+          H8 b = (H8){0,0,0,0,0,0,0,0};
+          for (int j = 0; j <= last; j++) {
+            const __fp16 p16 = (__fp16)s[j];
+            const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+            b = b + pv * *(const H8 *)(v + ((size_t)bh_kv * CAP + j) * D_ + d0);
+          }
+          *(F4 *)(oi + d0)     = (F4){b[0], b[1], b[2], b[3]};
+          *(F4 *)(oi + d0 + 4) = (F4){b[4], b[5], b[6], b[7]};
+        }
+      }
+    } else
+#endif
+#if 0
+    if (nh == 4) {
+      /* decode PV hoisted across the four heads that share this KV head: one V load and one widen per
+         key per 4-lane block instead of four. Each head sums j ascending, so it is bitwise. */
+      for (int d0 = 0; d0 < D_; d0 += 4) {
+        F4 a0 = (F4){0,0,0,0}, a1 = (F4){0,0,0,0}, a2 = (F4){0,0,0,0}, a3 = (F4){0,0,0,0};
+        for (int j = 0; j <= last; j++) {
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+          const float p0 = sc[0][j], p1 = sc[1][j], p2 = sc[2][j], p3 = sc[3][j];
+          a0 = a0 + (F4){p0, p0, p0, p0} * vv;
+          a1 = a1 + (F4){p1, p1, p1, p1} * vv;
+          a2 = a2 + (F4){p2, p2, p2, p2} * vv;
+          a3 = a3 + (F4){p3, p3, p3, p3} * vv;
+        }
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 0)) * D_ + d0) = a0;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 1)) * D_ + d0) = a1;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 2)) * D_ + d0) = a2;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 3)) * D_ + d0) = a3;
+      }
+    } else
+#endif
     for (int t = 0; t < nh; t++) {
       float *s = sc[t];
       float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
@@ -316,9 +388,90 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
     for (int qi = 0; qi < 8; qi++)
       for (int d = 0; d < D_; d++) qh[t][qi][d] = (__fp16)q[((size_t)(h0 + t) * TOK + (i + qi)) * D_ + d];
 #endif
-  const float inv = 0.062500000f;
+  const float inv = 0.088388348f;
   const int lastmax = pos + i + 7;
 #if 0
+  /* attribution only: leave the score row zero, so QK contributes nothing */
+  for (int t = 0; t < nh; t++) for (int qi = 0; qi < 8; qi++) for (int j = 0; j <= lastmax; j++) sc[t][qi][j] = 0.0f;
+#elif 0
+  /* Four queries x four keys per block, fully unrolled so all 16 accumulators live in registers.
+     Per d step that is 4 q loads + 4 k loads for 16 FMAs (1.5 ops/FMA against 2.1), and each q
+     vector is re-read 4x fewer times. Every accumulator still sums d ascending with the same four
+     lane partials, so the result is bitwise; keys past `lastmax` fall to the scalar tail. */
+  for (int t = 0; t < nh; t++) {
+    for (int qi0 = 0; qi0 < 8; qi0 += 4) {
+      const float *q0 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 0)) * D_;
+      const float *q1 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 1)) * D_;
+      const float *q2 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 2)) * D_;
+      const float *q3 = q + ((size_t)(h0 + t) * TOK + (i + qi0 + 3)) * D_;
+      int j = 0;
+      for (; j + 3 <= lastmax; j += 4) {
+        const __fp16 *kj0 = k + ((size_t)bh_kv * CAP + (j + 0)) * D_;
+        const __fp16 *kj1 = k + ((size_t)bh_kv * CAP + (j + 1)) * D_;
+        const __fp16 *kj2 = k + ((size_t)bh_kv * CAP + (j + 2)) * D_;
+        const __fp16 *kj3 = k + ((size_t)bh_kv * CAP + (j + 3)) * D_;
+        F4 a00 = (F4){0,0,0,0}, a01 = (F4){0,0,0,0}, a02 = (F4){0,0,0,0}, a03 = (F4){0,0,0,0}, a10 = (F4){0,0,0,0}, a11 = (F4){0,0,0,0}, a12 = (F4){0,0,0,0}, a13 = (F4){0,0,0,0}, a20 = (F4){0,0,0,0}, a21 = (F4){0,0,0,0}, a22 = (F4){0,0,0,0}, a23 = (F4){0,0,0,0}, a30 = (F4){0,0,0,0}, a31 = (F4){0,0,0,0}, a32 = (F4){0,0,0,0}, a33 = (F4){0,0,0,0};
+        for (int d = 0; d < D_; d += 4) {
+          const F4 qv0 = *(const F4 *)(q0 + d);
+          const F4 qv1 = *(const F4 *)(q1 + d);
+          const F4 qv2 = *(const F4 *)(q2 + d);
+          const F4 qv3 = *(const F4 *)(q3 + d);
+          const F4 kv0 = __builtin_convertvector(*(const H4 *)(kj0 + d), F4);
+          const F4 kv1 = __builtin_convertvector(*(const H4 *)(kj1 + d), F4);
+          const F4 kv2 = __builtin_convertvector(*(const H4 *)(kj2 + d), F4);
+          const F4 kv3 = __builtin_convertvector(*(const H4 *)(kj3 + d), F4);
+            a00 = a00 + qv0 * kv0;
+            a01 = a01 + qv0 * kv1;
+            a02 = a02 + qv0 * kv2;
+            a03 = a03 + qv0 * kv3;
+            a10 = a10 + qv1 * kv0;
+            a11 = a11 + qv1 * kv1;
+            a12 = a12 + qv1 * kv2;
+            a13 = a13 + qv1 * kv3;
+            a20 = a20 + qv2 * kv0;
+            a21 = a21 + qv2 * kv1;
+            a22 = a22 + qv2 * kv2;
+            a23 = a23 + qv2 * kv3;
+            a30 = a30 + qv3 * kv0;
+            a31 = a31 + qv3 * kv1;
+            a32 = a32 + qv3 * kv2;
+            a33 = a33 + qv3 * kv3;
+        }
+          sc[t][qi0 + 0][j + 0] = (a00[0] + a00[1] + a00[2] + a00[3]) * inv;
+          sc[t][qi0 + 0][j + 1] = (a01[0] + a01[1] + a01[2] + a01[3]) * inv;
+          sc[t][qi0 + 0][j + 2] = (a02[0] + a02[1] + a02[2] + a02[3]) * inv;
+          sc[t][qi0 + 0][j + 3] = (a03[0] + a03[1] + a03[2] + a03[3]) * inv;
+          sc[t][qi0 + 1][j + 0] = (a10[0] + a10[1] + a10[2] + a10[3]) * inv;
+          sc[t][qi0 + 1][j + 1] = (a11[0] + a11[1] + a11[2] + a11[3]) * inv;
+          sc[t][qi0 + 1][j + 2] = (a12[0] + a12[1] + a12[2] + a12[3]) * inv;
+          sc[t][qi0 + 1][j + 3] = (a13[0] + a13[1] + a13[2] + a13[3]) * inv;
+          sc[t][qi0 + 2][j + 0] = (a20[0] + a20[1] + a20[2] + a20[3]) * inv;
+          sc[t][qi0 + 2][j + 1] = (a21[0] + a21[1] + a21[2] + a21[3]) * inv;
+          sc[t][qi0 + 2][j + 2] = (a22[0] + a22[1] + a22[2] + a22[3]) * inv;
+          sc[t][qi0 + 2][j + 3] = (a23[0] + a23[1] + a23[2] + a23[3]) * inv;
+          sc[t][qi0 + 3][j + 0] = (a30[0] + a30[1] + a30[2] + a30[3]) * inv;
+          sc[t][qi0 + 3][j + 1] = (a31[0] + a31[1] + a31[2] + a31[3]) * inv;
+          sc[t][qi0 + 3][j + 2] = (a32[0] + a32[1] + a32[2] + a32[3]) * inv;
+          sc[t][qi0 + 3][j + 3] = (a33[0] + a33[1] + a33[2] + a33[3]) * inv;
+      }
+      for (; j <= lastmax; j++) {
+        const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+        F4 b0 = (F4){0,0,0,0}, b1 = (F4){0,0,0,0}, b2 = (F4){0,0,0,0}, b3 = (F4){0,0,0,0};
+        for (int d = 0; d < D_; d += 4) {
+          const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+          b0 = b0 + *(const F4 *)(q0 + d) * kv;
+          b1 = b1 + *(const F4 *)(q1 + d) * kv;
+          b2 = b2 + *(const F4 *)(q2 + d) * kv;
+          b3 = b3 + *(const F4 *)(q3 + d) * kv;
+        }
+        sc[t][qi0 + 0][j] = (b0[0] + b0[1] + b0[2] + b0[3]) * inv;
+        sc[t][qi0 + 1][j] = (b1[0] + b1[1] + b1[2] + b1[3]) * inv;
+        sc[t][qi0 + 2][j] = (b2[0] + b2[1] + b2[2] + b2[3]) * inv;
+        sc[t][qi0 + 3][j] = (b3[0] + b3[1] + b3[2] + b3[3]) * inv;
+      }
+    }
+  }
+#elif 0
   for (int j = 0; j <= lastmax; j++) {
     const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
     for (int t = 0; t < nh; t++) {
@@ -434,13 +587,22 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
     const int last = pos + i + qi;
     for (int t = 0; t < nh; t++) {
       float *s = sc[t][qi];
+#if !0
       float mx = s[0];
       for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
       float sum = 0.0f;
       for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
       const float inv_sum = 1.0f / sum;
       for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+#else
+      (void)log2e;   /* attribution only: PV then consumes raw scores */
+#endif
       float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_;
+#if 0
+      (void)oi;   /* attribution only: no PV accumulation, the output keeps whatever it had */
+#elif 1
+      (void)oi;   /* done once for all eight queries below */
+#else
       for (int d0 = 0; d0 < D_; d0 += 16) {
         F4 b0 = (F4){0, 0, 0, 0}, b1 = (F4){0, 0, 0, 0}, b2 = (F4){0, 0, 0, 0}, b3 = (F4){0, 0, 0, 0};
         for (int j = 0; j <= last; j++) {
@@ -457,8 +619,31 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
         *(F4 *)(oi + d0 + 8)  = b2;
         *(F4 *)(oi + d0 + 12) = b3;
       }
+#endif
     }
   }
+#if 1
+  /* PV hoisted across the eight queries: one V load and one widen per key per 4-lane block instead of
+     eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.
+     Measured: PV was 46.2 ms of this kernel's 69.5 ms exposed (M419). */
+  for (int t = 0; t < nh; t++) {
+    for (int d0 = 0; d0 < D_; d0 += 4) {
+      F4 a[8];
+      for (int qi = 0; qi < 8; qi++) a[qi] = (F4){0, 0, 0, 0};
+      for (int j = 0; j <= (pos + i + 7); j++) {
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+        for (int qi = 0; qi < 8; qi++) {
+          if (j > pos + i + qi) continue;   /* later queries have a larger causal bound */
+          const float p = sc[t][qi][j];
+          a[qi] = a[qi] + (F4){p, p, p, p} * vv;
+        }
+      }
+      for (int qi = 0; qi < 8; qi++)
+        *(F4 *)(out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0) = a[qi];
+    }
+  }
+#endif
 }
 
 static void rockchip_attn_part(void *args, int group) {
@@ -476,8 +661,15 @@ static void rockchip_attn_part(void *args, int group) {
     int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
     if (a >= b) continue;
     for (int i = 0; i < TOK; i += 8) {
+#if 0
+      (void)i;   /* attribution only: skip the whole decode attention call */
+#elif 0
+      /* attribution only: skip the whole prefill attention call, leaving the output untouched */
+      (void)a; (void)i;
+#else
       if (i + 7 < TOK) attn_headgroup8(out, q, k, v, i, pos, a, b - a, bh_kv);
       else for (int kk = i; kk < TOK; kk++) attn_headgroup(out, q, k, v, kk, pos, a, b - a, bh_kv);
+#endif
     }
   }
 }
