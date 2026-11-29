@@ -624,3 +624,23 @@ no longer exists. It is not a bug in the model: the tail is already merged insid
 **Next step, precise:** add `(2048, 4096)` to `_SHAPE_IDS` and read `fused_stats[16+slot]` in model, which splits
 submit from kernel for that geometry without touching the plan API; or port `bench_splitk_merge.py` to `k2`
 (`km.k2 != 0` in place of `km.split_merged`).
+
+## Correction: tinyllama's `down` is at 96% of ceiling, not 66% - every kernel is at ceiling
+
+The per-shape counters (`_SHAPE_IDS` already carries `(2048,4096)` as slot 4, so no edit was needed) read over a
+tinyllama decode, per token:
+
+| geometry | calls/token | submit us/call | bytes (incl. merged tail) | GB/s | % of 31.3 |
+| --- | --: | --: | --: | --: | --: |
+| `o` 2048x2048 (slot 3) | 22 | 145.2 | 4.19 MB | 28.9 | 92% |
+| `down` 2048x4096 (slot 4) | 22 | 381.9 | **11.53 MB** (k=4096 + merged 1536) | **30.2** | **96%** |
+| `qkv` 2560x2048 (slot 6) | 22 | 178.4 | 5.24 MB | 29.5 | 94% |
+| gate/up 11264x2048 | 22 | 757 | 23.07 MB | 30.5 | 97% |
+
+The previous entry called `down` "20.7 GB/s, 66% of ceiling" by dividing by the **visible k=4096** only and ignoring
+the `k2`-merged 1536-deep tail that rides the same submit. With the tail counted it is 30.2 GB/s, i.e. at the ceiling
+like every other kernel.
+
+**So tinyllama has no kernel headroom at all.** Its step is 37.5 ms = submit 34.12 (90.9%) + non-submit 3.4 ms
+(attention 1.10, swiglu 0.68, `E_/r_` 0.77, argmax 0.12, quant+dequant+sync 0.79). Its 0.80 ms gap can only come
+from that non-submit column, and the largest two items there are attention (1.10) and swiglu (0.68).

@@ -74,6 +74,8 @@ def main() -> int:
   prefill = block(lambda: model(pt, (vs.bind(0),), tp).realize())
 
   pos = len(ids)
+  slots = {3: "o 2048x2048", 4: "down 2048x4096", 6: "qkv 2560x2048"}
+  slot_before = {sl: (hw.fused_stats[16 + sl], hw.fused_stats[40 + sl], hw.fused_stats[56 + sl]) for sl in slots}
   dec = {"wall_ms": 0.0, "fused_calls": 0, "fused_tasks": 0, "submit_ms": 0.0, "quantise_ms": 0.0,
          "dequantise_ms": 0.0, "sync_ms": 0.0, "residual_ms": 0.0}
   for _ in range(args.gen):
@@ -87,6 +89,13 @@ def main() -> int:
     else:
       dec[k] /= args.gen
 
+  print()
+  for sl, name in slots.items():
+    d16 = hw.fused_stats[16 + sl] - slot_before[sl][0]
+    d40 = hw.fused_stats[40 + sl] - slot_before[sl][1]
+    d56 = hw.fused_stats[56 + sl] - slot_before[sl][2]
+    if d56:
+      print(f"  slot{sl} {name:<20} calls/token {d56/args.gen:.1f}  submit us/call {d16/d56/1e3:.1f}  sync us/call {d40/d56/1e3:.1f}")
   rows = [("prefill", prefill), ("decode/token", dec)]
   for label, r in rows:
     print(f"\n=== {label}  wall {r['wall_ms']:.2f} ms  ({r['fused_calls']:.0f} fused calls, {r['fused_tasks']:.0f} tasks)")
