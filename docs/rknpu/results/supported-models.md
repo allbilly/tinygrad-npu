@@ -5385,3 +5385,29 @@ a rewrite of the argmax program, gated only by the logits hash, in the code path
 That is the honest scope, and it is why the lever has been deferred three times: 0.105 ms against gaps of
 0.384/0.544/0.945 ms, bought by rewriting the argmax kernel. The landed pieces (per-tile bases from
 6f1113dfc, `head_scale`/`head_dma` from 017a6e953) remain necessary and are inert and parity-clean.
+
+**Smaller route than rewriting the argmax kernel: slice the chained output back into N pieces.** The head
+chain appeared to require `logits_native._program` to reduce six column ranges from one piece. It does not,
+if the chained plan's output is sliced:
+
+```python
+big    = <one plan, col_tiles=6, col_wdma=self.head_dma[grid], raw_out=True>   # 1 submit, not 6
+pieces = [big[..., c*24384:(c+1)*24384] for c in range(6)] + [tail_piece]
+idx, logits, best, gidx = argmax_tiles(pieces, wsc, widths, a_addr, dbg)        # interface unchanged
+```
+
+Six slices of one buffer are six Tensors with their own addresses, which is exactly what `argmax_tiles`
+consumes (`_program(len(widths), tuple(widths), ...)` and `prog.call(out, *(p.uop for p in pieces), ...)`).
+So `head_argmax` changes from "six `packed_matmul_int8_fused` calls" to "one `col_tiles` plan plus six
+slices", and `logits_native` is untouched - which removes the token-producing kernel from the risk surface
+entirely.
+
+What this route still needs, and what it must be gated on:
+- `packed_matmul_int8_cols_head` currently returns `plan(dense)` with `raw_out=False`; the head needs
+  `raw_out=True` and the int32 planes, so the helper needs that flag (and `plan_out` for `a_addr`).
+- `wsc` per piece is the matching slice of the same concatenated `head_scale`, and `a_addr =
+  plans[0].payload.addr` from the single plan.
+- The gate stays: submits/step 103 -> 98 on `qwen2-05b`, 119 -> 114 on `qwen3-06b`, and
+  `logits_sha256=cb30e91817239109ffd0a5870046e128` unchanged, then a 3+3.
+
+This is the route to take next, not the argmax rewrite.
