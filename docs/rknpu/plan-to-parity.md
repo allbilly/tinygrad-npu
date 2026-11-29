@@ -303,3 +303,42 @@ not recover the whole 2.8-3.9 ms host column". The 2.8 ms column is: attention C
 in isolation.
 
 Gate unchanged: `logits_sha256=cb30e91817239109ffd0a5870046e128`, generated ids, then 3+3 in the 52-55 C band.
+
+## qwen2-05b: the manifest's own number does not reproduce either (measured today)
+
+Ran the reference's recorded launcher verbatim — `retime_model.sh qwen2-0.5b` with
+`TREE=/home/orangepi/tg-retime-pack-fix`, and verified the tree before the run:
+
+```
+git rev-parse HEAD                 1107c67b268ca3b7bee7f6b20b2de892046e54fe
+git diff | sha256sum               b98eee0061aea3995cc738e7daf61a76c8dd146e58ecc29db020715eb30bd929  (== manifest)
+checkpoint                         Qwen2-0.5B-Instruct-Q8_0.gguf  a07bd33b...158ff
+protocol                           3 warm-ups + 5 measured, 128 in / 64 out, ctx 512
+```
+
+| source | prefill | decode |
+| --- | --: | --: |
+| `retime-20261114/qwen2-0.5b/run_manifest.json` (recorded 2026-11-14, same tree+diff) | 150.7-151.4 ms | **43.18-43.78 tok/s** |
+| the same launcher today (`ref-qwen2/retime-verbatim/report.json`) | 151.4 ms | **37.249 tok/s** (42.38 / 37.25 / 34.79 / 40.52 / 34.93) |
+| published cell (`benchmark-qwen-current-api-20261102.json`) | 141.62 ms | **48.78 tok/s** |
+
+Temperature: 59 C at start, 70 C at end today; the manifest recorded 51 -> 63 C. The trial sequence falls as the board
+heats (42.4 first, 34.8 last), so today's gap is thermal in part — but it means **43.4 is not reproducible on demand**,
+and the published 48.78 comes from a different harness again (`scalar: True`, backend `~/tinygrad`, stock governors,
+3+10 HTTP requests, 8152 submits per 64-token request).
+
+## qwen2-05b class decomposition against the published cell
+
+The published report records `npu_submissions = 8152` for 64 decode tokens; subtracting one prefill submit per layer
+(24) gives **127 submits/token**. Ours is 103. Per-submit cost is the measured 21 us.
+
+| class | ours | reference (published) | delta | provenance |
+| --- | --: | --: | --: | --- |
+| kernels | 16.0 ms | ~17.5 ms (implied) | -1.5 ms | ours: per-shape probe x calls; ref: step - 127x21 us |
+| per-submit fixed | 2.16 ms (103) | 2.67 ms (127) | -0.51 ms | measured 21 us/submit |
+| host / per-token round-trip | **2.8 ms** | **~0** (C loop, `scalar: True`) | **+2.8 ms** | ours: step - device; ref: 64 tokens in one frame |
+| **step** | **21.04 ms** | **20.17 ms** | **+0.87 ms** | |
+
+Ours is better on both sub-classes we control — faster kernels and 24 fewer submits — and still loses, because the
+reference pays nothing per token on the host. That is the row in one table: `qwen2-05b` is a host-loop row, not a
+kernel row.
