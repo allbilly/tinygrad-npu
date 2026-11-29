@@ -219,3 +219,27 @@ Scope, in order:
 2. it changes the measured cell's host accounting but not its arithmetic, so the gate is the logits hash plus
    the generated ids for a fixed prompt (both already used here);
 3. expected: up to the full host column, but bounded by bill of materials - measure the step, do not assume.
+
+## DecodeLoop port: the ABI is NOT the blocker (correcting the previous entry)
+
+The prior note said our replay entry is a ctypes thunk with no addressable code pointer, so the reference's
+`((int(*)(...))fxn)(...)` cannot be transcribed. That is true of `rt.fxn`, but the emitted segment body does
+not use `rt.fxn` at all - it bakes the raw address and makes a plain indirect call:
+
+```c
+body.append(f"  {stores} ((void(*)(void *)){addr}ULL)(a);")     # replay_c.py:558-563
+```
+
+with `a[]` a stack array of the packed argument values (`stores` writes them) and `addr` a literal. So the
+port reuses the existing shape:
+
+1. emit one C function holding `U64 a[N]`, filled by the same `stores` (once);
+2. per iteration rewrite only the slots that carry `position` and `token`;
+3. call `((void(*)(void *))addr)(a)` - exactly what the segment already does;
+4. read the next token from the output buffer address (`_FusedInt8Plan.out.addr` / the segment's out buffer).
+
+What is genuinely missing is only the **slot map**: which index in `a[]` holds `position` and which holds
+`token` for a given segment. That is derivable at emit time from `descs_raw` (the same list that produces
+`args`), so the loop can be emitted with the two indices baked in as literals.
+
+Gate stays: `logits_sha256=cb30e91817239109ffd0a5870046e128` plus generated ids for a fixed prompt, then 3+3.
