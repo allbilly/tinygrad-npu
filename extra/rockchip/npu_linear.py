@@ -46,6 +46,10 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 HEAD_FUSED_ARGMAX = True
 TILE = 24384
 K_TILE = 4096  # max K per matmul call (CBUF limit)
+# Ablation only: drop every K-wall tile after the first, so a decode step can be timed WITHOUT that
+# submit. The numbers are wrong by construction; the wall and the submit count are not. This measures
+# what a chained K merge could return before any emitter work is done.
+K_TILE_SKIP_SECOND = False
 
 # Phi3-3.8B prefill. Its GEMMs are k=3072, which the recipe refuses at m=128, so a 128-token pass
 # ran as two m=64 passes (measured 148.85 + 128.32 + 113.16 ms of a 824.91 ms prefill against the
@@ -1745,6 +1749,9 @@ class NPULinear:
                                               CORES_OVERRIDE.get(w2, 3))
                           i += 2
                         elif FUSED_CALL:
+                          if K_TILE_SKIP_SECOND and pk > 0:
+                            i += 1
+                            continue
                           _dump = ((ctypes.c_float * (part.shape[0] * w2))()
                                    if (ALL_LAYER_DUMP or (SPLIT_PROBE and self.layer_index == 1)) else None)
                           # A single K tile is the only case where the residual can ride in the

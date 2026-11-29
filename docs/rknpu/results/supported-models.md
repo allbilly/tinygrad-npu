@@ -3250,6 +3250,28 @@ The narrow rows are not a bad core split: `cores=3` beats `cores=2` beats `cores
 these shapes (measured: `o` 48.7 / 53.1 / 85.2 us), so `CORES_OVERRIDE` has no winner here. They are the
 21 us.
 
+**The merge ceiling is measured in model by deletion, and it is half the gap.** `K_TILE_SKIP_SECOND`
+drops every K-wall tile after the first, so one decode step is timed without those submits (the numbers
+are wrong by construction; the wall and the submit count are not). ABBA, four invocations of the same
+instrument on `qwen2-05b` at position 160, 5 steps each:
+
+| arm | wall ms | device ms | submits | host in fused |
+| --- | --: | --: | --: | --: |
+| skip (2 runs) | 24.67 / 24.58 | 17.09 / 17.10 | **103** | 0.64 / 0.61 |
+| full (2 runs) | 25.54 / 25.61 | 17.96 / 18.01 | **127** | 0.70 / 0.70 |
+| paired delta | **+0.87, +1.03** | **+0.87, +0.91** | +24 | +0.07 |
+
+24 fewer submits is exactly right, and it is worth 0.89-0.95 ms of wall. But the deletion also removes
+the second tile's matmul, which a merge must still compute: 0.69 MB x 24 = 0.53 ms at 31.3 GB/s. So the
+merge ceiling is **0.36-0.49 ms**, consistent with the 20.5 us recovered per submit measured on the
+1152-tile chain, and NOT the full 0.9 the deletion shows.
+
+That is 35-48% of `qwen2-05b`'s 1.03 ms gap. Adding the head's 6-tile chain (0.105) and a best-case
+fp16 attention (0.26 of the 0.54 attention class) reaches 0.72-0.86 of 1.03, i.e. the row still lands
+about 0.5-1.0% short with every lever stacked. So the merge is real, sized, and insufficient: it is not
+built, because a new emit path on the submit geometry is exactly the change that wedges a board, and it
+would be committed to move a column that no row needs on its own.
+
 **What that permits, exactly.** 127 submits/step (`decode_submits` 1016 / 8 tokens in the certified
 harness; the report's `expect_submits_per_step: 259` is a stale default, not a measurement). 0.494 GB at
 31.3 GB/s = 15.78 ms + 127 x 21 us = 2.67 ms = **18.45 ms against 18.70 measured** (1.3%). The only legal
