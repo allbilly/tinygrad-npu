@@ -41,6 +41,10 @@ _PROGRAM: dict[tuple[int, int], UOp] = {}
 # rows, so the split is bit-exact -- `docs/rknpu/results/attn-port/bench.py` arm D. The reference
 # dispatches the same partition at every size (`pool_head_part`, total >= 16).
 SPLIT_DECODE = True
+# fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
+# was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
+# so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
+FP16_ATTN = False
 
 
 def _renderer() -> ClangRenderer:
@@ -55,8 +59,67 @@ def supported(tokens: int, heads: int, kv_heads: int, dim: int, capacity: int) -
           and dim % 4 == 0 and 4 <= heads and 1 <= kv_heads <= heads and heads % kv_heads == 0)
 
 
+QK_OLD = """    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      const float *q0 = q + ((size_t)(h0 + 0) * TOK + i) * D_;
+      const float *q1 = q + ((size_t)(h0 + 1) * TOK + i) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+      }
+      sc[0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+    }"""
+
+QK_NEW = """    /* fp16 arm (H8, 8 lanes): q cast once per call, K loaded once per key for both heads. Measured
+       1.69x against the fp32 hoist on (16,8,128) TOK=1 (bench_attn_f16, 258.6 -> 153.3 us/layer).
+       Not bitwise: q is rounded to half and both dots accumulate in half, max rel diff 3.2e-3. */
+    __fp16 qh[2 * D_];
+    for (int t = 0; t < 2; t++) {
+      const float *qt = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      for (int d = 0; d < D_; d++) qh[t * D_ + d] = (__fp16)qt[d];
+    }
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      H8 a0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, a1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 8) {
+        const H8 kv8 = *(const H8 *)(kj + d);
+        a0 = a0 + *(const H8 *)(qh + d) * kv8;
+        a1 = a1 + *(const H8 *)(qh + D_ + d) * kv8;
+      }
+      sc[0][j] = ((float)a0[0] + (float)a0[1] + (float)a0[2] + (float)a0[3]
+                + (float)a0[4] + (float)a0[5] + (float)a0[6] + (float)a0[7]) * inv;
+      sc[1][j] = ((float)a1[0] + (float)a1[1] + (float)a1[2] + (float)a1[3]
+                + (float)a1[4] + (float)a1[5] + (float)a1[6] + (float)a1[7]) * inv;
+    }"""
+
+PV_OLD = """      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+      for (int j = 0; j <= last; j++) {
+        const float p = s[j];
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 pv = (F4){p, p, p, p};
+        a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+        a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+        a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+        a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+      }"""
+
+PV_NEW = """      H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+      for (int j = 0; j <= last; j++) {
+        const __fp16 p16 = (__fp16)s[j];
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+        b0 = b0 + pv * *(const H8 *)(vj);
+        b1 = b1 + pv * *(const H8 *)(vj + 8);
+      }
+      F4 a0 = (F4){b0[0], b0[1], b0[2], b0[3]}, a1 = (F4){b0[4], b0[5], b0[6], b0[7]};
+      F4 a2 = (F4){b1[0], b1[1], b1[2], b1[3]}, a3 = (F4){b1[4], b1[5], b1[6], b1[7]};"""
+
+
 def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
-            fp32: bool = False) -> str:
+            fp32: bool = False, f16: bool = False) -> str:
   body = (_HERE / "attn.c").read_text()
   if "#ifdef PROBE" in body:
     body = body[:body.index("#ifdef PROBE")]
@@ -75,6 +138,13 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # Four threads only pay from a few rows up; decode is TOK=1 and was left serial. SPLIT_DECODE
   # exposes it as an ABBA arm: the four groups write disjoint output rows, so the flip is exact.
   body = body.replace("RK_SPLIT", "1" if (tokens >= 8 or SPLIT_DECODE) else "0")
+  if f16:
+    assert body.count(QK_OLD) == 1, "nh==2 QK arm moved"
+    assert body.count(PV_OLD) == 1, f"PV block occurs {body.count(PV_OLD)}x"
+    body = body.replace(QK_OLD, QK_NEW).replace(PV_OLD, PV_NEW)
+    body = body.replace("typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));",
+                        "typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));\n"
+                        "typedef __fp16 H8 __attribute__((vector_size(16), aligned(1)));")
   body = body.replace("#define TOK 128", f"#define TOK {tokens}")
   body = body.replace("#define CAP 512", f"#define CAP {capacity}")
   # The kernel body is generic in H_/KVH_/D_ (first/last from H_, bh_kv = h/(H_/KVH_), strides in
@@ -90,8 +160,8 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
 
 
 def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
-           fp32: bool = False) -> UOp:
-  body = _source(tokens, capacity, heads, kv_heads, dim, fp32)
+           fp32: bool = False, f16: bool = False) -> UOp:
+  body = _source(tokens, capacity, heads, kv_heads, dim, fp32, f16)
   out = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 0)
   q = UOp.placeholder(((heads * tokens * dim),), dtypes.float, 1)
   kv = UOp.placeholder(((2 * kv_heads * capacity * dim),), dtypes.float if fp32 else dtypes.half, 2)
@@ -106,10 +176,10 @@ def _build(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, di
 
 
 def _program(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
-             fp32: bool = False) -> UOp:
-  key = (tokens, capacity, heads, kv_heads, dim, fp32)
+             fp32: bool = False, f16: bool = False) -> UOp:
+  key = (tokens, capacity, heads, kv_heads, dim, fp32, f16)
   if (prog := _PROGRAM.get(key)) is None:
-    _PROGRAM[key] = prog = _build(tokens, capacity, heads, kv_heads, dim, fp32)
+    _PROGRAM[key] = prog = _build(tokens, capacity, heads, kv_heads, dim, fp32, f16)
   return prog
 
 
@@ -139,7 +209,11 @@ def attention(q: Tensor, kv: Tensor, pos: int | UOp) -> Tensor:
   # `kv` is (1,2,KVH,CAP,D) with stride (524288,524288,131072,256,1): dim 0 has size 1, so the
   # memory order is already (2,KVH,CAP,D) contiguous and a reshape is a view. `.contiguous()` here
   # cost a full fp16->fp16 copy of the 1M-element cache, 8 per token (E_262144_4, census.py).
+  # The fp16 arm is measured only where the kernel is a two-head group over 128-wide heads, and only
+  # for an fp16 cache (the transform rewrites the H4 reads; an fp32 cache takes the fp32 body).
+  f16 = bool(FP16_ATTN and kv.dtype is not dtypes.float and kv_heads and heads // kv_heads == 2
+             and dim == 128)
   res = out.custom_kernel(q.contiguous().reshape(-1), kv.reshape(-1), pos_buf,
                           fxn=lambda o, a, b, c: _program(tokens, capacity, heads, kv_heads, dim,
-                                                          kv.dtype is dtypes.float))[0]
+                                                          kv.dtype is dtypes.float, f16))[0]
   return res.reshape(1, tokens, heads * dim)

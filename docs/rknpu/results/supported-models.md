@@ -3700,6 +3700,35 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**The fp16 arm, wired in model and gated: +1.5%, not the 2.9% the bare kernel projected.**
+`extra/rockchip/attn_native.py` now emits an H8 (8-lane) QK and PV body for the `nh==2, dim==128` arm,
+gated by `FP16_ATTN` (shipped **False**). Three things had to be true first, and all were checked rather
+than assumed:
+
+- **the compiler already enables FP16.** `ClangCompiler` passes `-mcpu=native` (`compiler_cpu.py:11`),
+  and the A76's feature set includes it: a test kernel compiled through the model's own renderer
+  contains **32** `fmul/fadd v*.8h` instructions. So no build-flag change was needed, and the 0.11x
+  scalarisation seen in `bench_attn_f16.py` was an artefact of its own bare `clang -O2`.
+- **the arm is engaged at TOK=1**, not just prefill: after a forward, `extra.rockchip.attn_native._PROGRAM`
+  holds `(32, 512, F16)` *and* `(1, 512, F16)`. A first check read the top-level `attn_native` module
+  and saw nothing, because `model.py` imports `extra.rockchip.attn_native` - a second module object.
+- **the numerics pass their gate**: `ppl_gate` on Qwen3-0.6B reads **7.979760 against 7.9798, ratio
+  0.999995** (limit 1.005), on the same 200-token passage, with the arm engaged.
+
+Then the certified 3+3, same argv as the row, band 67.5-69.3 C, zero drift:
+
+| arm | decode tok/s (3 trials) | median | vs oNPU 40.48 |
+| --- | --- | --: | --: |
+| fp32 body (certified row) | - | 39.26 | -3.0% |
+| fp16 (H8) body | 39.84 / 39.86 / 40.04 | **39.86** | **-1.5%** |
+
+So in model the arm is worth 0.39 ms of the 0.77 ms gap, not the 0.738 the kernel-level 1.69x implies -
+the same discount the K hoist showed (1.23x isolated -> +0.5% in model), and now the second measurement
+of it. Prefill is unchanged (179.9 against 180.0 ms).
+
+Shipped **off**, because 1.5% is not parity and default-on would also move `qwen3-vl-2b`, whose cell has
+not been re-gated.
+
 **Stacked, the two decode levers measure 1.69x - still short.** With the nh==2 hoist and fp16 (H8) in the
 same loop nest (one K load per key for two heads, 8 lanes per op), serial (16,8,128) TOK=1 reads
 **258.6 -> 153.3 us/layer = 1.69x**, max relative difference 3.2e-3. In model that is attention
