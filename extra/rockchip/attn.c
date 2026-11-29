@@ -157,6 +157,9 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   float sc[MAXG][CAP];
   const int last = pos + i;
   const float inv = 1.0f / 16.0f;
+#if RK_SKIPQKD
+  for (int t = 0; t < nh; t++) for (int j = 0; j <= last; j++) sc[t][j] = 0.0f;  /* attribution */
+#else
   if (nh == 2) {
     /* Two query heads share this KV head, so the K row is loaded and widened once per key and fed to
        both accumulators. Each head keeps its own ascending-d sum, so this is bitwise (bench_attn_hoist:
@@ -208,9 +211,11 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
       }
     }
   }
+#endif
   const float log2e = 1.4426950216293335f;
   for (int t = 0; t < nh; t++) {
     float *s = sc[t];
+#if !RK_SKIPSMD
     float mx = s[0];
     for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
     float sum = 0.0f;
@@ -229,6 +234,9 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 #endif
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+#else
+    (void)log2e;
+#endif
   }
 #if RK_F16 && RK_VHOIST2
   if (nh == 2) {

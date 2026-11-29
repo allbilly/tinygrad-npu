@@ -77,6 +77,8 @@ NOATTND = False
 # -0.02 ms effect. Decode V is 128 keys x 64 dim x 2 B = 16 KB and already hot, so the PV half is not where the
 # 0.79 ms of exposed decode attention lives.
 PVHOISTD = False
+# Attribution only: "qk"/"sm" stub that phase of the decode kernel. Results are garbage.
+ATTN_D_PHASE = None
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
 # while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
 # on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
@@ -185,6 +187,8 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_NOATTN8", "1" if NOATTN8 else "0")
   body = body.replace("RK_NOATTND", "1" if NOATTND else "0")
   body = body.replace("RK_PVHOISTD", "1" if PVHOISTD else "0")
+  body = body.replace("RK_SKIPQKD", "1" if ATTN_D_PHASE == "qk" else "0")
+  body = body.replace("RK_SKIPSMD", "1" if ATTN_D_PHASE == "sm" else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")
   # Phase stubs for the prefill kernel's attribution (M417/M419); no-op unless a probe sets ATTN8_PHASE.
   body = body.replace("RK_SKIPQK8", "1" if ATTN8_PHASE == "qk" else "0")
