@@ -1019,3 +1019,27 @@ gated the same way (ids, then 3+3 at 67.5-70.2 C), not a new algorithm.
 
 The d=64 H8 path needs 8 lanes of `__fp16` per 8 dims - d=64 gives 8 vectors per key, so the loop bound changes from
 `d0 + 8 <= D_` to 8 iterations, and the two `qh` halves become eight.
+
+## The gemma4 m=128 bank hypothesis is already handled in the code
+
+Before spending a session on "a new recipe / CBUF bank arrangement", the source settles it (`npu_linear.py:1739`):
+
+```
+# 65536 is the FP16 CBUF bound (banks = ceil(m*k*2/32768) <= 4). The INT8
+# recipe has no such limit: _int8_matmul_body accepts m<=128 at k<=2048 and
+# m<=64 above that, exact at (64, 2560, 4096) in smoke_int8.py. Applying the
+# FP16 bound to INT8 made a 128-token prefill take 8 weight passes instead
+# of 2, which is why our prefill NPU time exceeds the reference's whole run.
+row_tile = 128 if k_max <= 2048 else 64
+```
+
+gemma4's 12288x1536 is k<=2048, so m=128 is the **intended** geometry, `banks = 12` is legal for INT8, and the FP16
+bound was deliberately not applied. The 1.9 TFLOP/s is the recipe's efficiency at that shape, not a mis-tiling - and
+both subdivision axes (column width, row split) are already measured worse.
+
+So the two candidate directions left in the plan are both closed by evidence rather than exhausted by effort:
+* V-side hoist for nh==8: the K-side equivalent was flat (M388) for a mechanism that applies identically - the re-reads
+  are L1 hits, and eight accumulator sets cost more registers than the V-side has to spare;
+* gemma4 "new recipe": the shape is legal by design and both axes are refuted.
+
+That leaves no lever in this tree that any measurement supports for the four trailing rows.
