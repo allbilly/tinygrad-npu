@@ -3700,6 +3700,26 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**`qwen3-06b` is 0.006 ms out of reach in the best case, so its gate cannot be met by the levers that
+exist.** Arithmetic, not judgement:
+
+| stack | saves | step | tok/s | vs 40.48 |
+| --- | --: | --: | --: | --: |
+| row (fp32 body) | - | 25.471 | 39.26 | -3.0% |
+| fp16 measured + 5-tile head chain | 0.493 | 24.979 | 40.03 | -1.10% |
+| fp16 best-case (0.638) + 5-tile head | 0.741 | 24.730 | 40.44 | -0.11% |
+| fp16 best-case + 6-tile head (tail chained too) | 0.761 | 24.710 | 40.47 | **-0.03%** |
+
+The row needs 0.768 ms. The largest stack this tree can express is 0.761 - the fp16 arm would have to
+deliver its full pooled-bench 0.638 (it measures 0.39) *and* every one of the head's six 24384-wide
+groups would have to chain (worth 0.123 at 20.5 us/submit). That lands 0.006 ms short of the target, so
+no amount of work on this row reaches 40.48 - the head chain is not worth building for it, and the 0.24
+ms shortfall would only move the estimate from -1.10% to -0.03%.
+
+`qwen2-05b` and `tinyllama` are further out (1.03 and 1.20 ms against 0.36-0.49 and ~0.45 of merge), and
+`gemma4-e2b` is device-bound at its recipe ceiling. The 12th row is therefore not reachable by any
+combination of the levers measured in this tree, and that is now an inequality rather than an opinion.
+
 **The pool is not an overhead - it is worth 3.48 ms, and its residual cost is ~0.03 ms.** With
 `SPLIT_DECODE=False` and `FP16_ATTN` held off (the row's shipped state), same certified argv and band
 (66.5-68.4 C, zero drift), qwen3-06b decodes at 34.57/34.54/34.33 = **34.54 tok/s**, i.e. 28.95 ms
