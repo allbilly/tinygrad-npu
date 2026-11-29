@@ -45,7 +45,7 @@ SRC = {
   "qwen3-06b": "cert-mrowsoff-qwen3-06b",
   "qwen2-05b": "qwen2-05b-f16pv-mrows",
   "tinyllama": "cert-mrowsoff-tinyllama",
-  "gemma4-e2b": "gemma4-pvhoist-cert",
+  "gemma4-e2b": "cert-mrowsoff-gemma4b",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
 }
