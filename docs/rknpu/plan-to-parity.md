@@ -89,6 +89,25 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## In model, the whole attention call is worth 0.06 ms - the exposed host is executor dispatch
+
+Attribution by ablation inside the real decode graph (QK and PV each replaced by a no-walk stub in memory,
+`probe_attn_ablate.py`, 3 rounds, 16 steps):
+
+| arm | ms/step |
+| -- | --: |
+| full | 28.53 |
+| no-QK | 28.48 |
+| no-PV | 28.52 |
+
+PV = 0.01 ms, QK = 0.05 ms. So removing the **entire** attention call buys 0.06 ms of a 28.5 ms step, and the
+1.49 ms in the earlier decomposition was `census_model`'s one-op-per-segment instrumentation. The isolated
+`probe_attn_split.py` shows why isolation lies here: it reads 2184 us/call where the model reads 62.
+
+That leaves one unretired host class on every decode row: **executor dispatch**. qwen3-06b: 24.97 (step) -
+21.00 (device) - 0.67 (quantise/dequantise/sync) = **3.3 ms over ~259 captured nodes, 12.7 us each**;
+qwen2-05b the same subtraction gives 2.6 ms. It is the class the reference's `scalar_decode_loop` deletes by
+running the token in one C frame, and the only one that has never been attacked directly.
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`
