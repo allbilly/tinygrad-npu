@@ -5329,3 +5329,25 @@ gate and it already passes for the pieces that are landed (per-tile bases, conca
 
 Nothing in sites 1-2 needs revisiting: they are inert, parity-clean, and are exactly what the fused path
 would use.
+
+**The head chain is a two-module change, which is why it is not a keyed-lookup fix.** The head's submits
+come from `NPULinear.head_argmax` (`:1620-1650`), not the column loop:
+
+```python
+for c0 in range(0, self.columns, TILE):
+    n = min(TILE, self.columns - c0)
+    plans.append(packed_matmul_int8_fused(dense, weight, scales, n, ..., raw_out=True,
+                                          plan_out=plans, buffer_slot=c0))
+    wsc.append(scales[0:n]); widths.append(n)
+idx, logits, best, gidx = argmax_tiles(pieces, wsc, widths, a_addr, dbg)
+```
+
+Six independent `raw_out` plans feeding `logits_native.argmax_tiles`, which takes N pieces of N widths. To
+chain the six groups into one submit, `argmax_tiles` must accept **one piece with six column ranges** - i.e.
+its contract changes, in the module that produces the greedy token. So this is not "land the block and key
+the lookup": it is `npu_linear.head_argmax` + `logits_native.argmax_tiles`, the latter correctness-critical
+and gated only by the logits hash.
+
+That also means the landed pieces (per-tile bases, concatenated scales) are necessary but not sufficient for
+this path, and the 0.105 ms it buys (19%, 14%, 11% of three gaps) is the smallest-value-to-risk ratio of any
+item left in the table.
