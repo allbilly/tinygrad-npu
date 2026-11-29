@@ -3700,6 +3700,25 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**The K-wall merge needs no new parameter slots - it is ~40 lines at three sites, not a new kernel
+path.** The earlier handoff over-stated this. Checked against the emitter:
+
+- **activation scales need no new indexing.** `planes_serial` already reads `scales[g*m + row]` for the
+  multi-region case (`npu_linear.py:721`), so a 2m array of `[a0 x m, a1 x m]` covers both K tiles with
+  the existing expression.
+- **weight scales need no second pointer.** The dequantise indexes one pointer by absolute column,
+  `w_scale[{wcol + offset} + j]` (`:722`). Concatenating the two tiles' `pack_weight_int8` scale vectors
+  (`:1513-1514`) makes the second tile `w_scale[n + offset + j]`, so `params[2]` still holds one pointer.
+- **the payload needs no new sizing rule.** `_payload_buffer(dev, m, stride)` keys its pool on stride
+  (`:1102`), so a 4864-stride window holding both slices is simply a new pool entry.
+
+So what remains genuinely new is only: a `k_accum` dequantise branch emitting
+`dst[j] = (float)src0[j]*a0*w[off + j] + (float)src1[j]*a1*w[n + off + j]` under the existing
+`#pragma clang fp contract(off)`; a quantise that fills two windows with `qz_row` at two offsets and two
+scales; and `srcs` from two sources of different k, which `int8_task_plan_multi` already accepts. Three
+sites, roughly 40 lines, and bitwise against `p0 + p1` because the two products keep their own roundings
+and the add is in the same order.
+
 **`qwen3-06b` is 0.006 ms out of reach in the best case, so its gate cannot be met by the levers that
 exist.** Arithmetic, not judgement:
 
