@@ -5113,3 +5113,31 @@ gdb -batch -ex run -ex "x/6i $pc" -ex "info registers x0 x1 x2 x3" \
 `x/6i $pc` names the instruction (a load vs a store, and its width); the registers give the address that
 faulted, which compared against `plan.out.addr` and `plan.payload.addr` says which buffer is mis-addressed.
 That is a single look, and it is what should have come before any of the five arms.
+
+**FOUND: the second `qz_row` writes the row stride into a window-sized slot - 832 bytes past the payload.**
+The gdb instruction dump settles it:
+
+```
+=> 0x7fd01362b0:  str q0, [x9, #9024]        <- a 16-byte STORE, 9024 bytes past x9
+out.addr 0x7ff7f56000 size 8192    payload.addr 0x7ff7f73000 size 8192    w_scale 0x7ff7f76000
+```
+
+`9024 = 64 (payload header) + 4096 (window 0) + 4864`, and 4864 is the **row stride**, not the depth of
+window 1 (768). The emitted call was
+
+```c
+qz_row(xr + depth_in, key.k2, key.payload_stride, o + depth_in, scales + m + row);
+                              ^^^^^^^^^^^^^^^^ writes + zero-fills 4864 bytes into a 768-wide window
+```
+
+`qz_row(xr, depth, k, o, scale)` zero-fills `[depth, k)`, so its `k` must be the **window** length. With the
+stride there it writes 4096 + 4864 = 8960 bytes from `codes` into an 8128-byte payload - 832 bytes past
+the end, into unmapped memory, and the store faults.
+
+**Fix (one argument):** `qz_row(xr + key.depth_in, key.k2, key.k2, o + key.depth_in, scales + key.m + row)`.
+
+Everything else in the merge is already verified: the chain submits (`tasks 6`, 1 submit vs 2 shipped),
+`out.size` 8192 vs 7168 required, `payload` 8192 vs 4928 required for the *layout* (the overflow was the
+write length, not the buffer size), and the two-plane dequantise matches the shipping template. The five
+earlier theories were all wrong because none of them looked at the instruction - the store's *offset* named
+the bug in one line.
