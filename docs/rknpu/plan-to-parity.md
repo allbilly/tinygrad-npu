@@ -225,7 +225,10 @@ the knob never changed the task layout.
 | no softmax | 20.692 | [81436, ...] |
 | no whole call | **20.125** | fired |
 
-QK 0.11 ms + softmax 0.13 ms = **0.24 ms of arithmetic** against **0.79 ms for the call**. The other ~0.55 ms is
+QK 0.11 ms + softmax 0.13 ms = **0.24 ms of arithmetic**, so **PV is the remaining ~0.55 ms** - it was never stubbed
+on the decode kernel. Turning the split off (one call per layer, 24/token) is **1.0 ms slower** (21.954/21.955 vs
+20.918/21.889), so the four-way split pays and there is no per-call overhead to reclaim; the earlier '96 calls x 8.2 us'
+reading is withdrawn.
 per-call overhead: **96 part-calls per token** (4 pool groups x 24 layers) at 8.2 us each, of which 2.5 us is the
 arithmetic, and each call rebuilds an 8 KB `sc` frame and recomputes its group bounds. That is why the PV hoist,
 QK2 and QK44 were all flat here, and it names the lever: fewer or bigger attention calls, not a faster inner loop

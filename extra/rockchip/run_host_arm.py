@@ -32,6 +32,10 @@ elif arm == "pvhdoff":
   AN.PVHOISTD = False
 elif arm in ("pdqk", "pdsm"):
   AN.ATTN_D_PHASE = arm[2:]
+elif arm == "splitoff":
+  AN.SPLIT_DECODE = False
+elif arm == "spliton":
+  AN.SPLIT_DECODE = True
 elif arm == "qk44":
   AN.QK44 = True
 elif arm == "qk44off":
