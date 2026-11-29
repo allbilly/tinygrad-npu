@@ -157,3 +157,32 @@ most published rows came from.
 Rule to add to the plan: before declaring any source exhausted, check the *current* schema of every history
 store (both agents) for the artefact's own identifier - here a checkpoint hash - and verify the store's
 table names rather than trusting a note written against an older layout.
+
+## Phase 2 addition: the reference decode runs a `DecodeLoop`; our tree has no such construct
+
+Recovered from OpenCode history (which this repo wrongly told future sessions to ignore):
+
+```
+"exist only in ~/tinygrad (the tree the reference rows were measured from).
+ ~/pr/tinygrad (ours) has no tinygrad/llm/kernels/rockchip.py, no rockchip_gpt2_decode.py,
+ no DecodeLoop, and no extra/rockchip/benchmark_inference.py."
+reference decode = benchmark_inference with ONPU_REPLAY_PROFILE=1 and --scalar-decode-loop;
+DecodeLoop accumulates into native.profile_ns (rockchip_gpt2_decode.py:78-81)
+```
+
+So the reference's decode is a **loop-level construct** (`DecodeLoop`) that the published rows were measured
+with, and our tree has no equivalent. The ledger previously closed this route on an estimate - "a C DecodeLoop
+recovers at most 0.15-0.78 ms/token, so it cannot flip any row" - derived by subtracting a device time from a
+step time, never by implementing or measuring the construct.
+
+That is not a closed lever: it is an **unmeasured one**, and it is the only identified mechanism that
+addresses the three decode rows' shared signature (per-call overhead: 21 us/submit on the NPU, ~28 us/attention
+call, 11.8-11.9% of device time on qwen3-06b/qwen2-05b). Two steps before any implementation:
+
+1. read `~/tinygrad/tinygrad/llm/kernels/rockchip_gpt2_decode.py` `DecodeLoop` and state what it does that our
+   per-op dispatch does not - one read, no device time;
+2. measure the reference's own `report.json` `native_execution.decode.profile` for qwen2-05b (the artifact
+   exists), which reports the split the reference actually sees.
+
+If (1) shows it only removes Python dispatch that `replay_c` already removes, the estimate stands and the item
+closes with evidence rather than subtraction. If it shows something else, it is the missing lever.
