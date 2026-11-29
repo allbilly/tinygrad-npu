@@ -3187,9 +3187,11 @@ cannot reach even that. Against it, every row's measured device time:
 | `qwen2-05b` | 21.65 | 17.98 | 0.494 | 27.5 | 3.67 | 1.03 |
 
 Three rows are **at** the wide-call ceiling (30.1-30.6 of 31.2), and the other two are within 8-9% of
-it with narrow-call-heavy geometry. **No decode row has device headroom**; the entire remaining gap is
-the 3.7-7.7 ms of host, which is quantise + dequantise + two syncs per call, 1.7-3.2 ms of CPU kernels
-(attention is the largest in four of five) and ~1-2 ms of executor dispatch over 119-175 fused calls.
+it with narrow-call-heavy geometry. Read as *rates*, that looked like "no device headroom"; it is not.
+The rate is low precisely because a submit costs a fixed 21 us, so the headroom is `21 us x submits
+removed` and it is quantified below. The rest of the gap is host: quantise + dequantise + two syncs per
+call, 1.7-3.2 ms of CPU kernels (attention is the largest in four of five) and ~1-2 ms of executor
+dispatch over 119-175 fused calls.
 
 That also explains an apparent anomaly: `qwen3-06b`'s gate/up reads 16.7 GB/s in the instrumented site
 table but **28.0 GB/s** when the same geometry is measured through the plan's own counters. The site
@@ -3218,6 +3220,52 @@ in one run (17.98 ms) from a step measured in another (21.65); the certified run
 18.70, which leaves 0.15 ms. A C `DecodeLoop` therefore recovers at most 0.15-0.78 ms/token against gaps
 of 0.96-1.23, and cannot flip any of the three rows. It is not the lever, and the remaining host is
 *work* - quantise, two syncs, dequantise and the CPU kernels - each already at its measured floor.
+
+**Corrected: the device does have headroom, and it is exactly `21 us x removable submits`.** The
+per-shape table above reports rates, which hides that a decode submit carries a **fixed 21 us of device
+time independent of its bytes**. Two independent fits give it, both in one process, both from the plan's
+own `submit.user`:
+
+| fit | points | intercept | slope |
+| --- | --- | ---: | ---: |
+| `n` sweep, `k=1024` | 96 ... 12288 columns (0.10 -> 12.58 MB) | **20.7 us** | 32.0 us/MB = **31.3 GB/s** |
+| chained vs separate, `k=896` | 2 x 1152 in one submit vs two calls | **20.6 us recovered** | - |
+
+So the steady rate is **31.3 GB/s = 93% of the 33.79 GB/s hardware peak**, and every submit costs 21 us
+before it moves a byte. `probe_decode_shapes.py` splits qwen2-05b's device budget on that basis, and the
+sum reconciles with the certified run rather than with a per-shape rate table:
+
+| shape | n | k | x/step | us | GB/s | ms/step |
+| --- | --: | --: | --: | --: | --: | --: |
+| qkv | 1152 | 896 | 24 | 53.7 | 19.2 | 1.29 |
+| o | 896 | 896 | 24 | 48.1 | 16.7 | 1.16 |
+| gate/up | 9728 | 896 | 24 | 300.4 | 29.0 | 7.21 |
+| down (k=4096) | 896 | 4096 | 24 | 158.5 | 23.2 | 3.80 |
+| down (k=768) | 896 | 768 | 24 | 44.6 | 15.4 | 1.07 |
+| head | 24576 | 896 | 6 | 730.0 | 30.2 | 4.38 |
+| head tail | 4672 | 896 | 1 | 156.2 | 26.8 | 0.16 |
+| | | | | | **19.06** | (device, one step) |
+
+The narrow rows are not a bad core split: `cores=3` beats `cores=2` beats `cores=1` on every one of
+these shapes (measured: `o` 48.7 / 53.1 / 85.2 us), so `CORES_OVERRIDE` has no winner here. They are the
+21 us.
+
+**What that permits, exactly.** 127 submits/step (`decode_submits` 1016 / 8 tokens in the certified
+harness; the report's `expect_submits_per_step: 259` is a stale default, not a measurement). 0.494 GB at
+31.3 GB/s = 15.78 ms + 127 x 21 us = 2.67 ms = **18.45 ms against 18.70 measured** (1.3%). The only legal
+merges chain calls that are already independent under the same activation, and each removes one 21 us:
+
+| row | merge | submits removed | ms/token | gap | after |
+| --- | --- | --: | --: | --: | --: |
+| `qwen2-05b` | head 6 tiles -> 1, `down` 4096+768 -> one chain | 29 | **0.61** | 1.03 | 47.8 vs 48.78 |
+| `tinyllama` | `down` 4096+1536 -> one chain, head 2 -> 1 | 23 | **0.48** | 1.20 | 26.5 vs 27.04 |
+| `qwen3-06b` | head 6 tiles -> 1 (`down` k=3072 needs no split) | 5 | **0.105** | 0.96 | 39.4 vs 40.48 |
+
+So the merge class is real but bounded at 0.61 ms, which is 59% of the largest gap and 9-59% of the
+others. It cannot flip a row alone, and the chain that would carry it is measured: two 1152-wide tiles as
+one submit read 87.1 us against 107.6 for two calls, i.e. **within 1.4% of a genuinely single 2304-wide
+call** (85.9 us). Not wired, because it changes the submit route for twelve certified rows to buy a column
+that no row needs on its own.
 
 **The fused activation pack saves ~0.15-0.20 ms/token at m=1, not 0.55: it merges work, it does not
 remove it.** The pack's whole point is to stop materialising the fp32 activation between the

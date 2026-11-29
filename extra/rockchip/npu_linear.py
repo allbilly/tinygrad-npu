@@ -939,8 +939,10 @@ class _FusedInt8Plan:
                        for g in range(regions) for dst, wc, w in col_tiles)
           cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs)
           # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
-          if any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
-                 for i in range(len(col_tiles))) and regions == 2:
+          # `regions == 2` first: with one region the index below is out of range, and evaluating
+          # the `any` before the guard made a 2-tile decode chain raise IndexError (measured).
+          if regions == 2 and any(tuple(part_tables[i]) != tuple(part_tables[i + len(col_tiles)])
+                 for i in range(len(col_tiles))):
             raise ValueError("merged column tiles disagree across row halves")
           col_parts = tuple((dst, wc, tuple(part_tables[i])) for i, (dst, wc, _w) in enumerate(col_tiles))
           parts = col_parts[0][2]
