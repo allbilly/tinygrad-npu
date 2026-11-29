@@ -74,7 +74,7 @@ child = None
 try:
   fx = json.loads(FIXTURE.read_text())
   assert len(fx["input_ids"]) == 128, len(fx["input_ids"])
-  raw["start_temp_c"] = wait_cool()
+  raw["start_temp_c"] = wait_cool(float(os.environ.get("START_MAX_C", 58.0)))
   env = {**os.environ, "PYTHONPATH": f"{R}:{A}", "PYTHONUNBUFFERED": "1"}
   child = subprocess.Popen(
     ["taskset", "-c", "0-7", str(A / ".venv/bin/python"), "-m", "onpu",
