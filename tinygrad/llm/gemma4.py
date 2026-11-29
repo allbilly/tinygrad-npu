@@ -219,7 +219,9 @@ class Gemma4Transformer(Transformer):
         caches[is_swa] = Tensor(block.cache_kv.uop.after(x.uop))
     if __import__('tinygrad.llm.model', fromlist=['LOGITS_ALL']).LOGITS_ALL:
       # Perplexity gate: one distribution per position instead of the last token's row.
-      return self.output(self.output_norm(x))
+      # the softcap is part of the model's distribution (line below applies it to the last row), so a
+      # gate that skipped it would measure a different function
+      return self._softcap_logits(self.output(self.output_norm(x)))
     logits = self.output(self.output_norm(x[:,-1:]))[:,-1,:]
     return self._softcap_logits(logits)
 
