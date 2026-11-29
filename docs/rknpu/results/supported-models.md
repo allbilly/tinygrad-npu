@@ -3716,9 +3716,16 @@ groups would have to chain (worth 0.123 at 20.5 us/submit). That lands 0.006 ms 
 no amount of work on this row reaches 40.48 - the head chain is not worth building for it, and the 0.24
 ms shortfall would only move the estimate from -1.10% to -0.03%.
 
-`qwen2-05b` and `tinyllama` are further out (1.03 and 1.20 ms against 0.36-0.49 and ~0.45 of merge), and
-`gemma4-e2b` is device-bound at its recipe ceiling. The 12th row is therefore not reachable by any
-combination of the levers measured in this tree, and that is now an inequality rather than an opinion.
+`qwen2-05b` needs 1.033 ms and its measured stack is 0.665 - K merge at the high bound 0.49, head chain
+0.105, and a 1.15x attention worth 0.07 (its `nh=7, dim=64` geometry is outside the fp16 arm, and the
+generalised hoist measured **1.00x** there). It would only close if attention became *free*: 0.49 + 0.105
++ 0.54 = 1.135 > 1.033. `tinyllama` needs 1.084 against ~0.45 of merge at the same 91%-of-DDR device.
+So `qwen2-05b` is not unreachable in the same sense as `qwen3-06b`: it is 64% reachable and the
+remainder sits entirely in an attention class where this tree has measured no lever above 1.15x.
+
+`gemma4-e2b` remains device-bound at its recipe ceiling. Twelve of twelve is therefore not reachable by
+the measured levers, but the correct statement for the two decode rows is "the reachable stack is 55-64%
+of the gap", not "no lever exists".
 
 **The pool is not an overhead - it is worth 3.48 ms, and its residual cost is ~0.03 ms.** With
 `SPLIT_DECODE=False` and `FP16_ATTN` held off (the row's shipped state), same certified argv and band
