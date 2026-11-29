@@ -216,6 +216,23 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## gemma4 prefill: the syncs are 16 ms of wall, the dequantise is not exposed
+
+Bracketed certified-bench ablation at m=128 (`run_host_arm.py`, one process per arm):
+
+| arm | TTFT ms | delta vs base |
+| -- | --: | --: |
+| base (first) | 567.49 | - |
+| no cache syncs | **551.42** | **-16.07** |
+| no quantise | 563.13 | -4.36 |
+| no dequantise | 573.26 | **+5.77** |
+| base (last) | 564.30 | drift -3.19 |
+
+So the syncs are 5.0x the drift and the dequantise is in the *wrong* direction: the 1.06 GB it moves is overlapped,
+and the byte budget predicted nothing about exposure. The syncs are themselves at the bus - 531.8 MB in 16.07 ms =
+**33.1 GB/s** - so they cannot be shrunk by moving fewer bytes; an uncached output mapping would just move the cost
+into the dequantise's reads. Of gemma4's 73.9 ms gap this accounts for 16 ms, and it is a bandwidth floor, not a
+dispatch or call-count artefact (`mistake.md` M416).
 ## One C frame per token is not faster than six
 
 `MAX_CALLS_PER_SEG` is the only thing cutting a token's 342 inlined calls into segments (there are no fallbacks),
