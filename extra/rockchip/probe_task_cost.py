@@ -17,7 +17,7 @@ import npu_linear as NL  # noqa: E402
 from tinygrad import Tensor  # noqa: E402
 
 REPS = int(sys.argv[1]) if len(sys.argv) > 1 else 30
-SHAPES = [(128, 4096, 1536, 3), (128, 8192, 1536, 3), (128, 12288, 1536, 3), (1, 12288, 1536, 3)]
+SHAPES = [(128, 4096, 1536, 3)]
 BW, PER = 31.3e9, 20.5e-6
 dev = NL._device("ROCKCHIP")
 rng = np.random.default_rng(0)
