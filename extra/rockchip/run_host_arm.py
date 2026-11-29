@@ -40,6 +40,8 @@ elif arm == "f16pv":
   AN.F16PV = True
 elif arm == "pv8off":
   AN.PVHOIST8 = False
+elif arm == "nomrows":
+  NL.NO_MROWS = True
 elif arm == "pv8on":
   AN.PVHOIST8 = True
 elif arm == "f16pvoff":
