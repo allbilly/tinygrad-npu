@@ -3630,6 +3630,16 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**fp16 (H8) arithmetic is 1.47x, not the >2x the decode rows need.** `bench_attn_f16.py` compiles the
+serial (16,8,128) TOK=1 kernel and a variant whose QK dot and PV accumulate in `H8` halves, with
+`-march=armv8.2-a+fp16` (without it clang scalarises and the variant is **9.5x slower**, 0.11x - measured):
+fp32 258.4 us -> fp16 175.7 us per layer, **1.47x**, max relative difference 3.2e-3 (fp16 arithmetic, so it
+cannot be bitwise and would need the PPL gate).
+
+In model that projects attention 1.807 -> 1.23 ms and `qwen3-06b` 25.66 -> 25.08 ms = **39.87 tok/s**
+against 40.48. So the one candidate sized to the gap lands 1.5% short of it, and stacking it with the K+V
+hoist (a different axis, ~1.3x) is the only remaining combination - still short of a flip.
+
 **The rope + qk-norm kernels are worth 0.08 ms in model, not 0.363.** Ablating `apply_rope` to identity
 and timing the decode token in-process, ABBA (`probe_rope_cost.py`, 20 steps per arm, Qwen3-0.6B):
 **29.18 ms/token with rope, 29.10 with it stubbed, difference +0.08 ms (0.29%)**, against the site
