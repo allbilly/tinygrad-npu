@@ -47,7 +47,9 @@ HEAD_FUSED_ARGMAX = True
 #: Row-split the m=128 prefill tile into 64+64 even when k <= 2048. The task-height axis, not the
 #: column width (PREFILL_TILE_W=6144 was measured 21% worse). Experiment for gemma4-e2b's
 #: 12288x1536 shape, which runs at 1.9 TFLOP/s against a 6 TOPS recipe.
-FORCE_MROWS64 = True
+# REFUTED and left enabled by mistake (M384: gemma4 prefill 561 -> 601 ms, submit 270 -> 283). Off, which is
+# what the certified prefill reports were measured under: 453 tasks for 121 submits instead of 741 (M433).
+FORCE_MROWS64 = False
 #: One submit for all head column tiles instead of one per tile. The plan chains every 24384-wide
 #: group with `col_wdma` (each group is its own packed matrix), writes the raw planes into one
 #: buffer at disjoint column ranges (`n_merged` = 151936), and the argmax reads seven slices of it.
