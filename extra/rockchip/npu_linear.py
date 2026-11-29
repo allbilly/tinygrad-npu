@@ -930,7 +930,7 @@ class _FusedInt8Plan:
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
                  col_tiles: tuple = (), residual: bool = False, norm: bool = False,
-                 k2: int = 0):
+                 k2: int = 0, col_wdma: tuple[int, ...] | None = None):
         self.status = ctypes.c_int(0)
         self.norm = norm
         self._raw_tensor = None
@@ -962,9 +962,15 @@ class _FusedInt8Plan:
           # exactly where the dequantise reads them. Verified for this geometry: 4 sources at
           # m=64,k=3072,n=12288/4096 give 12 tasks, tasks%3==0.
           regions = 2 if m_rows else 1
+          # `col_wdma` (optional) carries a per-tile weight base, for chained tiles that are NOT
+          # slices of one packed matrix - the head's 6 x 24384 groups, each its own pack_weight_int8
+          # result (`:1513-1514`). Nothing passes it yet; when it is None the arithmetic below is
+          # unchanged, so this is inert until the caller opts in. No allocation moves (M150).
+          _wdma = col_wdma or (weight_dma + wc * k for _d, wc, _w in col_tiles)
           srcs = tuple((m, w, k, self.payload.dma + header + g * m * k,
-                        weight_dma + wc * k, self.out.dma + (g * n_merged + dst) * m * 4)
-                       for g in range(regions) for dst, wc, w in col_tiles)
+                        _wd, self.out.dma + (g * n_merged + dst) * m * 4)
+                       for g in range(regions)
+                       for (dst, wc, w), _wd in zip(col_tiles, _wdma))
           cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs)
           # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
           # `regions == 2` first: with one region the index below is out of range, and evaluating
@@ -1252,7 +1258,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 weight_b: Tensor | None = None, private: bool = False,
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
                 buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False,
-                norm: bool = False, k2: int = 0) -> _FusedInt8Plan:
+                norm: bool = False, k2: int = 0,
+                col_wdma: tuple[int, ...] | None = None) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1283,7 +1290,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       weight_b_dma=weight_b_dma,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
-                                                      residual=residual, norm=norm, k2=k2)
+                                                      residual=residual, norm=norm, k2=k2,
+                                                      col_wdma=col_wdma)
     return plan
 
 
