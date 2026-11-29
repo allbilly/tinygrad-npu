@@ -358,3 +358,40 @@ tokenizer ids for the same text  identical
 The weights are byte-identical from the data section onward; the differences are the `general.name` string and the
 tokenizer/metadata block. So the two checkpoints are the same model for timing purposes and **the -2.6% is not a
 checkpoint artefact**. One real difference remains: our certified argv uses `--gen 63` where the reference decodes 64.
+
+## REPRODUCED: the published qwen2-05b decode cell is 48.86 tok/s live
+
+Ran the published cell's own harness (not a CLI approximation): `python -m onpu --backend ~/tinygrad`, model imported
+and loaded with `profile ROCKCHIP, context 512, npu_prefill/npu_decode auto`, then 3 warm-ups + 10 measured
+`/v1/chat/completions` requests with the published fixture. Script and raw report:
+`docs/rknpu/results/ref-qwen2/api-repro/repro_api.py`, `.../report.json`.
+
+| | published cell | live reproduction | delta |
+| --- | --: | --: | --: |
+| decode tok/s (median of 10) | 48.78 | **48.863** | +0.17% |
+| step from `total_seconds` | 20.17-20.75 ms | **20.146 ms** | -0.02 ms |
+| `npu_submissions` / 64-token request | **8152** | **8152** | exact |
+| TTFT (median) | 141.62 ms | **103.30 ms** | -38.3 ms |
+| placement | `scalar: True` | `scalar_decode_loop ready, nonstream_batch 32` | same |
+| temperature | 78.5 -> 81.3 C, stock governors | 75.8 -> 78.5 C, pinned | hotter/better clocks |
+
+The submit count matching exactly at 8152 is the strongest evidence that this is the same configuration, not a lookalike.
+
+### What the reproduction changes about the row
+
+1. **Decode is confirmed: 48.86 live, and we are at 47.52 -> -2.7%.** The published 48.78 is not a paper number.
+2. **Prefill moves the other way.** The published TTFT of 141.62 was measured with DDR at 528 MHz at the start of the
+   request (`clocks_before` in its own trial record), so it is a clock-limited number. At pinned DDR the same
+   configuration reads **103.30 ms**, while our certified prefill is **136.9 ms**. Against the published cell we look
+   *ahead* on prefill; against the same configuration at the same clocks we are **+33.6 ms, or 32.5% slower**.
+3. So `qwen2-05b` is not one gap but two, and the larger one is prefill, which the published table hid.
+
+### The per-class target, now from both sides at the same clocks
+
+| class | ours | reference (live) | delta |
+| --- | --: | --: | --: |
+| decode step | 21.04 ms | 20.15 ms | +0.89 ms |
+| of which kernels | 16.0 ms | ~17.5 ms (implied) | -1.5 ms |
+| of which per-submit (103 vs 127 x 21 us) | 2.16 ms | 2.67 ms | -0.51 ms |
+| of which host / per-token round-trip | **2.8 ms** | **~0** | **+2.8 ms** |
+| prefill TTFT | 136.9 ms | 103.30 ms | **+33.6 ms** |
