@@ -912,3 +912,27 @@ Two ways to get it, both real changes:
 So delta 1 alone buys ~1 launch + the fp32 round-trip (measured earlier at 0.68 ms launch for the swiglu *alone*, but
 M380 showed that folding it into the dequantise serialised it and lost; a standalone pack kernel is the different arm
 that has not been tried).
+
+## Why the standalone pack kernel cannot close tinyllama's gap (before writing it)
+
+The prescribed change replaces `rockchip_swiglu_1_5632` + the down projection's `qz_row` with one pack kernel that
+writes the down payload. Its ceiling is arithmetic:
+
+| item | saving |
+| --- | --- |
+| one kernel launch removed | ~0.02 ms |
+| down's `qz_row` removed | **0.06 ms** - quantise is 0.25 ms/token across all 89 calls, and down is one of four Linears per layer |
+| fp32 round-trip removed | ~90 KB/token, i.e. < 0.01 ms |
+| submit boundary between gate/up and down | **0 unless the pack runs as a device task** - it is a CPU kernel, so the two submits stay |
+
+So the pack is worth ~0.08 ms of a 0.80 ms gap. Worse, **M380 already removed this exact kernel** (by folding silu into
+the gate/up dequantise) and the step got 0.4% *slower*, which says the swiglu's 0.68 ms is not exposed time at all.
+
+The 0.46 ms in the previous entry assumes the layer's tasks chain on the device, which requires the pack to be an NPU
+task (the reference's architecture), not a CPU kernel. So the honest split is:
+
+* standalone pack kernel: ~0.08 ms, cannot close the row - do not build it for that reason;
+* NPU-side chained pack: the only path to 0.46 ms, and it is a new device kernel plus a payload-lifetime change across
+  two plans - a multi-session change, not a patch.
+
+Both statements are measured/sized; the second is the only one worth starting.
