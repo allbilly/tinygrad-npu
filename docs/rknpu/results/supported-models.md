@@ -5351,3 +5351,19 @@ and gated only by the logits hash.
 That also means the landed pieces (per-tile bases, concatenated scales) are necessary but not sufficient for
 this path, and the 0.105 ms it buys (19%, 14%, 11% of three gaps) is the smallest-value-to-risk ratio of any
 item left in the table.
+
+**FP16_ATTN ships: `qwen3-06b` 39.26 -> 39.86 (-3.0% -> -1.5%), `qwen3-vl-2b` re-certified unchanged.**
+The arm's numerics were already gated (`ppl_gate` on Qwen3-0.6B, ratio 0.999995, arm confirmed engaged at
+TOK=1 via `_PROGRAM (1,512,F16)`). What blocked shipping was the table's integrity: the flag's geometry gate
+(`heads//kv_heads == 2 and dim == 128`) also matches `qwen3-vl-2b`, so its stored cell would have been from
+the old arm. Re-certified with the flag on:
+
+```
+qwen3-06b   39.84 / 39.86 / 40.04   median 39.86   band 68-69 C   (-1.5% vs oNPU 40.48)
+qwen3-vl-2b 16.17 / 16.14 / 16.24   median 16.17   band 66-69 C   (+0.5% vs 16.08, unchanged)
+```
+
+So the arm is worth +1.5% on `qwen3-06b` and neutral on `qwen3-vl-2b`, and both rows now come from the same
+configuration. It does **not** reach parity: the arm delivers 0.39 ms of the 0.768 ms gap, and the ledger's
+0.006 ms best case assumed the full un-discounted 0.63 ms. Note the trial spreads rose with the arm (1.5% and
+1.3% against 0.2-0.3% for the fp32 body), which is itself a reason not to read small deltas on these rows.

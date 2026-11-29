@@ -44,7 +44,7 @@ SPLIT_DECODE = True
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
-FP16_ATTN = False
+FP16_ATTN = True
 
 
 def _renderer() -> ClangRenderer:
