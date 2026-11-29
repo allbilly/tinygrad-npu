@@ -156,6 +156,11 @@ def main() -> int:
     m = logits.max(-1, keepdims=True)
     lse = (m + np.log(np.exp(logits - m).sum(-1, keepdims=True))).squeeze(-1)
     nll.extend((lse - logits[np.arange(args.chunk), tgt]).tolist())
+    if not n_scored:
+      # diagnostic: if the argmax rarely equals the next token, the stream is wrong rather than the model
+      top1 = float((logits.argmax(-1) == tgt).mean())
+      print(f"[ppl_gate] first chunk top-1 {100*top1:.0f}%  targets {tgt[:6].tolist()}  "
+            f"argmax {logits.argmax(-1)[:6].tolist()}")
     n_scored += args.chunk
 
   nll = np.array(nll)
