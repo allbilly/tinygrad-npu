@@ -89,6 +89,22 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## The INT8 body is identical to the reference's, so gemma4's gap is host
+
+`~/tinygrad`'s `rockchip_int8.int8_body` and our `_int8_matmul_body` at `(128,4096,1536)`:
+
+```
+ref words 109 our words 109
+differing words: 0 of 108
+```
+
+and the reference **refuses** `n=12288` at `m=128` (`n<=4096 when m>1`), i.e. it splits into the same 4096-wide
+parts we do. So the 6 TOPS ceiling is not reachable for this shape by either implementation, and no register word can
+explain the deficit.
+
+That leaves the host: ours is ~270 ms of a 553-574 ms TTFT (dequantise 49.3, syncs 32.4, quantise 23.0, residual
+186), while the reference's 479.08 ttft with the same device time implies ~193 ms. The row's whole gap is that
+difference, and it needs no numerics decision.
 ## gemma4 is compute-bound at 2.14 TOPS, and the shape knobs are exhausted
 
 `(128,4096,1536)` timed at one, two and three cores, with `(64,4096,1536)` for comparison:
