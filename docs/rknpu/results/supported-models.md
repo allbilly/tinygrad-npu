@@ -5218,3 +5218,18 @@ rest of the measured 0.87-1.03 ms deletion delta was the second tile's matmul, w
 What remains for parity on this row is 1.26 tok/s = ~0.55 ms, against a merge ceiling already spent -
 which is why the ledger's "64% reachable" figure was the right call rather than "unreachable", and why the
 next levers (head chain, per-tile scales) are the ones to build.
+
+**`tinyllama` also certified with the merge: 26.27 -> 26.47 tok/s.** The gate written for `qwen2-05b`
+was already generic (`len(entries)==2`, `entries[0][2]==0`, `wscale_all` present), so no new code was
+needed - only the measurement:
+
+```
+fused_breakdown: submits/step 90   (was 112, i.e. exactly the 22 K-tile submits)
+certified 3+3:   26.51 / 26.38 / 26.47  median 26.47  (was 26.27)
+                 vs oNPU 27.04 = -2.1% (was -2.9%)   submits/token 90   band 67.5-70.2 C
+                 prefill 230.2 ms (was 229.1) = -2.1% vs oNPU, still ahead
+```
+
+So the merge now covers both models whose `ffn_down` crosses the 4096 wall with two tiles
+(n=896/4864 and n=2048/5632), and each gained a certified column: `qwen2-05b` -4.8% -> -2.6%,
+`tinyllama` -2.9% -> -2.1%. Neither reached parity; their remaining gaps are 0.544 ms and 0.945 ms.
