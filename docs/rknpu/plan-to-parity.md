@@ -216,6 +216,19 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## Submit chaining: the mechanism works, the pairs do not exist
+
+`int8_task_plan_multi` accepts two sources with independent lhs/rhs/out (`tasks 6, cores 7, parts 2`), and
+chaining already ships twice: the head chain (6 tiles, one submit, +0.105 ms for 5 fewer) and `down`'s K split.
+The decode rows cannot use it further, for a structural reason and a measured one:
+
+- between `o` and `gate/up` there is attention, and between `gate/up` and `down` there is swiglu, both on the CPU,
+  so task B cannot be enqueued before the CPU has produced its activation;
+- the reference runs **127 submits per token against our 97** and still wins by ~0.8 ms, so submits are not where
+  its advantage lives.
+
+Removing submits therefore needs either batching (a different measurement) or a two-token lookahead (a different
+dependency graph). Neither is a change to this tree's decode path.
 ## gemma4-e2b: the prefill device runs at 8.6 GB/s, a third of the ceiling
 
 The row is reproducible again after the `materialize_norms` repair (M400): TTFT 573.95 ms, decode 11.4575 tok/s,
