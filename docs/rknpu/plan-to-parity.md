@@ -89,25 +89,24 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
-## In model, the whole attention call is worth 0.06 ms - the exposed host is executor dispatch
+## Attention is 0.7-0.9 ms in model, and the replay was never inactive
 
-Attribution by ablation inside the real decode graph (QK and PV each replaced by a no-walk stub in memory,
-`probe_attn_ablate.py`, 3 rounds, 16 steps):
+Two corrections that re-open the last lever and close a wrong conclusion.
 
-| arm | ms/step |
-| -- | --: |
-| full | 28.53 |
-| no-QK | 28.48 |
-| no-PV | 28.52 |
+**The ablation has to be driven through the certified harness.** Patching `attn_native.QK_NEW`/`PV_NEW` inside an
+in-process harness reported 0.05 ms of a 28.5 ms step; the same ablation driven through `bench_replay_c` changes the
+tokens (`[1817, 2150, 553, 1424]` -> `[14939, 62626, 492, 103661]`) and moves the step 24.34 -> 23.40 ms. One
+4-token run per half: QK 24.07, PV 23.90, full 24.34 — **PV is the larger half, attention ~0.7-0.9 ms of 24.3**
+(attribution only; 4 tokens is not a measurement). qwen3-06b needs 0.27 ms, so halving the PV walk would clear it.
 
-PV = 0.01 ms, QK = 0.05 ms. So removing the **entire** attention call buys 0.06 ms of a 28.5 ms step, and the
-1.49 ms in the earlier decomposition was `census_model`'s one-op-per-segment instrumentation. The isolated
-`probe_attn_split.py` shows why isolation lies here: it reads 2184 us/call where the model reads 62.
+**`segs 0` did not mean the replay was idle.** A qwen2-05b decode step builds **6 segments holding 342 inlined C
+calls** (`built 1`, `calls_c 342`); `stats["segs"]` is incremented only in the traced path, and the shipped fast path
+calls one ctypes entry per segment without touching it. So the earlier "~270 executor dispatches, 1.65 ms of Python,
+one C frame would fix it" is wrong: the token already runs as six C frames, and the 2.6-3.3 ms of host is the work
+*inside* them — quantise, dequantise, syncs and the CPU kernels. That is why fusing a kernel into the C path never
+paid (the work moved, it did not leave) and why the attention ablation does pay (it removes work from inside the
+frame).
 
-That leaves one unretired host class on every decode row: **executor dispatch**. qwen3-06b: 24.97 (step) -
-21.00 (device) - 0.67 (quantise/dequantise/sync) = **3.3 ms for 113 submits / 357 tasks per token**;
-qwen2-05b the same subtraction gives 2.6 ms. It is the class the reference's `scalar_decode_loop` deletes by
-running the token in one C frame, and the only one that has never been attacked directly.
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`

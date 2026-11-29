@@ -50,6 +50,9 @@ V_HOIST = False
 # Four-wide softmax exp2, lane-for-lane bitwise. BITWISE but FLAT: 8/8 valid pairs on qwen3-06b read
 # decode 1.0000 (4/8) and TTFT 0.9992 - the exp is not a measurable share of the attention call.
 SOFTMAX_VEC = False
+# Attribution only: "qk"/"pv"/"both" replace that walk with a stub so a probe can size it in
+# model. The results are wrong by construction; nothing ships with this set.
+ATTN_ABLATE = None
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
@@ -169,6 +172,12 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("#define D_ 256", f"#define D_ {dim}")
   body = body.replace("const float inv = 1.0f / 16.0f;",
                       f"const float inv = {1.0 / (dim ** 0.5):.9f}f;")
+  if ATTN_ABLATE in ("qk", "both"):
+    body = body.replace(QK_NEW, """    for (int j = 0; j <= last; j++) { sc[0][j] = 0.0f; sc[1][j] = 0.0f; }""")
+  if ATTN_ABLATE in ("pv", "both"):
+    body = body.replace(PV_NEW, """      H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+      F4 a0 = (F4){b0[0], b0[1], b0[2], b0[3]}, a1 = (F4){b0[4], b0[5], b0[6], b0[7]};
+      F4 a2 = (F4){b1[0], b1[1], b1[2], b1[3]}, a3 = (F4){b1[4], b1[5], b1[6], b1[7]};""")
   return body
 
 
