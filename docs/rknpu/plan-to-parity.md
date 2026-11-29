@@ -75,6 +75,20 @@ removed entirely the rows would read 55.4 / 47.6 / 29.3 tok/s, all ahead of oNPU
 reachable, but only by *removing* host work: every fusion tried so far moved the work into the serial C
 path instead (M380, M393), which is why none of them moved the wall.
 
+## The f16 attention arm was broken for two certified rows, and the softmax is not the attention cost
+
+Two results from the first attempt at qwen3-06b's host margin:
+
+1. **The tree could not run qwen3-06b at all.** The V-hoist commit re-indented the generic PV loop, so
+   `attn_native.PV_OLD` — the byte-exact pattern the f16 arm substitutes — stopped matching and `_source(f16=True)`
+   asserted. qwen3-06b and qwen3-vl-2b both take that arm (2:1 heads, dim 128), so two certified rows were
+   unreproducible from `f3d8c17d4` until the pattern was re-indented. Verified repaired: qwen3-06b reads
+   `[1817, 2150, 553, 1424]`, identical to `qwen3-06b-normfuse-d` (`mistake.md` M395).
+2. **The softmax is not where the 1.49 ms lives.** Rendering the identical exp2 polynomial lane-for-lane as a
+   4-wide vector is bitwise (parity over 4 logits rows) and measures **1.0000 (4/8)** decode and 0.9992 (3/8)
+   TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
+   `SOFTMAX_VEC` ships False with its guard kept.
+
 ## Work order and decisions
 
 1. **Qwen2 — explain the decode difference against the reproduced route.** `results/ref-qwen2/api-repro/report.json`

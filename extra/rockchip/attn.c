@@ -25,6 +25,7 @@
 #include <stddef.h>
 
 typedef float F4 __attribute__((vector_size(16), aligned(1)));
+typedef int   I4 __attribute__((vector_size(16), aligned(1)));
 typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));
 
 #define EXP2_POLY(s) ((((((0.00015359208919107914f*(s)+0.0013392627006396651f)*(s) \
@@ -39,6 +40,19 @@ static inline float exp2_scalar(float x) {
   u.f = EXP2_POLY(s);
   u.i += qi * 0x800000;
   return u.f;
+}
+
+/* Four lanes of the scalar above: identical operations in the identical order, so it is bitwise. */
+static inline F4 exp2_vec4(F4 x) {
+  const F4 half = (F4){0.5f, 0.5f, 0.5f, 0.5f}, zero = (F4){0.0f, 0.0f, 0.0f, 0.0f};
+  /* C has no vector ternary: a vector compare is an all-ones mask, so select bitwise. */
+  const I4 m = (x < zero);
+  F4 q = __builtin_bit_cast(F4, (__builtin_bit_cast(I4, x - half) & m) |
+                                (__builtin_bit_cast(I4, x + half) & ~m));
+  I4 qi = __builtin_convertvector(q, I4);
+  F4 s = x - __builtin_convertvector(qi, F4);
+  I4 bits = __builtin_bit_cast(I4, EXP2_POLY(s)) + qi * 0x800000;
+  return __builtin_bit_cast(F4, bits);
 }
 
 #ifndef TOK
@@ -199,7 +213,19 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
     float mx = s[0];
     for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
     float sum = 0.0f;
+#if RK_SOFTMAXV
+    /* Lane-for-lane the same exp2 (same polynomial, same rounding, same specials); the sum still runs
+       ascending over j, so the result stays bitwise. Only the exp pass is four-wide. */
+    {
+      const F4 vmx = (F4){mx, mx, mx, mx}, vlog2e = (F4){log2e, log2e, log2e, log2e};
+      int j = 0;
+      for (; j + 3 <= last; j += 4) *(F4 *)(s + j) = exp2_vec4((*(const F4 *)(s + j) - vmx) * vlog2e);
+      for (; j <= last; j++) s[j] = exp2_scalar((s[j] - mx) * log2e);
+      for (int k = 0; k <= last; k++) sum += s[k];
+    }
+#else
     for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+#endif
     const float inv_sum = 1.0f / sum;
     for (int j = 0; j <= last; j++) s[j] *= inv_sum;
   }

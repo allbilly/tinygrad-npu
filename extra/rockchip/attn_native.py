@@ -46,6 +46,10 @@ SPLIT_DECODE = True
 # ABBA, 8 valid pairs, decode ratio serial/hoist 1.0001 (4/8), TTFT 0.9998 (3/8). The two 3+3
 # reports that read +0.59% compared a baseline measured in an earlier machine state.
 V_HOIST = False
+# Four-wide softmax exp2, lane-for-lane bitwise; guarded so the ABBA can toggle it in one process.
+# Four-wide softmax exp2, lane-for-lane bitwise. BITWISE but FLAT: 8/8 valid pairs on qwen3-06b read
+# decode 1.0000 (4/8) and TTFT 0.9992 - the exp is not a measurable share of the attention call.
+SOFTMAX_VEC = False
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
@@ -100,27 +104,27 @@ QK_NEW = """    /* fp16 arm (H8, 8 lanes): q cast once per call, K loaded once p
                 + (float)a1[4] + (float)a1[5] + (float)a1[6] + (float)a1[7]) * inv;
     }"""
 
-PV_OLD = """      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
-      for (int j = 0; j <= last; j++) {
-        const float p = s[j];
-        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
-        const F4 pv = (F4){p, p, p, p};
-        a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
-        a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
-        a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
-        a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
-      }"""
+PV_OLD = """        F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+        for (int j = 0; j <= last; j++) {
+          const float p = s[j];
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 pv = (F4){p, p, p, p};
+          a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+          a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+          a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+          a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+        }"""
 
-PV_NEW = """      H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
-      for (int j = 0; j <= last; j++) {
-        const __fp16 p16 = (__fp16)s[j];
-        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
-        const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
-        b0 = b0 + pv * *(const H8 *)(vj);
-        b1 = b1 + pv * *(const H8 *)(vj + 8);
-      }
-      F4 a0 = (F4){b0[0], b0[1], b0[2], b0[3]}, a1 = (F4){b0[4], b0[5], b0[6], b0[7]};
-      F4 a2 = (F4){b1[0], b1[1], b1[2], b1[3]}, a3 = (F4){b1[4], b1[5], b1[6], b1[7]};"""
+PV_NEW = """        H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+        for (int j = 0; j <= last; j++) {
+          const __fp16 p16 = (__fp16)s[j];
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+          b0 = b0 + pv * *(const H8 *)(vj);
+          b1 = b1 + pv * *(const H8 *)(vj + 8);
+        }
+        F4 a0 = (F4){b0[0], b0[1], b0[2], b0[3]}, a1 = (F4){b0[4], b0[5], b0[6], b0[7]};
+        F4 a2 = (F4){b1[0], b1[1], b1[2], b1[3]}, a3 = (F4){b1[4], b1[5], b1[6], b1[7]};"""
 
 
 def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
@@ -146,6 +150,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # The nh==8 V hoist is measured (+0.59% decode, 3/3, ids identical); this guard exists so it
   # can be toggled in one process for an ABBA instead of comparing two separate runs.
   body = body.replace("RK_VHOIST", "1" if V_HOIST else "0")
+  body = body.replace("RK_SOFTMAXV", "1" if SOFTMAX_VEC else "0")
   if f16:
     assert body.count(QK_OLD) == 1, "nh==2 QK arm moved"
     assert body.count(PV_OLD) == 1, f"PV block occurs {body.count(PV_OLD)}x"
