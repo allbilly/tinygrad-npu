@@ -5233,3 +5233,25 @@ certified 3+3:   26.51 / 26.38 / 26.47  median 26.47  (was 26.27)
 So the merge now covers both models whose `ffn_down` crosses the 4096 wall with two tiles
 (n=896/4864 and n=2048/5632), and each gained a certified column: `qwen2-05b` -4.8% -> -2.6%,
 `tinyllama` -2.9% -> -2.1%. Neither reached parity; their remaining gaps are 0.544 ms and 0.945 ms.
+
+**Head chain: buffer and chain are proven; the per-tile base may be avoidable.** Constructing the plan
+directly (no patch, no submit) for the head's six 24384-wide groups at m=1, k=1024:
+
+```
+tiles: 6   n_merged 146304   out.size 585728 >= 585216   tasks 18   cols 6
+```
+
+So 6 tiles / 18 bodies chain fine and the plane pool serves a 585 KB output. The only real obstacle is
+that `col_tiles` addresses tiles as `weight_dma + wc*k` from ONE packed matrix, while the head's six groups
+are six separate `pack_weight_int8` results (`:1513-1514`).
+
+**Cheaper route than per-tile bases: pack a wide Linear's full width as one tensor in `prepare`.** A weight
+row's INT8 scale is computed from that row's own values over the full k, so packing 146304 columns at once
+is **bitwise identical** to packing six 24384-column groups - the same per-row argument that made
+`wscale_all` exact. Then `col_tiles` works unchanged: no new key field, no per-tile base threading through
+`srcs`, no emitter touch. The gate to relax is `self.columns <= TILE` (`:1674`), and the tail (5632) stays
+its own plan.
+
+Cost to verify: the packing change is memory-layout only; the risk is the wider packed tensor moving other
+plans' addresses, so it wants the parity hash before a 3+3. Worth 5 submits = 0.105 ms on qwen2-05b
+(103 -> 98) and qwen3-06b (119 -> 114).
