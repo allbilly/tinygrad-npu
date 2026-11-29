@@ -974,3 +974,22 @@ So the `8152 = 64 x 127 + 24` inference was right, and it settles both halves:
 **This kills the 0.46 ms tinyllama device-chain target**: it would be a novel optimization, not a replication, and the
 reference's own decode (127 submits, 20.15 ms) shows that fewer submits is not where its advantage lives. The prefill
 chaining is real but belongs to a column where we are already ahead of the published cell.
+
+## tinyllama: attention is exposed at >= 2.86 ms - 3.5x the row's 0.80 ms gap
+
+`ab_attn_decode.py` pointed at tinyllama (real arms, one process, ABBA, temperature per trial):
+
+```
+serial 44.22 / 44.31 / 44.27 ms      split (shipped) 41.61 / 41.37 / 41.41 ms
+ratios 1.0702 1.0661 1.0695 1.0628 1.0710 1.0691      median 1.0693      wins 6/6
+```
+
+Two things follow. The attention class is **exposed** - swapping its implementation moves the step by **2.86 ms** - and
+that is **3.5x tinyllama's 0.80 ms gap**. It is the first class on any decode row measured larger than the gap it would
+have to close, which makes a faster attention kernel the correct direction for this row (the rope cluster was 0.12 ms,
+the submit column is at its 89 floor, the kernels are at 92-97% of ceiling).
+
+The shipped arm is already `SPLIT_DECODE`, so the work is a *better* kernel, not a different flag: the split arm is
+41.41 ms for 22 layers x 32 heads x d=64 at 512 context, i.e. ~1.9 ms/layer, against a KV-read bound of ~0.5 ms/layer
+(512 x 4 kv-heads x 64 x 2 x 2 B = 524 KB at 33 GB/s = 16 us). So there is roughly 4x of arithmetic/latency headroom
+inside the kernel itself, unlike the GEMMs which are at the memory ceiling.
