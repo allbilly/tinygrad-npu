@@ -1,0 +1,124 @@
+{
+  "kind": "quick-check",
+  "name": "a-tinyllama",
+  "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf",
+  "checkpoint_sha256": "a4c9bb1dbaa372f6381a035fa5c02ef087aaa1ff1f843a56a22328114f03fc59",
+  "arch": "llama",
+  "device": "CPU+ROCKCHIP",
+  "npu": true,
+  "npu_linears": 89,
+  "npu_weight_bytes": 1034420224,
+  "npu_weight_mib": 986.5,
+  "argv": [
+    "extra/rockchip/bench_replay_c.py",
+    "--ckpt",
+    "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf",
+    "--npu",
+    "--prompt",
+    "128",
+    "--gen",
+    "4",
+    "--context",
+    "512",
+    "--warmups",
+    "3",
+    "--runs",
+    "1",
+    "--name",
+    "a-tinyllama",
+    "--out",
+    "docs/rknpu/results/audit-mrows-tinyllama"
+  ],
+  "prompt_tokens": 128,
+  "prompt_source": "synthetic",
+  "generated_tokens": 4,
+  "context": 512,
+  "decode_embd": false,
+  "warmups": 3,
+  "runs": 1,
+  "step_ms": [
+    [
+      37.493,
+      37.698,
+      37.585,
+      37.74
+    ]
+  ],
+  "trials_completed": 1,
+  "complete": true,
+  "load_seconds": 16.84,
+  "ttft_ms": [
+    224.57
+  ],
+  "generated_ids": [
+    [
+      29871,
+      29896,
+      29900,
+      29900
+    ]
+  ],
+  "decode_tokens_per_second": [
+    26.538
+  ],
+  "trial_temperature_c": {
+    "start": [
+      65.6
+    ],
+    "end": [
+      66.5
+    ]
+  },
+  "trial_clock_drift_hz": {
+    "npu": 0.0,
+    "ddr": 0.0,
+    "cpu6": 0.0
+  },
+  "trial_temperature_drift_c": 0.9,
+  "median_ttft_ms": 224.57,
+  "median_decode_tokens_per_second": 26.538,
+  "npu_submits": [
+    {
+      "prefill": 111,
+      "prefill_tasks": 402,
+      "prefill_npu_ms": 97.4,
+      "decode_per_token": 89.0,
+      "decode_tasks_per_token": 336.0,
+      "decode_npu_ms_per_token": 34.1
+    }
+  ],
+  "clocks_start": {
+    "npu_min_hz": "1000000000",
+    "npu_max_hz": "1000000000",
+    "npu_cur_hz": "1000000000",
+    "npu_governor": "rknpu_ondemand",
+    "ddr_cur_hz": "2112000000",
+    "cpu4_cur_hz": "2256000",
+    "cpu4_governor": "performance",
+    "cpu6_cur_hz": "2256000",
+    "cpu6_governor": "performance",
+    "temperature_c": 65.6
+  },
+  "affinity": [
+    4,
+    5,
+    6,
+    7
+  ],
+  "pin_error": null,
+  "expect_submits_per_step": 259,
+  "clocks_end": {
+    "npu_min_hz": "1000000000",
+    "npu_max_hz": "1000000000",
+    "npu_cur_hz": "1000000000",
+    "npu_governor": "rknpu_ondemand",
+    "ddr_cur_hz": "2112000000",
+    "cpu4_cur_hz": "2256000",
+    "cpu4_governor": "performance",
+    "cpu6_cur_hz": "2256000",
+    "cpu6_governor": "performance",
+    "temperature_c": 66.5
+  },
+  "total_seconds": 26.2,
+  "problems": []
+}
