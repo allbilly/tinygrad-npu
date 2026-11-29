@@ -5001,24 +5001,36 @@ Device state after: smoke test `max_abs_err=0.0000`, no orphans, no lock holder 
 wedge. Reverted again, `npu_linear.py` clean at HEAD.
 
 Reve
-**Retracted: heterogeneous k cannot be the fault - `_encode_task_chain` never sees k.** The chain
-generator takes only `len(body)` and the task count: it links bodies by program counter
-(`next_task = i+1 if (i+1)%per_core`) and writes `struct_rknpu_task(..., len(body), cmd.dma+offset*8)`
-(`ops_rockchip.py:224-247`). Every k-dependent field lives inside the body that `_int8_matmul_body`
-builds for its own source, so two sources with different depths are no less linkable than two with the
-same depth. Implementing "heterogeneous-k support" would therefore be work on a non-cause.
 
-So the submit fault is **still unexplained**, and the same-k observation was a coincidence of every
-chain so far happening to be same-k. What remains as candidate causes, none verified:
+**BISECTED: the submit is sound; the fault is in the `k_accum` dequantise.** Running the merged plan with
+the dequantise bypassed (`raw_out=True`, so the plan returns the int32 planes):
 
-- the two-window quantise (only new code that runs *before* the submit);
-- `payload_stride = k_a + k_b` with `k = k_a`, a stride/k mismatch the retired shared-scale path also
-  used but which no *live* plan exercises;
-- the `scales[m + row]` header overflow already noted for `m > 1` (does not bite at m=1).
+```
+ARM B (dequantise BYPASSED):  built, tasks 6
+  EXECUTED OK: out shape (1, 896)   submits 1
+```
 
-The cheap discriminator now is to submit the merged plan with the quantise **bypassed** (feed a
-pre-quantised payload) and with the dequantise **bypassed** (`raw_out=True`, planes only): whichever of
-the two arms still dies contains the fault. That is two short runs, not a runtime change.
+So the two-source chain over 3 cores, the six-body task array, the two-window quantise and the submit all
+**execute correctly and issue ONE submit where the shipped path issues two**. Only the `k_accum`
+dequantise terminates the process. That is the whole remaining defect, and it is pure C with no device
+interaction beyond reading `raw` - i.e. it can be iterated on without risking the board.
+
+So the ledger's earlier candidates are all cleared: heterogeneous k (the chain is k-agnostic), the
+two-window quantise, the submit geometry, the plane buffer. What is left is the dequantise expression
+itself:
+
+```c
+const int *s0 = raw + offset*m + row*width;
+const int *s1 = s0 + m*n;
+dst[j] = (float)s0[j]*a0*w_scale[off+j] + (float)s1[j]*a1*w_scale[n+off+j];
+```
+
+Every index above is in range on paper (offset+width <= n, n+off+j <= 2n, scales[m+row] within the
+64-byte header at m=1), so the fault is most likely in how `raw` is bound for a two-plane plan rather
+than in the arithmetic - the next check is to dump `raw`'s extent and the first few int32 values in the
+`raw_out=True` arm, which that arm now returns safely.
+
+
 
 The two ways forward, neither of which is a small edit:
 1. teach `int8_task_plan_multi` to link heterogeneous bodies (runtime change, and the surface that has
