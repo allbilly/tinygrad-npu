@@ -227,7 +227,7 @@ GELU_NATIVE = True
 # max scan, so the graph's norm kernel and its pass disappear (docs/rknpu/results/norm-quant-patch.md;
 # the C path is bitwise, probe_norm_quant.py 0 of 1024). Off by default: it is wired but unmeasured
 # in-model, and the gate below must stay narrow until it is.
-NORM_IN_QUANT = False
+NORM_IN_QUANT = True
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
 # of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
@@ -688,7 +688,9 @@ class FFNBlock:
     @function(precompile=True, allow_implicit=True)
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
-      _nq = _norm_quant_ok(self.config) and hasattr(self, "attn_qkv")
+      # Decode only: at T=128 the explicit `E_*` norm is cheaper than folding it into the quantise
+      # (measured: TTFT 179.9 -> 188.3 ms on qwen3-06b with the fusion on for prefill too).
+      _nq = _norm_quant_ok(self.config) and hasattr(self, "attn_qkv") and x.shape[1] == 1
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
         nrm = None
         if _nq:
