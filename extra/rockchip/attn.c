@@ -142,14 +142,33 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   float sc[MAXG][CAP];
   const int last = pos + i;
   const float inv = 1.0f / 16.0f;
-  for (int j = 0; j <= last; j++) {
-    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
-    for (int t = 0; t < nh; t++) {
-      const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
-      F4 acc = (F4){0, 0, 0, 0};
-      for (int d = 0; d < D_; d += 4)
-        acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
-      sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+  if (nh == 2) {
+    /* Two query heads share this KV head, so the K row is loaded and widened once per key and fed to
+       both accumulators. Each head keeps its own ascending-d sum, so this is bitwise (bench_attn_hoist:
+       0 of 2048 lanes, 71.7 -> 63.4 us at TOK=1). */
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      const float *q0 = q + ((size_t)(h0 + 0) * TOK + i) * D_;
+      const float *q1 = q + ((size_t)(h0 + 1) * TOK + i) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+      }
+      sc[0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+    }
+  } else {
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      for (int t = 0; t < nh; t++) {
+        const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
+        F4 acc = (F4){0, 0, 0, 0};
+        for (int d = 0; d < D_; d += 4)
+          acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+      }
     }
   }
   const float log2e = 1.4426950216293335f;

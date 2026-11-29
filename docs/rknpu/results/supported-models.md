@@ -3434,6 +3434,15 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**The K/V hoist is wired and it moves the decode column, which the tiling could not.** `attn_headgroup`
+now loads and widens the shared K row once per key for the two query heads that share a KV head
+(`nh == 2`, with the original loop kept for other geometries). Parity: `cb30e91817239109...` unchanged.
+3+3: 180.0/180.3/179.8 ms TTFT, decode **39.21/39.259/39.296** tok/s at 68.4-70.2 C, zero drift.
+
+That is **+0.6% decode** (39.01 -> 39.26) against the bench's prediction of 1.13x on the 1.807 ms
+attention class, and it is the first change this session to improve a decode column. The row is still
+3.0% short of 40.48.
+
 **qwen3-06b under the same cool start: band ~0.4%, decode deficit 3.7% intact.** Launch at 54.5 C,
 3+3: 179.1/179.7/179.4 ms TTFT and 39.01/38.981/39.059 tok/s at 68.4-70.2 C, zero drift. Against the
 previous artefact that is -1.3% prefill and +0.4% decode, so prefill is now -2.9% ahead of oNPU's 184.83
