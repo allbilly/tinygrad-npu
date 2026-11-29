@@ -279,7 +279,10 @@ def main(*, replay_installed: bool = False) -> int:
         s0 = npu_dev.submit_count if npu_dev else 0
         t0 = npu_dev.task_count if npu_dev else 0
         w0 = npu_dev.submit_seconds if npu_dev else 0.0
+        from tinygrad.helpers import profile_marker
+        profile_marker("prefill_start")
         out = model(prompt_tensor, (pos_zero,), temperature, embd=embd_of(ids)).realize()
+        profile_marker("prefill_end")
         ttft_ms = (time.perf_counter() - begin) * 1000
         prefill_submits = (npu_dev.submit_count - s0) if npu_dev else 0
         prefill_tasks = (npu_dev.task_count - t0) if npu_dev else 0

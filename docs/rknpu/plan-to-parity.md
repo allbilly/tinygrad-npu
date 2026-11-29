@@ -816,3 +816,25 @@ the dequantise writes 128x the data and the cache syncs follow it. Halving the a
 activations through the fused Linear) would touch ~105 ms of this table, more than the 73.9 ms gap.
 
 Decode, for completeness (87.1 ms wall, 282 calls): submit 77.88 (89.4%), dequantise 0.98, syncs 0.58, residual 7.04.
+
+## VIZ=2 does not scale to gemma4 - the profile is 620 MB in RAM-backed /tmp and arrives truncated
+
+Added `prefill_start`/`prefill_end` markers to `bench_llm.py` (they work - the same mechanism isolated the decode
+windows), then ran gemma4-e2b prefill under `VIZ=2`. The run completes (`report.json`, TTFT 12481 ms under
+instrumentation), but the profile it writes is **620,522,911 bytes** to `/tmp/profile.pkl.orangepi`, and `/tmp` here is
+tmpfs - RAM, 7.8 GB total. Both `viz.cli --interval` reads fail with
+
+```
+EOFError: Ran out of input
+  serve.py:740 in load_pickle
+```
+
+i.e. the pickle is truncated, most likely because the writer was reclaiming memory while writing a 620 MB object on a
+RAM filesystem during a 5+ GB model run.
+
+So for gemma4-e2b the per-kernel split has to come from `RC.CALL_TRACE` (census-style, no pkl dump), which is the
+instrument that already produced the per-kernel tables for the decode rows. Its own caveat applies: one op per segment
+inflates absolutes, so shares and per-call values only.
+
+The markers themselves are kept - they cost nothing without `PROFILE` and they are what made the decode windows
+readable.
