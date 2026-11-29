@@ -134,3 +134,26 @@ Consequences for the row, which must be stated in the table rather than hidden:
 This is the third checkpoint discovery in this phase (qwen2 `a07bd33b` present, gemma4 `bb145c0e` present,
 qwen3 `6782193c` present but a different file than the one in use), and it came from searching the filesystem
 rather than from declaring the cell unsettleable.
+
+## Phase 0 correction 2: OpenCode history is NOT empty - the earlier "do not look there" was wrong
+
+`onpu-rerun-flags.md` states that OpenCode's storage contains no `ONPU_` names and should not be searched
+again. That was a conclusion from the old `part` table. The current database
+(`~/.local/share/opencode/opencode.db`, 1.46 GB) has `session_message` and `session_part` tables and they
+carry these exact checkpoints:
+
+```
+session_message.data   a07bd33b -> 90 rows   bb145c0e -> 55 rows   6782193c -> 87 rows
+session_part.data      a07bd33b -> 72        bb145c0e -> 33        6782193c -> 65
+```
+
+So the flag/command history for the published rows exists in **both** Codex and OpenCode, and the note that
+sent later searches away from OpenCode should be struck. What the Gemma4 rows contain is mostly analysis text
+rather than a launch line, but one excerpt is directly useful: the harness being cited lives in
+`~/tinygrad/extra/rockchip/benchmark_inference.py`, not `~/pr/tinygrad` - i.e. the published Gemma4 row was
+measured from the `~/tinygrad` tree, which matches the ledger's own statement that `~/tinygrad` is the tree
+most published rows came from.
+
+Rule to add to the plan: before declaring any source exhausted, check the *current* schema of every history
+store (both agents) for the artefact's own identifier - here a checkpoint hash - and verify the store's
+table names rather than trusting a note written against an older layout.
