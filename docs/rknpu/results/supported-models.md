@@ -5001,16 +5001,24 @@ Device state after: smoke test `max_abs_err=0.0000`, no orphans, no lock holder 
 wedge. Reverted again, `npu_linear.py` clean at HEAD.
 
 Reve
-**The same-k discriminator is already answered by the shipping code - no run needed.** Every caller of
-`int8_task_plan_multi` passes ONE `k` for all its sources: the `m_rows` pair is literally
-`(m, n, k, ...)` twice (`npu_linear.py:959-961`, two sources, two planes, shipping), and the `col_tiles`
-chain builds `(m, w, k, ...)` from a single `k` (`:944`). So a same-k two-source two-plane chain is
-production code, not a hypothesis, and the only untested dimension in the `k2` chain is that its two
-sources carry **different depths** (4096 and 768).
+**Retracted: heterogeneous k cannot be the fault - `_encode_task_chain` never sees k.** The chain
+generator takes only `len(body)` and the task count: it links bodies by program counter
+(`next_task = i+1 if (i+1)%per_core`) and writes `struct_rknpu_task(..., len(body), cmd.dma+offset*8)`
+(`ops_rockchip.py:224-247`). Every k-dependent field lives inside the body that `_int8_matmul_body`
+builds for its own source, so two sources with different depths are no less linkable than two with the
+same depth. Implementing "heterogeneous-k support" would therefore be work on a non-cause.
 
-That settles the discriminator without touching the device: the fault lives in heterogeneous-k chain
-generation - the bodies' `capacity`/`groups`/CBUF fields differ per source and `_encode_task_chain` has
-never had to link two of them - and NOT in the two-plane dequantise, which is in bounds by measurement.
+So the submit fault is **still unexplained**, and the same-k observation was a coincidence of every
+chain so far happening to be same-k. What remains as candidate causes, none verified:
+
+- the two-window quantise (only new code that runs *before* the submit);
+- `payload_stride = k_a + k_b` with `k = k_a`, a stride/k mismatch the retired shared-scale path also
+  used but which no *live* plan exercises;
+- the `scales[m + row]` header overflow already noted for `m > 1` (does not bite at m=1).
+
+The cheap discriminator now is to submit the merged plan with the quantise **bypassed** (feed a
+pre-quantised payload) and with the dequantise **bypassed** (`raw_out=True`, planes only): whichever of
+the two arms still dies contains the fault. That is two short runs, not a runtime change.
 
 The two ways forward, neither of which is a small edit:
 1. teach `int8_task_plan_multi` to link heterogeneous bodies (runtime change, and the surface that has
