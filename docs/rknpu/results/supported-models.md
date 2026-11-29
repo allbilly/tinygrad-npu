@@ -3700,6 +3700,20 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**The pool is not an overhead - it is worth 3.48 ms, and its residual cost is ~0.03 ms.** With
+`SPLIT_DECODE=False` and `FP16_ATTN` held off (the row's shipped state), same certified argv and band
+(66.5-68.4 C, zero drift), qwen3-06b decodes at 34.57/34.54/34.33 = **34.54 tok/s**, i.e. 28.95 ms
+against the pooled row's 25.47. So the pool buys 3.48 ms. Against the bench's own pair (196.9 -> 50.2 us
+per layer, where a perfect 4-way split is 196.9/4 = 49.2) the residual per-call pool cost is
+`28 x 0.99 us = 0.03 ms`. Keeping the pool resident across the 28 layer calls therefore has nothing to
+recover: the 0.95 ms "non-arithmetic" figure came from dividing a measured saving by `(1 - 1/1.83)` on a
+class that also contains work the fp16 arm does not touch, and is not a dispatch cost.
+
+**Open, and the only unexplained number left in this row:** the fp16 arm saves 0.39 ms where the pooled
+bench pair predicts 0.63 (22.8 us/layer x 28). Both certified runs have 0.5% spreads, so the gap is not
+noise; it is the last 0.24 ms between kernel ratio and step delta, and it is 60% of the row's remaining
+0.47 ms requirement.
+
 **Where the fp16 arm's missing half went: not the window, not the pool - and the row's remaining
 0.47 ms is not arithmetic.** `bench_attn_f16_split.py` runs the 2x2 the single-arm bench could not:
 {fp32, fp16} x {RK_SPLIT 0, 1} at the row's own key count (pos 160, 161 keys):
