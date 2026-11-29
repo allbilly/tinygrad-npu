@@ -3434,6 +3434,12 @@ expected, so the residual error is in the segmentation (unknowns for punctuation
 Gemma4 therefore still has no usable PPL baseline, `KV_FP32` stays off, and the fp32 hand-off remains
 ungated. Its value if it ever lands is 29 ms of a 73.9 ms gap.
 
+**qwen2-05b under a pre-declared cool start: the deficit is not thermal.** Waited for the board to
+reach **54.5 C** before launch; 3+3 reads 135.0/135.1/134.9 ms TTFT and 46.243/46.438/46.498 tok/s,
+trials at 67.5-68.4 C (the same band as the row it replaces, so like-for-like), zero drift. Against the
+previous artefact that is -0.8% prefill and +0.5% decode: the whole thermal contribution is ~0.5%, and
+the -4.8% against oNPU's 48.78 survives a cool start.
+
 The file does carry everything a tokenizer needs except the regex: 262,144 tokens,
 `tokenizer.ggml.model = gemma4`, scores and merges, and `add_space_prefix`. A greedy longest-match
 SentencePiece over those ids (`ppl_gate.spm_encode`, no scores, no byte fallback) reads **PPL 15,785** -
