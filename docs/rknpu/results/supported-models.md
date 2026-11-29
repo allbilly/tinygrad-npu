@@ -4978,4 +4978,26 @@ occurs after construction - so it is the submit or the first dequantise. The nex
 with `line_buffering` and capture the exit signal (139 = segfault, 137 = OOM kill) before changing
 anything, because the two point at completely different code.
 
+**Narrowed by unbuffered markers: the fault is in the merged SUBMIT, nothing else.** Re-applied the
+patch and ran the isolated geometry with `python -u` and a marker between every step:
+
+```
+M2 packed A   M3 packed B   M4 input ready   M5 plan A built   M6 plan B built
+M7 plan A ran   M8 plan B ran   M9 two-call result ready   merged plan built   <process dies>
+```
+
+So packing, plan construction, the two-call path and the fp32 add are all fine, and the merged plan
+*constructs* (`tasks 6`, `planes 2`, `k2 768`, scales 1792) - it dies in `k2.realize()`, i.e. in the
+submit of the two-source chain or in the dequantise that follows it. The dequantise is provably in
+bounds (`sum(parts) == n`, measured), which leaves the submit.
+
+The one concrete difference from a shipping chain: the prefill `col_tiles` chain runs 12 bodies /
+`tasks 12`, this one runs 6 bodies / `tasks 6` with **two different `k` values in one chain** (4096 and
+768). Every shipping chain to date has a single `k` across its sources. So the next thing to test is a
+chain whose two sources have the SAME k (e.g. split 4864 into 4096 + 768 vs two 2432s) - if a same-k
+chain runs, the fault is in mixing k within one chain, not in the two-plane dequantise.
+
+Device state after: smoke test `max_abs_err=0.0000`, no orphans, no lock holder - host-side fault, not a
+wedge. Reverted again, `npu_linear.py` clean at HEAD.
+
 Reverted: `npu_linear.py` is clean at HEAD and no certified number changed.
