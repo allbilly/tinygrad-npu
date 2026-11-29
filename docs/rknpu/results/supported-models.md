@@ -3630,6 +3630,15 @@ still only 47.84 on `qwen2-05b` (does not). The three rows therefore need either
 rewrite or a device-side reduction in bytes per token - not a 15% faster load path. This also means
 the PPL harness, though now working, has no numeric lever left to gate on these rows.
 
+**Stacked, the two decode levers measure 1.69x - still short.** With the nh==2 hoist and fp16 (H8) in the
+same loop nest (one K load per key for two heads, 8 lanes per op), serial (16,8,128) TOK=1 reads
+**258.6 -> 153.3 us/layer = 1.69x**, max relative difference 3.2e-3. In model that is attention
+1.807 -> 1.07 ms and `qwen3-06b` 25.66 -> 24.92 ms = **40.12 tok/s** against 40.48 - 0.9% short.
+
+So the decode question is now closed by measurement from every direction: fp16 alone 1.47x, hoist alone
+1.13x, the two combined 1.69x, and the row needs about 2.1x (0.96 ms of the 1.807 ms attention class). No
+combination of the levers available in this tree reaches it.
+
 **fp16 (H8) arithmetic is 1.47x, not the >2x the decode rows need.** `bench_attn_f16.py` compiles the
 serial (16,8,128) TOK=1 kernel and a variant whose QK dot and PV accumulate in `H8` halves, with
 `-march=armv8.2-a+fp16` (without it clang scalarises and the variant is **9.5x slower**, 0.11x - measured):

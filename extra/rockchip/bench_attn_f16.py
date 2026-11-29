@@ -27,18 +27,49 @@ WORK = HERE / "attn_f16"
 H, KVH, D, CAP, POS, TOK = 16, 8, 128, 512, 200, 1
 REF_COMMIT = "b3cd3d78d"
 
-QK_OLD = '''      const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
+QK_NEST_OLD = '''  for (int j = 0; j <= last; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    for (int t = 0; t < nh; t++) {
+      const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
       F4 acc = (F4){0, 0, 0, 0};
       for (int d = 0; d < D_; d += 4)
         acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
-      sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;'''
+      sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+    }
+  }'''
 
-QK_NEW = '''      const __fp16 *qi = qh + ((size_t)(h0 + t) * TOK + i) * D_;
-      H8 acc8 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
-      for (int d = 0; d < D_; d += 8)
-        acc8 = acc8 + *(const H8 *)(qi + d) * *(const H8 *)(kj + d);
-      sc[t][j] = ((float)acc8[0] + (float)acc8[1] + (float)acc8[2] + (float)acc8[3]
-                + (float)acc8[4] + (float)acc8[5] + (float)acc8[6] + (float)acc8[7]) * inv;'''
+
+def _hsum8(v: str) -> str:
+  return " + ".join(f"(float){v}[{k}]" for k in range(8))
+
+
+QK_NEST_NEW = f'''  if (nh == 2) {{
+    /* fp16 (8 lanes) with the K row loaded once for the two heads that share it */
+    for (int j = 0; j <= last; j++) {{
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      const __fp16 *q0 = qh + ((size_t)(h0 + 0) * TOK + i) * D_;
+      const __fp16 *q1 = qh + ((size_t)(h0 + 1) * TOK + i) * D_;
+      H8 e0 = (H8){{0,0,0,0,0,0,0,0}}, e1 = (H8){{0,0,0,0,0,0,0,0}};
+      for (int d = 0; d < D_; d += 8) {{
+        const H8 kv = *(const H8 *)(kj + d);
+        e0 = e0 + *(const H8 *)(q0 + d) * kv;
+        e1 = e1 + *(const H8 *)(q1 + d) * kv;
+      }}
+      sc[0][j] = ({_hsum8("e0")}) * inv;
+      sc[1][j] = ({_hsum8("e1")}) * inv;
+    }}
+  }} else {{
+    for (int j = 0; j <= last; j++) {{
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      for (int t = 0; t < nh; t++) {{
+        const __fp16 *qi = qh + ((size_t)(h0 + t) * TOK + i) * D_;
+        H8 acc8 = (H8){{0,0,0,0,0,0,0,0}};
+        for (int d = 0; d < D_; d += 8)
+          acc8 = acc8 + *(const H8 *)(qi + d) * *(const H8 *)(kj + d);
+        sc[t][j] = ({_hsum8("acc8")}) * inv;
+      }}
+    }}
+  }}'''
 
 PV_OLD = '''      for (int j = 0; j <= last; j++) {
         const float p = s[j];
@@ -98,7 +129,7 @@ def build(src: str, name: str) -> ctypes.CDLL:
 
 def main() -> int:
   base = apply(ref_body(), 0)                 # serial reference
-  assert QK_OLD in base, "QK block moved"
+  assert QK_NEST_OLD in base, "QK block moved"
   # Patch only inside attn_headgroup's body: brace-match it so the Q=8 tiled function (which has its
   # own PV with b0..b3 and no a0..a3) is never touched.
   i0 = base.index("static void attn_headgroup(")
@@ -110,8 +141,8 @@ def main() -> int:
       if depth == 0: break
     i += 1
   body = base[i0:i + 1]
-  assert QK_OLD in body and PV_OLD in body, (QK_OLD in body, PV_OLD in body)
-  patched = body.replace(QK_OLD, QK_NEW).replace(PV_OLD, PV_NEW)
+  assert QK_NEST_OLD in body and PV_OLD in body
+  patched = body.replace(QK_NEST_OLD, QK_NEST_NEW).replace(PV_OLD, PV_NEW)
   f16 = base[:i0] + patched + base[i + 1:]
   # q becomes half in the fp16 arm (`qh`), in both attn_headgroup's signature and the caller's cast
   f16 = f16.replace("static void attn_headgroup(float *out, const float *q,",
