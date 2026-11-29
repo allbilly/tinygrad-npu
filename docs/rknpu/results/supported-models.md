@@ -5367,3 +5367,21 @@ So the arm is worth +1.5% on `qwen3-06b` and neutral on `qwen3-vl-2b`, and both 
 configuration. It does **not** reach parity: the arm delivers 0.39 ms of the 0.768 ms gap, and the ledger's
 0.006 ms best case assumed the full un-discounted 0.63 ms. Note the trial spreads rose with the arm (1.5% and
 1.3% against 0.2-0.3% for the fp32 body), which is itself a reason not to read small deltas on these rows.
+
+**The head chain's real scope: it is the argmax KERNEL, not a wrapper signature.** Reading
+`logits_native.argmax_tiles` (`:135-155`):
+
+```python
+if not supported(pieces, widths): raise ...
+prog = _program(len(widths), tuple(widths), a_addr)
+call = prog.call(out, *(p.uop for p in pieces), *(w.contiguous().uop for w in w_scales), dbg, best, gidx)
+```
+
+`argmax_tiles` is a thin dispatcher; `_program(n_pieces, widths, a_addr)` builds the kernel around **N
+pieces of N widths** and reduces their maxima. Chaining the head's six groups into one piece therefore
+requires that kernel to walk six column ranges inside a single buffer and reduce them to one global argmax -
+a rewrite of the argmax program, gated only by the logits hash, in the code path that produces the token.
+
+That is the honest scope, and it is why the lever has been deferred three times: 0.105 ms against gaps of
+0.384/0.544/0.945 ms, bought by rewriting the argmax kernel. The landed pieces (per-tile bases from
+6f1113dfc, `head_scale`/`head_dma` from 017a6e953) remain necessary and are inert and parity-clean.
