@@ -662,3 +662,32 @@ from the prototype's baked table.
 
 Gate on `generated_ids` against the certified tinyllama run, then a 3+3 in the 68-70 C band, and only point
 `pinned_table.py` at it if decode exceeds 27.04 tok/s.
+
+## The exact layout a decode-shaped swiglu fusion must walk (implementation map)
+
+`_matmul_parts(m=1, n=11264, k=2048, cores=3, int8=True)` gives
+
+```
+step = round_up(ceildiv(11264, 3), 32) = 3776
+parts = ((0, 3776), (3776, 3776), (7552, 3712))
+```
+
+so the plane buffer is **column-part blocked**, and the gate/up halves straddle it:
+
+| part | columns | contents |
+| --- | --- | --- |
+| 0 | 0 .. 3775 | gate only |
+| 1 | 3776 .. 7551 | gate 3776..5631 **and** up 5632..7551 |
+| 2 | 7552 .. 11263 | up only |
+
+A fused kernel writing `out[j] = silu(g[j]) * u[j]` for `j < 5632` therefore needs: part 0 for `j < 3776`, part 1 for
+`3776 <= j < 5632` (gate) while `u[j]` for those same `j` lives at offset `j + 5632` inside **part 2** (`j+5632` in
+7552..11263) or part 1 for the first 1920 up columns; and `j >= 3776`'s `u` is in part 2 throughout. The dequantise
+emitter writes `dst[dst_col + offset + j]` per part, so the fused loop has to carry both a gate index and an up index
+per part rather than one `j`.
+
+That is the whole difficulty: not the silu (proven bit-exact in `swiglu.c`), but the two-index walk across a part-blocked
+buffer. A naive `out[j] = plane[j] * plane[j+5632]` reads the wrong columns for every `j` in part 1.
+
+Gate: `generated_ids` against the certified tinyllama run, then 3+3 in 68-70 C, and `pinned_table.py` only if decode
+exceeds 27.04 tok/s.
