@@ -2132,7 +2132,7 @@ def materialize_norms(model) -> int:
         if not isinstance(attrs, dict):
             return
         for name, value in list(attrs.items()):
-            if type(value).__name__ == "RMSNorm" and hasattr(value, "weight"):
+            if type(value).__name__ == "RMSNorm" and getattr(value, "weight", None) is not None:
                 value.weight = value.weight.cast(dtypes.half).contiguous().realize()
                 count += 1
             elif isinstance(value, (list, tuple)):
@@ -2149,7 +2149,11 @@ def materialize_norms(model) -> int:
 
 def prepare_linears(model) -> int:
     """Pack weights for every NPULinear reachable from `model`; returns the count."""
-    materialize_norms(model)
+    # `materialize_norms` is NOT called here. It exists for the norm-fused quantise, which is off
+    # (mistake.md M389/M393), and it crashed gemma4-e2b outright: that model has an RMSNorm with
+    # `weight=None`, so the walk died in `prepare_linears` and the row could not run at all.
+    # Enabling NORM_IN_QUANT again requires calling it before the capture - a lazy f32->f16 weight
+    # cannot be realized inside one ("usage of device CPU disallowed", M389).
 
     def prepare(linear):
         if isinstance(linear, NPULinear):

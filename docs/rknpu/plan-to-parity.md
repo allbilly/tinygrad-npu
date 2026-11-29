@@ -89,6 +89,28 @@ Two results from the first attempt at qwen3-06b's host margin:
    TTFT over 8 valid pairs. The attention cost is the QK/PV key walks, not the exp (`mistake.md` M396).
    `SOFTMAX_VEC` ships False with its guard kept.
 
+## gemma4-e2b: the prefill device runs at 8.6 GB/s, a third of the ceiling
+
+The row is reproducible again after the `materialize_norms` repair (M400): TTFT 573.95 ms, decode 11.4575 tok/s,
+297 prefill submits against the certified 553.0 / 11.3146 / 297.
+
+Its prefill splits as **268.0 ms device + ~285 ms host** of a 553-573 ms TTFT, and the device is the surprise:
+
+| quantity | value |
+| -- | --: |
+| packed weight bytes | 2293.2 MB |
+| traffic floor at 31.3 GB/s | 73.3 ms |
+| 297 submits x 20.5 us | 6.1 ms |
+| predicted device | **79.4 ms** |
+| measured device | **268.0 ms** |
+| effective rate | 8.6 GB/s |
+
+So the row that looked like a CPU/geometry problem is **3.4x off the memory ceiling on the device**, in the `m=128`
+linears, and that is where 189 ms sits — larger than the 73.9 ms the table needs. The host side is already fully
+inlined: one 128-token prefill builds **16 segments holding 982 C calls with 0 fallbacks**, so it is not dispatch.
+Both earlier tiling axes (`PREFILL_TILE_W=6144` -21%, `FORCE_MROWS64` 561->601) attacked the right class and lost,
+which means the next attempt has to change how the `m=128` task feeds weights, not how it is split.
+
 ## The attention loads are not the attention cost
 
 The `nh==2` V hoist — one V load per key feeding both heads that share a KV head — renders behind
