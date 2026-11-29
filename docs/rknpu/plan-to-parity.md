@@ -691,3 +691,32 @@ buffer. A naive `out[j] = plane[j] * plane[j+5632]` reads the wrong columns for 
 
 Gate: `generated_ids` against the certified tinyllama run, then 3+3 in 68-70 C, and `pinned_table.py` only if decode
 exceeds 27.04 tok/s.
+
+## Correction: at m=1 the plane layout is flat - the fusion is a post-pass, not a cross-part walk
+
+My previous entry said the fused loop needs "a gate index and an up index per part" because the parts are column
+blocks. Re-reading the emitted addressing fixes that:
+
+```
+src  = draw + g*(m*n) + (dst_col+offset)*m + row*width      // row = 0 at m=1
+dst  = dout + t*n + (dst_col+offset) + j
+```
+
+At **m = 1** every term with a row index vanishes (`row = 0`, `t = 0`), so the plane buffer is one contiguous int32 per
+column: address = `draw + col`. The `parts` only decide which submit writes which column range; they do not change the
+address formula.
+
+So the fused write is exactly
+
+```c
+// inside the existing per-part loop, with gcol = dst_col + offset + j
+if (gcol < 5632) out[gcol] = silu((float)draw[gcol] * a * dw[gcol])
+                             * ((float)draw[gcol + 5632] * a * dw[gcol + 5632]);
+```
+
+The only subtlety is using the **global** column `gcol`, not the local `j` - using `j` reads 5632 columns too early for
+every column in part 1 (the error my previous note described as a layout problem, when it is an index bug).
+
+That makes the fusion a post-pass appended to the emitted dequantise for the gate/up geometry: the separate
+`rockchip_swiglu_1_5632` launch (0.68 ms/token on tinyllama) disappears, the dequantise work is unchanged, and the
+numerics are the same two fp32 multiplies plus the `swiglu.c` silu that is already bit-exact.
