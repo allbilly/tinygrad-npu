@@ -775,3 +775,20 @@ submit. So the "0.68 ms prize" measured from the timeline was a launch duration,
 
 **This closes the swiglu route for tinyllama** (and by the same geometry, for qwen2-05b and qwen3-06b). The remaining
 non-submit column is attention and the `E_/r_` norm/residual kernels, which have not been ablated.
+
+## Attention is exposed, and the fast arm is already shipped
+
+`ab_attn_decode.py` (real arms, `SPLIT_DECODE` on vs off, one process, ABBA), pointed at qwen3-06b:
+
+```
+split (shipped) 28.84 / 29.05 / 28.96 ms      serial 31.26 / 31.35 ms
+ratios 1.0845 1.0809 1.0814 1.0801 1.0824     median 1.0814    wins 5/5
+```
+
+So attention is **not** hidden: changing its implementation moves the step by ~8% (~2.3 ms). That settles the
+question the two failed ablations could not (M381) - and it also says the remaining 0.25 ms on qwen3-06b cannot come
+from *this* attention, because the split arm is already the shipped one and nothing faster exists in the tree. The
+reference's attention is far worse (618 us/call under profiling), so this row is not behind because of attention.
+
+Next: the only row with no decomposition at all is `gemma4-e2b` (+15.4% prefill, 73.9 ms), so that is where the
+remaining effort goes.
