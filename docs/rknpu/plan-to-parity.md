@@ -186,3 +186,36 @@ call, 11.8-11.9% of device time on qwen3-06b/qwen2-05b). Two steps before any im
 
 If (1) shows it only removes Python dispatch that `replay_c` already removes, the estimate stands and the item
 closes with evidence rather than subtraction. If it shows something else, it is the missing lever.
+
+## Phase 2, resolved by reading the code: the reference decodes 64 tokens inside ONE C call
+
+`~/tinygrad/tinygrad/llm/kernels/rockchip_gpt2_decode.py:13-45` builds and compiles:
+
+```c
+int gpt2_decode_loop(int *out,int token,int position,int count,U64 *stats,U64 *done) {
+  for(int i=0;i<count;i++) {
+    int error=((int(*)(long long,long long,U64*))<replay>)(position+i,token,current);
+    if(error)return error;
+    token=*((volatile int*)<output_address>);      // next token read back IN C
+    out[i]=token; (*done)++;
+    if(token==<stop>)break;
+  }
+}
+```
+
+So the reference runs the whole 64-token decode **without returning to Python**: one C frame loops, calls the
+native replay program per step, and reads the argmax result straight out of the output buffer to feed the next
+step. Our tree returns to Python after every token to read the logits and feed the token back.
+
+That is not the "0.15-0.78 ms of per-step scheduling" the ledger estimated by subtraction. It is the whole
+per-token Python round-trip, and our measured host column is **2.8-3.9 ms per step (13-15%)** on the three
+trailing decode rows - larger than every remaining gap (0.384 / 0.544 / 0.945 ms). A `DecodeLoop` port is
+therefore the first lever all session that is *sized above* the gaps it would close, and it applies to
+`qwen2-05b`, `qwen3-06b` and `tinyllama` at once.
+
+Scope, in order:
+1. port the loop shape: one C function that calls the replay program `count` times and reads the token from
+   the output buffer, so the 64-token loop never crosses into Python;
+2. it changes the measured cell's host accounting but not its arithmetic, so the gate is the logits hash plus
+   the generated ids for a fixed prompt (both already used here);
+3. expected: up to the full host column, but bounded by bill of materials - measure the step, do not assume.
