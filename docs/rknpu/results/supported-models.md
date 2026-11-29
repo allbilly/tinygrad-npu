@@ -5162,3 +5162,25 @@ single `int8_task_plan_multi` chain over the two sources with their own weight b
 (select the merged plan for `m == 1 and depth > K_TILE` with a concatenated weight-scale vector), then
 `fused_breakdown` 127 -> 103, an unchanged parity hash, and a 3+3. The measured ceiling stays 0.36-0.49 ms
 of qwen2-05b's 1.03 ms.
+
+**The in-model blocker is not the merge - it is the lazy `Tensor.cat` inside a `@function` capture.** The
+assertion that stopped the wired caller:
+
+```
+tinygrad/device.py:32            assert ALLOW_DEVICE_USAGE or ... "usage of device {ix} disallowed"
+tinygrad/codegen/__init__.py:499 @Context(ALLOW_DEVICE_USAGE=0)
+npu_linear.py:1120               "the model's forward runs inside a @function context (ALLOW_DEVICE_USAGE=0)"
+```
+
+`packed_matmul_int8_ktiles` builds its concatenated weight-scale vector with
+`Tensor.cat(scales_a.reshape(-1), scales_b.reshape(-1)).contiguous().realize()`, and the caller invokes it
+from inside the captured forward - where `ALLOW_DEVICE_USAGE=0` forbids exactly that. That is also why the
+plan-level test passed (it runs outside capture) and the wired run did not.
+
+**Fix: concatenate once in `prepare()`, not per call.** `NPULinear.prepare` already walks its packed
+`(grid, c0, k0, codes, scales)` entries and can build `self.w_scale_all = cat(...) .realize()` there, where
+device use is allowed; the caller then passes that tensor and the forward performs no allocation. The
+merge's plan, quantise, chain and dequantise are unchanged and already verified bitwise.
+
+So the remaining work is: hoist the concatenation into `prepare`, wire the caller, then `fused_breakdown`
+127 -> 103, an unchanged parity hash, and a 3+3. No new runtime or emitter code is needed.
