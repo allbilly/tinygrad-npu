@@ -92,3 +92,20 @@ last: whether a parity-in-band result counts as "on par", and whether a row's me
 3. Take the configuration from the model's own receipt/manifest, never from a neighbouring model's.
 4. Gate every change with submit count + logits hash in the same commit; three activations failed silently
    because they were written before the gate existed.
+
+## Phase 0 addendum: the reference checkpoints are NOT the files on disk
+
+Recovered from Codex history after being told to dig deeper - my earlier "cannot be settled" was a claim
+about my search, not the archive (M376, again):
+
+| model | published checkpoint sha256 | source of that value |
+| --- | --- | --- |
+| `qwen2-05b` | `a07bd33b…` | `retime-20261114/qwen2-0.5b/report.json` |
+| `qwen3-06b` | `6782193c…` | Codex session constant `QWEN3_PREFILL_CHECKPOINT` |
+| `gemma4-e2b` | `bb145c0e…` | `oNPU/checkpoints/manifests/Gemma4-E2B.json` |
+
+`oNPU/checkpoints/manifests/Qwen3-0.6B.download.json` records yet another hash (`9465e63a…`), so for this
+model there are at least three distinct checkpoints in play: the download manifest, the published prefill
+row, and the file in `vlm-bench`. A row cannot be settled until the published hash is matched to a file that
+exists, so the first question for every cell is "do we have the published checkpoint at all", asked before
+any flags.
