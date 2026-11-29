@@ -4897,3 +4897,32 @@ One inefficiency this exposes and that no one has measured: `n=1024` does not sp
 `3 x 32` (1024/3 = 341.3 -> parts rounded to 352, i.e. 3.1% of the columns are padding). `strings`:
 `o` and `down` are both n=1024, together 6.05 ms of the step, so 3.1% of them is ~0.19 ms - the same
 order as the head chain, and a `cores=2` arm (1024/2 = 512 exactly) would test it with no new emit path.
+
+## The retime reference DOES run - and reproduces 25.02, not the published 27.04
+
+The earlier "not re-runnable" conclusion was true of the **staged-probe cohort** (`probe.py:23`, 333 pins)
+and of the **general harness** (`benchmark_inference.py:295`). It is **not** true of the retime path, which
+uses its own runner and a specific backend tree. Verified for `tinyllama`:
+
+| item | value |
+| --- | --- |
+| backend tree | `~/tg-minicpm4-retime-candidate` |
+| revision + dirty id | `1107c67b2` + `b98eee00` - **both still match the receipt exactly** |
+| runner | `~/oNPU/analysis/release-20261115/r2-lfm-20261116/candidate_timing_child.py` |
+| flags | 11 in the receipt's `command`, **plus 25 `ONPU_*` variables in `effective_environment`**, plus `--report` |
+| `PYTHONPATH` | the backend tree (the child does `from extra.rockchip import benchmark_inference`) |
+
+Run verbatim, it completes (`rc 0`, `complete: true`) and reports **median_decode_tps 25.015**,
+`first_token` 2190 ms. The published cell is **27.04**, so the receipt's own recipe reproduces to **-7.5%**,
+not to the published number. Our tree measures 26.27 on that row.
+
+Three consequences, and they matter for any "profile both and diff" plan:
+
+- **A two-sided profile is now possible for this row** - the reference tree exists at the recorded state
+  and runs.
+- **But its own number does not reproduce**, so a diff must say which basis it uses: against the re-run
+  (25.02, where we are +5%) or against the published cell (27.04, where we are -2.9%). Those are
+  different conclusions about the same row.
+- The 7.5% is unexplained: candidates are the published run's thermal state, an env variable still
+  missing from the receipt, or the input file's tokenisation. Until it is explained, the published cell
+  cannot be treated as "the reference configuration" - only as a number.
