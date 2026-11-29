@@ -5201,3 +5201,20 @@ available evidence that the merged plan is the one running.
 Note the rate column is the *instrument's*, not a certified row: `fused_breakdown`'s loop is slower than
 `bench_replay_c` (25.05 against 21.53 ms), so only the delta and the submit count are comparable. The
 certified 3+3 and the parity hash are still required before this can move `qwen2-05b`'s cell.
+
+**CERTIFIED: `qwen2-05b` decode 46.44 -> 47.52 tok/s, the K merge's first row-level gain.**
+
+```
+qwen2-05b   47.52 / 47.44 / 47.55   median 47.52 tok/s   (was 46.44)
+vs oNPU 48.78 = -2.6%  (was -4.8%)   submits/token 103   band 65.6-66.5 C, 0.4% spread, zero drift
+prefill 136.9 / 136.4 / 136.9 ms (was 135.0) = -3.3% vs oNPU, still ahead
+```
+
+The row is not on par (-2.6%), so the table still reads 8/12, but this is the first committed change in the
+session that moved a trailing row's blocking column by a certified amount: the deficit halved, from 2.34
+tok/s to 1.26 tok/s. Both mechanisms are accounted for: 24 submits x ~21 us = 0.5 ms of the step, and the
+rest of the measured 0.87-1.03 ms deletion delta was the second tile's matmul, which the merge keeps.
+
+What remains for parity on this row is 1.26 tok/s = ~0.55 ms, against a merge ceiling already spent -
+which is why the ledger's "64% reachable" figure was the right call rather than "unreachable", and why the
+next levers (head chain, per-tile scales) are the ones to build.
