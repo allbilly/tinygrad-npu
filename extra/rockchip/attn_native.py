@@ -70,6 +70,13 @@ QK44 = False
 ATTN8_PHASE = None
 # Prefill PV hoisted across the 8 queries: bitwise, one V load per key per 4-lane block.
 PVHOIST8 = True
+# Attribution only: 1 skips the whole decode attention call (attn_headgroup).
+NOATTND = False
+# Decode PV hoisted across a 4-head group: bitwise, one V load per key per 4-lane block.
+# Decode PV hoist across a 4-head group: bitwise (ids unchanged) but FLAT - 20.837/20.798/20.813/20.818 ms, a
+# -0.02 ms effect. Decode V is 128 keys x 64 dim x 2 B = 16 KB and already hot, so the PV half is not where the
+# 0.79 ms of exposed decode attention lives.
+PVHOISTD = False
 # Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
 # while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
 # on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
@@ -176,6 +183,8 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   # RK_VHOIST2 first: "RK_VHOIST" is a prefix of it, and replacing the shorter name first turned
   # `RK_VHOIST2` into `02`, which is zero - the arm silently never fired (verified by source hash).
   body = body.replace("RK_NOATTN8", "1" if NOATTN8 else "0")
+  body = body.replace("RK_NOATTND", "1" if NOATTND else "0")
+  body = body.replace("RK_PVHOISTD", "1" if PVHOISTD else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")
   # Phase stubs for the prefill kernel's attribution (M417/M419); no-op unless a probe sets ATTN8_PHASE.
   body = body.replace("RK_SKIPQK8", "1" if ATTN8_PHASE == "qk" else "0")

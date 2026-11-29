@@ -278,6 +278,28 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   } else
 #endif
   {
+#if RK_PVHOISTD
+    if (nh == 4) {
+      /* decode PV hoisted across the four heads that share this KV head: one V load and one widen per
+         key per 4-lane block instead of four. Each head sums j ascending, so it is bitwise. */
+      for (int d0 = 0; d0 < D_; d0 += 4) {
+        F4 a0 = (F4){0,0,0,0}, a1 = (F4){0,0,0,0}, a2 = (F4){0,0,0,0}, a3 = (F4){0,0,0,0};
+        for (int j = 0; j <= last; j++) {
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+          const float p0 = sc[0][j], p1 = sc[1][j], p2 = sc[2][j], p3 = sc[3][j];
+          a0 = a0 + (F4){p0, p0, p0, p0} * vv;
+          a1 = a1 + (F4){p1, p1, p1, p1} * vv;
+          a2 = a2 + (F4){p2, p2, p2, p2} * vv;
+          a3 = a3 + (F4){p3, p3, p3, p3} * vv;
+        }
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 0)) * D_ + d0) = a0;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 1)) * D_ + d0) = a1;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 2)) * D_ + d0) = a2;
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + 3)) * D_ + d0) = a3;
+      }
+    } else
+#endif
     for (int t = 0; t < nh; t++) {
       float *s = sc[t];
       float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
@@ -589,7 +611,9 @@ static void rockchip_attn_part(void *args, int group) {
     int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
     if (a >= b) continue;
     for (int i = 0; i < TOK; i += 8) {
-#if RK_NOATTN8
+#if RK_NOATTND
+      (void)i;   /* attribution only: skip the whole decode attention call */
+#elif RK_NOATTN8
       /* attribution only: skip the whole prefill attention call, leaving the output untouched */
       (void)a; (void)i;
 #else

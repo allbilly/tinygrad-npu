@@ -216,6 +216,21 @@ a 79.4 ms floor: not a tiling choice (both axes measured worse) and not host (16
 A `cores=1/2/3` sweep looked identical but proves nothing: this path takes its parts from `round_up_parts(n, ...)`, so
 the knob never changed the task layout.
 
+## qwen2-05b: its decode attention is 0.79 ms of exposed wall - the row's whole gap
+
+| arm | step ms | ids |
+| -- | --: | -- |
+| base | 20.788 (65.6 C) | [1817, 2150, 553] |
+| base | 20.911 (67.5 C) | [1817, 2150, 553] |
+| no decode attention | **20.125 (67.5 C)** | [111489, 51211, 82476] (fired) |
+
+**0.786 ms exposed** against a certified gap of 0.46 ms. The class differs by model because the path does: qwen3-06b
+runs the fp16 H8 two-head arm (0.06 ms exposed of 1.49), qwen2 the **fp32** 3/4-head path. So 'decode attention is
+not exposed' was a qwen3 fact, not a law.
+
+Hoisting V across a 4-head group - the transformation that paid on prefill - is bitwise here too and **flat**:
+20.837 / 20.798 / 20.813 / 20.818 ms. Decode V is 16 KB per kv head and hot, so PV is not the cost; what remains
+of the 0.79 ms is the fp32 QK dot and the softmax (`mistake.md` M421, M422).
 ## Phase split, then the first prefill gain: PV hoisted across the eight queries
 
 In-model phase stubs on `attn_headgroup8` at m=128 (bracket drift 1.25 ms):

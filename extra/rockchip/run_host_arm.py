@@ -24,6 +24,12 @@ NL.SKIP_DQ = arm == "dq"
 import attn_native as AN
 if arm == "noattn8":
   AN.NOATTN8 = True
+elif arm == "noattnd":
+  AN.NOATTND = True
+elif arm == "pvhd":
+  AN.PVHOISTD = True
+elif arm == "pvhdoff":
+  AN.PVHOISTD = False
 elif arm == "qk44":
   AN.QK44 = True
 elif arm == "qk44off":
