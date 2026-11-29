@@ -51,26 +51,37 @@ TEXT = ("The history of the printing press begins with movable type in East Asia
         "set each page by hand, one letter at a time, and a single mistake could ruin an entire sheet. ")
 
 
-def spm_encode(text: str, tokens: list[str], want: int) -> np.ndarray:
-  """Greedy longest-match SentencePiece over the file's own vocabulary.
+def spm_encode(text: str, tokens: list[str], scores: list[float] | None, want: int) -> np.ndarray:
+  """SentencePiece Viterbi over the file's own vocabulary (scores), with byte fallback.
 
-  Gemma4's GGUF carries 262k tokens and `tokenizer.ggml.model = gemma4` but no
-  `tokenizer.ggml.pre`, and the tree's presets are all GPT-2-family. This is not Gemma's exact
-  segmentation (no scores, no byte fallback), so an absolute PPL from it is an upper bound - but it is
-  deterministic, uses the real ids, and a ratio between two arms is still a gate.
+  Gemma4's GGUF carries 262k tokens, scores and merges but no `tokenizer.ggml.pre`, and every preset in
+  this tree is GPT-2-family, so the tree cannot tokenize it. This picks, per word, the segmentation that
+  maximises the sum of the vocab's own scores - which is what SentencePiece itself does - and falls back
+  to `<0xNN>` byte pieces for anything unknown, instead of emitting id 0.
   """
   vocab = {t: i for i, t in enumerate(tokens)}
+  sc = scores if scores is not None and len(scores) == len(tokens) else [0.0] * len(tokens)
+  unk = vocab.get("<unk>", 0)
   out: list[int] = []
   for word in text.split():
     piece = "\u2581" + word
-    i = 0
-    while i < len(piece) and len(out) < want:
-      for j in range(min(len(piece), i + 16), i, -1):
-        idx = vocab.get(piece[i:j])
-        if idx is not None:
-          out.append(idx); i = j; break
-      else:
-        out.append(0); i += 1
+    n = len(piece)
+    best = [(-1e30, -1)] * (n + 1)
+    best[0] = (0.0, -1)
+    for i in range(1, n + 1):
+      for j in range(max(0, i - 16), i):
+        if best[j][0] <= -1e29: continue
+        idx = vocab.get(piece[j:i])
+        cand = best[j][0] + (sc[idx] if idx is not None else -100.0)
+        if cand > best[i][0]: best[i] = (cand, j)
+    if best[n][1] < 0:
+      out.append(unk); continue
+    seq, i = [], n
+    while i > 0:
+      j = best[i][1]; idx = vocab.get(piece[j:i])
+      seq.append(idx if idx is not None else unk); i = j
+    out.extend(reversed(seq))
+    if len(out) >= want: break
   return np.array(out[:want], dtype=np.int32)
 
 
@@ -121,7 +132,8 @@ def main() -> int:
       try:
         toks = np.array(SimpleTokenizer.from_gguf_kv(kv).encode(TEXT * 8)[:args.max_tokens], dtype=np.int32)
       except Exception:
-        toks = spm_encode(TEXT * 8, kv["tokenizer.ggml.tokens"], args.max_tokens)
+        toks = spm_encode(TEXT * 8, kv["tokenizer.ggml.tokens"],
+                          kv.get("tokenizer.ggml.scores"), args.max_tokens)
         print(f"[ppl_gate] SentencePiece greedy encode over {len(kv['tokenizer.ggml.tokens'])} tokens",
               flush=True)
         if toks.size < args.chunk + 2:

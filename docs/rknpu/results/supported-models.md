@@ -3699,6 +3699,17 @@ attention, 25% other kernels; there is no cheap host or batching lever.
 | class | ms | headroom measured | best case |
 | --- | --: | --- | --- |
 | fused Linears | 371.57 | device is **1.97 TFLOP/s** on the gate/up shape (the 1.49 was FLOPs over the in-model wall, i.e. host-inclusive); 2048-wide column parts measure **2.28 TFLOP/s**, 1.16x | ~-18 ms (needs a 2-tile split) |
+**The device is at 1.94 TFLOP/s (32% of 6 TOPS), not 72%, and the better tiling is already neutral in
+model.** `probe_our_shape.py`, pinned clocks, the real fused plan, device time from its own submit
+counters: m=128 n=12288 k=1536 is **1.94 TFLOP/s at 7.6 GB/s**, half width (n=6144) is **2.25**, and
+m=64 n=12288 is 1.84. The "4.3 TFLOP/s = 72%" figure elsewhere in this document divided a hand-counted
+1.19 TFLOP by a device time covering all 297 calls, so it was wrong.
+
+The 16% that 2048-wide parts offer is the change already measured in model at **591 vs 595 ms - neutral
+to worse** - because six tasks of 2048 do not beat three of 4096 once chain and per-call cost are
+included. So the device side is a recipe that tops out near 2.0-2.3 TFLOP/s for these shapes, not an
+unclaimed 73.9 ms.
+
 | attention | 93.4 | 50.8 GFLOP/s = **33% of the 153.6 GFLOP/s fp32 peak** including softmax; 2x would need 66% of peak | -46.6 ms (implausible) |
 | dequantise inside the fused call | 49.1 | serial, 0.36 ns/element measured; the row-split pool is neutral | -0: fusing it into the activation kernel is measured **1.00x** (`bench_pack_vec.py`) |
 | rest of the elementwise | ~48 | `E_32_512_3_4` 18.5, lm_head 8.3 at 91% of DDR | ~-20 ms via the same float4 transcription |
