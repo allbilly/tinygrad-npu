@@ -3427,6 +3427,18 @@ But the reading is **PPL 3,061,230**, because Gemma4 has no `tokenizer.ggml.pre`
 vocabulary. A perplexity on random tokens is not a gate. So the prerequisite for the hand-off is now
 **a real token stream for Gemma4**, not a logits path.
 
+**The gate's real defect: the file's `scores` are placeholders, so a Viterbi over them is arbitrary.**
+`tokenizer.ggml.scores` has **exactly one distinct value (-1000.0)** across all 262,144 tokens, while
+`tokenizer.ggml.merges` carries **514,906** real merge rules (the first are runs of newlines and spaces,
+i.e. a trained table). So this vocabulary is **merge-based**, and the canonical segmentation has to come
+from applying those merges in rank order - not from a unigram Viterbi, which with constant scores breaks
+ties by loop order and emits valid-but-non-canonical pieces. That is why the model reads 33% top-1 yet
+an impossible NLL: the targets are pieces it would not have chosen.
+
+So the remaining work on the gate is a merge-based encoder over the 514,906 rules (start from the
+vocab's base characters, repeatedly apply the lowest-rank adjacent pair), not another alignment fix.
+With that, `KV_FP32` could be gated - for a 29 ms lever on a row that needs 73.9.
+
 Progress on the gate, and its limit: a Viterbi SentencePiece encoder over the vocab's own scores, plus
 the **final logit softcap** that the `LOGITS_ALL` path was skipping, moved Gemma4 from 3,061,230 to
 **5,804** - both fixes are correct and committed - but 5,804 is still two orders above the 10-30
