@@ -3709,6 +3709,17 @@ per layer, where a perfect 4-way split is 196.9/4 = 49.2) the residual per-call 
 recover: the 0.95 ms "non-arithmetic" figure came from dividing a measured saving by `(1 - 1/1.83)` on a
 class that also contains work the fp16 arm does not touch, and is not a dispatch cost.
 
+**Toggling `FP16_ATTN` in process measures nothing: the decode graph is JIT-captured and bakes the
+kernel.** An in-process ABBA (fp32, fp16, fp16, fp32) at a fixed position reads 29.466 against 29.466 ms
+of step (mins 29.394 / 29.432), i.e. the arm never changed - `attention()` chooses its program inside
+`custom_kernel(fxn=...)`, which is evaluated at capture, so every later forward reuses the first arm's
+program. The same aliasing `_FUSED_PLANS` showed one level down. The apparent 46.4 ms on the first arm
+was that arm's own capture, and the min of 29.43 shows it settled to the fp32 figure.
+
+Consequence: the only valid instrument for this flag is one fresh process per arm, which is what the
+certified pair already is (39.26 fp32 against 39.86 fp16). The 0.24 ms shortfall therefore cannot be
+resolved by a cheaper measurement, and it stays open.
+
 **Open, and the only unexplained number left in this row:** the fp16 arm saves 0.39 ms where the pooled
 bench pair predicts 0.63 (22.8 us/layer x 28). Both certified runs have 0.5% spreads, so the gap is not
 noise; it is the last 0.24 ms between kernel ratio and step delta, and it is 60% of the row's remaining
