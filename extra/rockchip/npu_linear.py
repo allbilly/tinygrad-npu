@@ -1253,6 +1253,11 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
 # Per-output-width core split, for in-model A/B only (cores=3 is the shipped value everywhere).
 # The fused forward hard-codes the default, so this is the single knob a harness can flip without
 # touching the CBUF register recipe (which wedged the board at k=9216).
+# Prefill column-tile width. 12288 is the shipped value (3 x 4096 over the three cores). The
+# alternative is 6144 (2 x 2048 per core), which the bare shape bench measures at 2.25 against 1.94
+# TFLOP/s for the gemma4 gate/up geometry; it was neutral in model before the GELU and Q-tiling
+# changes, so it is re-testable rather than settled.
+PREFILL_TILE_W = 12288
 CORES_OVERRIDE: dict[int, int] = {}
 # A/B: the ssm_alpha+ssm_beta fusion is suspected of breaking numerics (logits are zero in the
 # fused stack while stock Linears give real logits). Set False to grade the unfused path.
@@ -1637,7 +1642,7 @@ class NPULinear:
         pieces: list = []
         for r0 in range(0, rows, step):
             part = dense[r0:r0 + step]
-            width = 24576 if part.shape[0] == 1 else 12288
+            width = 24576 if part.shape[0] == 1 else PREFILL_TILE_W
             # One fused call covering every column tile: they write disjoint ranges of one output
             # buffer, so the assembly copy and one submit per row tile disappear. Only for the shape
             # this was measured on - one packed K tile, one column group, prefill - where the tile's

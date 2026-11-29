@@ -3781,6 +3781,16 @@ device has exactly two weight formats: `grep -n "int4|INT4|4bit|W4A"` over
 builders are `_matmul_body` (fp16) and `_int8_matmul_body` (INT8). There is no 4-bit task to submit, so no
 canary is needed and none was run: the class is closed by the recipe, with the grep as its evidence.
 
+**The second qualified prefill tile width was measured in model and is 21% worse, so the device-tile
+class is closed.** `PREFILL_TILE_W = 6144` (two 6144-wide tiles, 2 x 2048 per core - the shape whose bare
+GEMM measures 2.25 against 1.94 TFLOP/s) is bitwise in model (`edecb43dfe32c17bc5f2c4782ba8642b`) and
+reads **668.5/670.0/669.7 ms** prefill against 553.0, decode unchanged at 11.29, band 73.0-75.8 C, zero
+drift. So the bare-shape advantage does not transfer - the extra chain and per-task cost swamp it, as the
+earlier 591-vs-595 neutral result hinted and this run confirms at 21%.
+
+Reverted to 12288. That closes the last unopened lever class: the device is at its recipe ceiling, and the
+one alternative width is measured worse in model.
+
 **The device is at 1.94 TFLOP/s (32% of 6 TOPS), not 72%, and the better tiling is already neutral in
 model.** `probe_our_shape.py`, pinned clocks, the real fused plan, device time from its own submit
 counters: m=128 n=12288 k=1536 is **1.94 TFLOP/s at 7.6 GB/s**, half width (n=6144) is **2.25**, and
