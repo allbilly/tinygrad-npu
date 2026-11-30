@@ -87,3 +87,31 @@ Full qwen2-05b class table with provenance: `results/qwen2-05b-swiglupool/DECOMP
   hoist as `1.00x` while the certified bench measured +0.43%.
 - A refuted experiment must be **reverted**, not annotated. `True` with a verdict comment reads as shipped.
 - Bisect by observation (which phase, which caller, which kernel set) before bisecting by mechanism.
+
+
+## Latest state (after the flag-registry dig)
+
+```
+rows measured 12/12   ahead of RKLLM 12/12   ahead of oNPU 10/12
+on par      qwen2-05b 48.84/48.78 · qwen3-06b 40.62/40.48 (PPL ratio 0.9599)
+behind      tinyllama 26.75/27.04 (-1.1%) · gemma4 539.5 vs 461.72 LIVE (+16.9%)
+unverified  deepseekocr-3b - two crash sites, pre-fix cell only
+```
+
+Reproduction is exact for 2 of 12 cells (8152 and 7700 submits). gemma4's published cell does **not** reproduce (the live
+engine is 3.6% faster on prefill), so its target is the live **461.72 ms**, not 479.08.
+
+What the registry dig established (`onpu_profiles.py`, `M491`-`M493`):
+
+| finding | consequence |
+| --- | --- |
+| gemma4 runs on 43 env vars: `sdk_gelu_prefill`, `wide_tile_pack`, `share_projection_weights`, `tile_columns 24576`, `ONPU_ASYNC_IRQ_WAKE=1`, `ONPU_DECODE_HOST_WFE=1` | our tree implements **none** of these (`M492`) - the 77.8 ms is a port, not a setting |
+| dsocr runs `npu_experts` over `ONPU_NPU_DOMAINS=3`, 3 GB domain bytes, SDK prefill **off** | its expert path is an NPU-domain architecture, not the grouped-INT8 CPU candidate |
+| the gemma4 implementation history is in **opencode** (`share_projection_weights` 2182 rows), not codex (0) | query both stores by mechanism name before saying a diff is absent (`M493`) |
+| those opencode rows hold configuration/placement (`fused_gelu_sdk_prefill_blocks: 35`, `shared_projection_layers: 115`, `packed_weight_bytes: 2293235712`) | they size and target a port; they do not contain the patch |
+
+Landed this session: qwen2-05b 47.9466 -> 48.8419, qwen3-06b 40.3814 -> 40.6171, tinyllama 26.40 -> 26.75. Dead code left in
+place and harmless: `qz_row_n_pack` + `SDK_PREFILL_PACK = False` in `npu_linear.py` (off path unchanged, smoke green).
+
+Next: implement gemma4's `wide_tile_pack` + `share_projection_weights` (both act on the 55-call, 175.76 ms projection family),
+gate bitwise, measure against 461.72 ms; then dsocr under `gdb` so its expert path can be compared at all.
