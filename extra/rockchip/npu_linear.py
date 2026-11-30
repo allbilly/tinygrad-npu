@@ -719,7 +719,10 @@ QZ_MIN_ELEMS = 32768
 # (k/16, rows, 16) prefill activation packing (reference SDK layout). Default OFF: the off path
 # emits exactly the shipped qz_row_n call, so the generated source is unchanged.
 SDK_PREFILL_PACK = False
-# DISABLED, measured neutral on TWO models now. The in-process ABBA on Qwen3.5-4B prefill
+# DISABLED. Measured neutral on two models, and on the certified Gemma4 tree it is engaged but
+# bandwidth-bound: with PARALLEL_DEQUANT=True the pool records 572 dequantise dispatches (stats[13])
+# and the phase reads 45.4 ms against 43.9 serial - the four helpers share the LPDDR bus, so 94 M
+# elements x 8 B is a ~25 ms floor, not a thread shortage. Do not re-open it as a host lever. The in-process ABBA on Qwen3.5-4B prefill
 # (`ab_fused_host.py --which dequant`, 3 rounds, 1,416 ms prefill, 75.8-81.3 C) reads 0.9998x,
 # 2/3 paired rounds. On **Gemma4-E2B prefill** (4 rounds, 70.2-73.9 C) it reads **1.0006x,
 # 1/4 rounds faster, 1.1% on-arm spread**. The earlier comment here attributed the Qwen3.5 run to

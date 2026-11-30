@@ -53,19 +53,24 @@ names = {slot: f"n={n},k={k}" for (n, k), slot in NL._SHAPE_IDS.items() if slot 
 ts = []
 for _ in range(TRIALS):
     t0 = float(TEMP.read_text()) / 1000
-    base = ([int(hw.fused_stats[7])] + [int(hw.fused_stats[16 + s]) for s in names]
+    base = ([int(hw.fused_stats[7]), int(hw.fused_stats[4]), int(hw.fused_stats[6])]
+            + [int(hw.fused_stats[16 + s]) for s in names]
             + [int(hw.fused_stats[56 + s]) for s in names])
     a = time.perf_counter()
     model(prompt, (pos,), tp).realize()
     wall = (time.perf_counter() - a) * 1e3
-    after = ([int(hw.fused_stats[7])] + [int(hw.fused_stats[16 + s]) for s in names]
+    after = ([int(hw.fused_stats[7]), int(hw.fused_stats[4]), int(hw.fused_stats[6])]
+             + [int(hw.fused_stats[16 + s]) for s in names]
              + [int(hw.fused_stats[56 + s]) for s in names])
     ts.append(wall)
+    print(f"    pool hits qz {int(hw.fused_stats[3])} dq {int(hw.fused_stats[13])} "
+          f"(PARALLEL_DEQUANT={NL.PARALLEL_DEQUANT}, pool={hex(NL._pool_addr() or 0)})", flush=True)
     print(f"  trial {len(ts)}: prefill {wall:.1f} ms  temp {t0:.1f} C", flush=True)
-    print(f"    total device {(after[0] - base[0]) / 1e6:.2f} ms, submits {int(hw.submit_count)}", flush=True)
+    print(f"    total device {(after[0] - base[0]) / 1e6:.2f} ms, quantise {(after[1] - base[1]) / 1e6:.2f} ms, "
+          f"dequantise {(after[2] - base[2]) / 1e6:.2f} ms", flush=True)
     for i, s in enumerate(sorted(names)):
-        d_hw = (after[1 + i] - base[1 + i]) / 1e6
-        d_calls = after[1 + len(names) + i] - base[1 + len(names) + i]
+        d_hw = (after[3 + i] - base[3 + i]) / 1e6
+        d_calls = after[3 + len(names) + i] - base[3 + len(names) + i]
         if d_calls:
             print(f"    {names[s]:14} calls {d_calls:4}  hw {d_hw:8.2f} ms  {d_hw / d_calls:6.3f} ms/call", flush=True)
 print(f"median prefill {st.median(ts):.1f} ms  trials {[round(x, 1) for x in ts]}")

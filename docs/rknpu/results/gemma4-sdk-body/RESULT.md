@@ -64,6 +64,36 @@ are the ones in `plan-to-parity.md` (dequantise 48.3, attention 57.1 already fou
 librkpool, `E_524288_3` 30.5, quantise 22.7, GELU 17.4). The dequantise pool is measured neutral in
 the eager harness (1.0006x on Gemma4, 4 rounds); the replay path has not been A/B'd.
 
+### The reference's host split, measured from its own submit timestamps
+
+`extra/rockchip/ref_host_split.py` pairs `ioctl_probe.c`'s per-submit timestamps with
+`NativeReplay.labels`. Because each submit blocks, `ts[i] - ts[i-1] - hw[i-1]` is the host work
+between submit i-1 and submit i, and the labels in that window name the CPU kernels it contains.
+For the reference's prefill request (379 submits, 238.7 ms device, 216.6 ms host):
+
+| CPU kernel | reference ms | ours ms |
+| --- | --: | --: |
+| `rockchip_int8_gelu_pack` (FFN dequantise+GELU+pack, fused) | 30.9 (+30.9 in the same gap) | dequantise share ~40 + gelu 17.3 + `E_524288_3` 30.4 |
+| `rockchip_dequantize` (non-FFN) | 22.2 | in-call, 43.9 total |
+| `rockchip_quantize` | 20.0 | 22.8 |
+| `rockchip_cpu_attention` | **11.0** | **57.0** |
+| `rockchip_cpu_rmsnorm` | 4.6 | fused into `E_32_512_3_4` 13.7 |
+| `r_128_384_4` | 8.8 | 9.5 |
+
+Two conclusions, both measured rather than inferred:
+
+- **The FFN host path is the structural difference.** The reference fuses dequantise, GELU and the
+  down-input pack into `rockchip_int8_gelu_pack`; we pay them separately. Our own attempt at that
+  fusion (`FFN_TAIL_NATIVE`) was bit-exact and lost 38.9 ms net **before** the SDK body existed, so
+  its verdict does not automatically carry over - but it is a large, already-written port, not a
+  new idea.
+- **The dequantise pool is not the lever.** On the certified tree with `PARALLEL_DEQUANT=True` the
+  pool records **572 dispatches** and the phase reads 45.4 ms against 43.9 serial: the four helpers
+  share the LPDDR bus, and 94 M elements at 8 B is a ~25 ms floor. `PARALLEL_DEQUANT` stays False.
+
+The attention gap (57.0 against 11.0) is the single largest number, but the even split of a
+multi-kernel gap makes that reference figure a lower bound; it is not yet a budget.
+
 Two bounds are measured, and together they are just large enough:
 
 | bound | method | result |

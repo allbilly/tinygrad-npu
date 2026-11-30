@@ -231,7 +231,14 @@ def main() -> int:
                 "cache_prompt": False, "stream": False, "enable_thinking": False})
             wall = time.perf_counter() - t0
             s1 = snapshot(child.pid)
-            i1 = ioctl_summary(ioctl_snapshot(worker_pid), since_ts=i0["last_ts_ns"])
+            dump = ioctl_snapshot(worker_pid)
+            if i0["last_ts_ns"]:
+                # Keep this request's raw submits with timestamps: paired with the label order from
+                # NativeReplay.labels, the gap before each submit is the host work of the kernels
+                # between them, i.e. the reference's host split by class.
+                (HERE / f"samples-{tag}.json").write_text(json.dumps(
+                    [s for s in (dump.get("samples") or []) if s[0] > i0["last_ts_ns"]]))
+            i1 = ioctl_summary(dump, since_ts=i0["last_ts_ns"])
             m = idle()["last_metrics"]
             assert m["id"] != before, "metrics did not advance"
             # Fail closed: a shorter prompt changes the row geometry, so a submit count from it
