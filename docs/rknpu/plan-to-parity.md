@@ -456,15 +456,24 @@ than our fused task for the same matmul (0.79 ms against 0.29 ms device), so cop
 either. The 493.96 MB/token traffic term is fixed at int8 (`mistake.md` M413).
 ## Ceiling, with every term measured
 
-qwen2-05b, per decode token, all four classes measured:
+qwen2-05b, per decode token, every class measured:
 
 | term | ms | status |
 | -- | --: | -- |
-| weight traffic (493.96 MB) | 15.78 | at 92-97% of the 31.3 GB/s ceiling; the bytes are the model's int8 size |
-| 97 submits x 20.5 us | 1.99 | silicon, fitted exactly (`probe_submit_cost.py`) |
-| in-call host (syncs/qz/dq) | 0.78 exposed | each at its own floor (M405/M406) |
-| attention and other CPU kernels | ~0.1 | ablated in model (M397) |
-| **step** | **20.96** | oNPU 20.50 |
+| **device** (measured) | **18.05** | `dev.submit_seconds` / bench `npu ms/token` (18.1) |
+| — of which weight traffic (493.96 MB) | 15.78 | at 92-97% of the 31.3 GB/s ceiling; the bytes are the model's int8 size |
+| — of which 97 submits x 20.5 us | 1.99 | silicon, fitted exactly (`probe_submit_cost.py`) |
+| — of which above the 17.77 prediction | 0.28 | the fitted constant is not exact at this shape |
+| in-call host (syncs/qz/dq) | 0.81 | each at its own floor (M405/M406) |
+| attention | 0.70 | 0.784 census, −0.088 from the `nh == 3` K hoist |
+| swiglu | 0.17 | 0.555 census, −0.294 from the pool gate |
+| elementwise + argmax + embed | 0.63 | site counters |
+| unaccounted (census/bench device reading) | 0.12 | - |
+| **step** | **20.47** | certified 48.84 tok/s; oNPU 20.47 (48.78 published, 48.86 reproduced) |
+
+That table used to claim attention was "~0.1 ms, ablated in model (M397)". The census measures it at **0.784 ms**
+and an in-model ablation agrees — the 0.1 figure was wrong, and it is what made the row look unreachable by host
+work. It was the second-largest host item, not a rounding term.
 
 4-bit weights would halve the first row and are not available: neither this tree nor the reference's int8 module
 contains any 4-bit path, and `REG_DPU_DATA_FORMAT` has no second datatype word to copy (`mistake.md` M412). The
