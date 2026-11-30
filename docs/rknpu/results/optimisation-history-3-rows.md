@@ -1,0 +1,64 @@
+# What the reference's own history says about the three unfinished rows
+
+Recovered from `~/oNPU/benchmark.md` and the cohort artifacts. This is the *method* record: the per-component costs the
+reference measured and the changes it made to reach the published cells. It is the answer to "how did they get there",
+which survives even though the epoch's source does not.
+
+## tinyllama: a placement list, not a kernel
+
+```
+The app reuses existing static first-chunk capture, packed embedding, native scalar generation,
+exact activation scaling, shared FFN upload and decode event waits.
+entry: scalar true | decode_wait true | embedding true | profile tinyllama-1.1b-context512
+```
+
+| mechanism | in our RK3588 path |
+| --- | --- |
+| packed embedding | yes (`embedding_native.py`) |
+| native scalar generation | no |
+| **decode event waits** | **no** - every submit here is a blocking ioctl |
+| **async IRQ wake** | **no** |
+| static first-chunk capture | no |
+| shared FFN upload | no |
+
+And the cell itself is a **selected median over 20 requests** (13/20 above reference) with the record stating
+"qualification/consistency remain open" - so the -1.1% is not a tight deficit.
+
+## gemma4-e2b: the prefill gap has a named component and a named fix
+
+The reference profiled its own native prefill at 128/64, context 512, per request:
+
+| component | ms/request |
+| --- | --: |
+| **GELU** | **210.96** |
+| CPU attention | 132.94 |
+| quantization | 118.47 |
+| 12288x1536 NPU projection family | 187.49 |
+
+and recorded the lever:
+
+> Persistent-worker reuse alone saves 2-5% in CPU components. Combining it with the existing **guarded exact exp2
+> shortcut** passes 40 bit-exact cases and reduces full 128-row ordinary-RAM GELU from 1.112 -> 0.663 ms (depth 6144) and
+> 2.183 -> 1.331 ms (depth 12288), about **39-40%**.
+
+Our gap is **60.4 ms** of prefill (539.5 vs 479.1). 39-40% of a 210.96 ms GELU component is **~82-84 ms** - larger than the
+whole gap. That is the first lever on this row with a measured size that exceeds what is needed, and it is a guarded,
+bit-exact shortcut rather than a numerics change.
+
+## deepseekocr-3b: the cost is the experts, not attention or argmax
+
+> DeepSeekOCR spends **19.63 s in expert gate/up matmuls** and **13.17 s in expert down matmuls** - **98.8%** of its
+> recorded native prefill time. Those expert matmuls also account for **87.2%** of native decode time.
+
+So the row's optimisation is the grouped expert matmuls (prefill and decode), not the argmax kernel that the crash
+instrument last printed. The crash and the performance lever are in different places, which is worth keeping separate.
+
+## What this changes
+
+| row | what I had | what the history says |
+| --- | --- | --- |
+| tinyllama | "unreproducible epoch, -1.1%" | method = event waits / captures / shared FFN upload; cell is a selected median |
+| gemma4-e2b | "60.4 ms gap, attention at 46% of fp32 peak" | **GELU 210.96 ms** with a bit-exact exp2 shortcut worth 39-40% (~82 ms) |
+| deepseekocr-3b | "argmax segfault, unverified" | **98.8% of prefill / 87.2% of decode is grouped expert matmuls** |
+
+None of the three needs a new theory. Each has a named component, a measured size, and - for gemma4 - a documented fix.
