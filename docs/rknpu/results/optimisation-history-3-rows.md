@@ -356,3 +356,36 @@ placement work**.
 To extract: query `session_part.data LIKE '%share_projection_weights%'` and pull the tool-call payloads (they contain the
 patches and the code), then implement `wide_tile_pack` + `share_projection_weights` first - both act on the 55-call
 `linear_128_12288_1536` family that is 175.76 ms of our 539.5.
+
+### `ONPU_FFN_PACKED_UPLOAD` - the mechanism, from the actual diff (codex, 2026-10-31)
+
+The one gemma4 mechanism whose implementation diff survives, found in codex session
+`rollout-2026-10-31T12-49-16` with a real hunk header (`@@ -401,10 +425,13 @@ class RockchipInt8Ge...`):
+
+```python
+packed, scales = pack(raw, sa, joint.scales[0], tiles, capacity, self.down.depth,
+                      depths, math.prod(x.shape[:-1]), pool=self.pool)
+shared_input = (capacity >= 16 and getenv('ONPU_FFN_PACKED_UPLOAD', 0)
+                and len({layer.packed[0].device for layer in parts}) == 1)
+if shared_input:
+    # All K groups share one fully written ...
+```
+
+and the feature gate that asserts it in placement:
+
+```python
+(("sdk_gate_up", "ONPU_INT8_SDK_PREFILL"), ("packed_upload", "ONPU_FFN_PACKED_UPLOAD"))
+...
+if not all(placement["prefill_features"].values()): raise ValueError(...)
+```
+
+**What it does:** packs the FFN gate/up activation **once** and shares that fully-written input across all K groups, when
+`capacity >= 16` and every group's packed weights are on one device - instead of re-packing the same activation per group.
+That is overhead removal in the prefill path, exactly the class that pays on a 55-call projection family.
+
+**Why it matters here:** it is the portable piece. It needs no new kernel and no new format - it changes how many times the
+same activation is packed and uploaded per prefill step. Our `linear_128_12288_1536` site is 55 calls at 175.76 ms; if each
+re-packs, that is the overhead this removes.
+
+This also makes the store split concrete: codex holds the *diff* for this mechanism (25 sessions), opencode holds the
+*settings* for the others.
