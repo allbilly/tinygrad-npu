@@ -33,10 +33,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import thread_split  # noqa: E402
+thread_split.install()
+# The replay is part of the cell's configuration (`bench_replay_c.py` is what certifies this row).
+# Without it this harness measures a different, ~2x slower path and no ratio carries over.
+from tinygrad.llm.kernels import replay_c  # noqa: E402
+replay_c.install()
+import json  # noqa: E402
 from tinygrad import Tensor  # noqa: E402
-from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
-from tinygrad.llm.tokenizer import SimpleTokenizer  # noqa: E402
 import npu_linear as NL  # noqa: E402
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
@@ -64,12 +68,13 @@ def main() -> int:
   ap.add_argument("--ckpt", default=CKPT)
   args = ap.parse_args()
 
-  thread_split.install()
-  kv, _ = gguf_parse(args.ckpt)
-  try:
-    ids = SimpleTokenizer.from_gguf_kv(kv).encode(PROMPT)[:args.prompt]
-  except KeyError:      # Gemma4 has no `tokenizer.ggml.pre`; only the shapes matter here
-    ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(args.prompt - 1)]
+  # No `gguf_parse` here: it retains the whole checkpoint's metadata dict while the model is built
+  # (2.6 GB), and the first version of this run was OOM-killed before it printed "loaded". The
+  # prompt is synthetic in the cell anyway (`prompt_source: "synthetic"`), so build it the same way.
+  ids = [1] + [(i * 37 + 11) % 1000 + 1 for i in range(args.prompt - 1)]
+  fixture = pathlib.Path("/home/orangepi/pr/tinygrad/docs/rknpu/results/ref-gemma4-body/input_ids.json")
+  if fixture.exists() and args.prompt == 128:
+    ids = json.loads(fixture.read_text())
   while len(ids) < args.prompt: ids = ids + ids[:args.prompt - len(ids)]
   model, _ = Transformer.from_gguf(args.ckpt, max_context=args.prompt + 32)
   NL.fuse_linears(model)

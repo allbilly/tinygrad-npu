@@ -438,6 +438,54 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
+## Gemma4: the ABBA instrument, and what it retracts
+
+`ab_fused_host.py` is the in-process ABBA the plan needs. Two fixes made it usable for this row:
+it now installs `replay_c` (the cell's configuration) and it no longer calls `gguf_parse` (it
+retained the whole checkpoint dictionary and the 4B default checkpoint OOM-killed it: 4.9 GB of
+shmem). Run for gemma4 as:
+
+```
+DEV=CPU .venv/bin/python extra/rockchip/ab_fused_host.py \
+  --ckpt .../Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf --prompt 128 --which dequant --rounds 3
+```
+
+**Its first measurement retracts a shipped decision.** `PARALLEL_DEQUANT` off vs on, 12 trials
+interleaved ABBA, 71.2-77.6 C:
+
+| arm | median | on/off | paired rounds faster | arm spread |
+| --- | --: | --: | --: | --: |
+| dequantise serial | 566.46 ms | | | |
+| dequantise pooled | 566.19 ms | **0.9995x** | 2/3 | 0.3 % |
+
+So the pool is **neutral**, and the 137 ms I attributed to it (718.13 -> 581.22 across two
+processes) was M531's variance, not the switch. The constant stays True (it is neutral, not a
+regression), but it is not a lever and the cell's 555.60 does not depend on it.
+
+**The instrument's own quality**: 0.3 % spread across 12 trials spanning 6.4 C — it resolves ~2 ms,
+which is what every remaining lever needs.
+
+## Where the pack actually has to go: inside the down plan's C function
+
+The separate-kernel design is blocked, and the blockers are now measured, not suspected:
+
+* the ordering edge is the payload view, which is a **CPU** buffer, so `out` lands on the host and
+  every residual crosses the bus (+290 ms);
+* `Tensor.from_blob(..., device="ROCKCHIP")` cannot fix that: it binds `addr - nbytes` (a 4 KB
+  tensor came back 4096 low, a 1 MB tensor 1048576 low) and compensating does not converge
+  (requested `want + 4096`, got `want - 8192`). Asserted in `/tmp/t_blob_dev.py`-style probes;
+  do not use `from_blob` for ROCKCHIP aliasing anywhere.
+
+The reference's own shape is the way out: `rockchip_int8_gelu_pack` runs *inside* the projection's
+kernel. Here that means the down plan's C function reads the gate/up int32 planes (their addresses
+ride in spare `params` slots, exactly as `params[11]`/`[12]` already carry the rmsnorm weight and
+eps), computes the activation for its own K group, writes its own payload, and then does its usual
+sync + submit + dequantise. No token, no extra tensor, no device question - and it deletes the
+per-call entry cost of the separate kernel on top.
+
+Gates for that port, in order: `check_ffn_pack_model.py` BITWISE (narrow, already) and then for
+`PACK_SHAPE=wide`; model logits bitwise; then the ABBA above.
+
 ## Gemma4: two retractions, and the measurement problem they expose
 
 ### Retraction 1: the FFN pack never ran in the runs that "proved" it
