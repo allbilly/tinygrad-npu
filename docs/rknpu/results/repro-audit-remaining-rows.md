@@ -11,7 +11,29 @@ compared byte-exactly (binary hashing - `text=True` normalises newlines and can 
 | tinyllama | 27.04 tok/s, TTFT 235.18 | `tinyllama-generic-api-v2/results/tiny-api.json` | 311 | 32 | **17** | `rockchip_decode.py`, `rockchip_replay.py`, `rockchip_shared_pool.py`, `rockchip_embedding.py`, `model.py` |
 | gemma4-e2b | 479.08 ms TTFT, 11.37 tok/s | summary artifact only - **no report, no pins** | - | - | - | nothing to audit |
 
-## qwen3-06b: not reproducible
+## qwen3-06b: REPRODUCED - the pin audit was the wrong predictor
+
+`results/ref-qwen3-06b/api-repro/report.json`, current engine, the cell's own checkpoint and prompt:
+
+| quantity | published | reproduced | ours (Q8_0) |
+| --- | --: | --: | --: |
+| decode tok/s | 40.48 | **40.6993** | 39.90 |
+| `npu_submissions` | 7700 | **7700** | 113/token |
+| TTFT ms | 184.83 | 134.72 | 173.0 |
+| step ms | - | **24.187** | 25.06 |
+| temp | - | 73.0 - 77.6 | 71-72 |
+
+The submit count is identical, so this is a reproduction in the same sense as qwen2-05b. My earlier "not reproducible"
+call for this row was wrong, and the lesson is that 21 unrecoverable *worker* pins did not prevent the engine from
+reproducing - the audit predicts *exact* reproduction, not reproduction at all (`M455`).
+
+**It is not like-for-like with our row, though.** The cell runs `Qwen3-0.6B-matched-f16.gguf` (752M params, 1.51 GB
+f16, `quantization: F16`, `embedding: false`); our 39.90 is `Qwen3-0.6B-Q8_0.gguf`. And the step does not reconcile
+with the file: 1.51 GB per token at the measured 31.3 GB/s ceiling is 48 ms, so a 24.19 ms step means the reference is
+**not** streaming f16 weights per token (an on-load int8 conversion gives ~0.59 GB -> 18.9 ms, which does fit). Until
+that is settled, the honest comparison is step-to-step (24.19 vs 25.06) and not tok/s-to-tok/s across two formats.
+
+## qwen3-06b: what the pin audit found (retained because it explains exact-reproduction risk)
 
 The unrecoverable half is the **reference's own worker**, including `onpu/rockchip_options.py` - the per-checksum
 recipe registry that this project's method treats as *the* reference configuration, and `onpu/worker.py`, which names
