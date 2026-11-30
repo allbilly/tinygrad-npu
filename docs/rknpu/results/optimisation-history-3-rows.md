@@ -268,3 +268,17 @@ from a **generated** row loop, so `r` and `rows` live in emitted C. That makes t
 plus the prefill lhs descriptor -> `(k/16, rows, 16)`. Five changes, all of which must agree; four of them are in generated
 source. That is the concrete reason this is not a one-commit, low-risk edit, and why it needs a session with room to run the
 byte-permutation and logits gates.
+
+### Safe implementation order for the five-piece port
+
+Land it behind a module constant, default **off**, so the shipped path cannot regress while the new one is gated:
+
+1. `SDK_PREFILL_PACK = False` in `npu_linear.py` (module constant, not an env var - `AGENTS.md` forbids config flags).
+2. Thread it into the code generator at `qzfn` (line 669): when off, emit exactly today's `qz_row_n(xr, depth, k, o, scale, w, eps)`
+   call and today's `o[i] = q` / `o[i] = 0` tail; when on, emit the `(k/16, rows, 16)` variants with `r`,`rows`.
+3. Verify the off path by **diffing the generated source string** against the previous commit's - it must be byte-identical.
+   That is the cheapest possible proof that the default did not move.
+4. Only then flip it, run the byte-permutation gate (sorted payload bytes equal) and the logits check, and finally the 3+3.
+
+The reason for the structure: every failure mode here is silent (wrong row, zeroed neighbour) rather than a crash, so the
+default must be provably untouched before the new path is measured.
