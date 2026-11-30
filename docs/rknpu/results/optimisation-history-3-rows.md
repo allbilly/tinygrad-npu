@@ -235,3 +235,20 @@ compare the sorted byte arrays on a fixed activation, then a logits check on the
 
 Note the cost of getting this wrong is a wedged NPU submit, not a slow row - the lhs descriptor and the packing must change
 together, which is why this is not a one-line edit.
+
+### The two lever names the patch index surfaced (and where they apply)
+
+Patching the sessions for gemma4/dsocr yields these most-edited files: `prepare-narrow-cbuf-models-v1.py` (19 patches),
+`publish-dpu-layout-series-v1.py`, `screen.py`, `measure_warm.py`, `runtime.py`. Two are levers:
+
+**1. Narrow CBUF** (`ONPU_INT8_DECODE_NARROW_CBUF=1`, patched when `m==1 and k==4096 and (n==512 or n>=1024 or n in
+NARROW_DECODE_WIDTHS)`). Recorded as *"NINTH WIN: the 2816 tail was running the narrow CBUF recipe - 25.71 -> 29.65 GB/s"*.
+It is a **decode** lever. Our decode already sits at 28.8-30.4 GB/s (92-97% of the 31.3 GB/s ceiling), so this is at or
+below where we are - not a lever for us.
+
+**2. SDK prefill packing** - the `(k/16, rows, 16)` quantiser layout above. This is the **prefill** lever and the one that
+maps onto gemma4's 55-call `linear_128_12288_1536` site.
+
+So of the levers the record names, the decode ones (narrow CBUF, event waits) are either already matched or unimplemented-but-
+small, and the prefill one (SDK packing) is the only large, unexploited gain - which is consistent with gemma4 being the row
+whose gap sits in prefill.
