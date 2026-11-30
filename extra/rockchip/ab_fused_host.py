@@ -51,6 +51,7 @@ import npu_linear as NL  # noqa: E402
 # `import attn_native` is a different module object, so toggling it does nothing (M518).
 import importlib  # noqa: E402
 AN = importlib.import_module("extra.rockchip.attn_native")
+RN = importlib.import_module("extra.rockchip.rmsnorm_native")
 import ffn_pack_native as FP  # noqa: E402
 
 ROOT = pathlib.Path("/home/orangepi/pr/tinygrad")
@@ -117,6 +118,9 @@ def setter(which: str):
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = on, False
         elif which == "packablate":
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, on
+        elif which == "rmsnative":
+            import tinygrad.llm.model as _LM
+            _LM.RMS_NORM_NATIVE = on
         elif which == "qk2":
             AN.QK2 = on
         elif which == "pv8":
@@ -162,6 +166,7 @@ def arm_identity() -> dict:
     return {
         "n_programs": len(srcs),
         "n_attn_programs": len(attn_src),
+        "rms_calls": RN.CALLS,
         "attn_digest": sha("".join(attn_src)),
         "source_digest": sha("".join(srcs)),
         "pack_kernels": FP.Pack.emitted,
@@ -195,6 +200,7 @@ def build_arm(label: str, apply, model, prompt, temperature, pos_zero, position)
         NL._SKIP_QZ_OUT_DEVICES.clear()
         FP.Pack.emitted = 0
         AN._PROGRAM.clear()   # the attention source is baked per capture; never share across arms
+        RN.CALLS = 0
 
     clear()
     arm = Arm(label, TinyJit(model._step))
@@ -219,7 +225,7 @@ def main() -> int:
     ap.add_argument("--prompt", type=int, default=128)
     ap.add_argument("--context", type=int, default=512)
     ap.add_argument("--which", choices=("none", "quant", "dequant", "dqvec", "sdk", "pack", "packablate",
-                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2"),
+                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2", "rmsnative"),
                     default="none",
                     help="switch to toggle. `none` builds two identical captures as the fairness control.")
     ap.add_argument("--ckpt", default=CKPT)
@@ -276,6 +282,10 @@ def main() -> int:
         if off.identity["pack_kernels"] <= 0 or on.identity["pack_kernels"] != 0:
             raise SystemExit(f"ablation did not replace the pack: off={off.identity['pack_kernels']} "
                              f"on={on.identity['pack_kernels']}")
+    elif args.which == "rmsnative":
+        if off.identity["rms_calls"] != 0 or on.identity["rms_calls"] <= 0:
+            raise SystemExit(f"rmsnative did not fire: off={off.identity['rms_calls']} "
+                             f"on={on.identity['rms_calls']}")
     elif args.which in ("dqtile", "dqbo"):
         if off.identity["source_digest"] == on.identity["source_digest"]:
             raise SystemExit(f"{args.which} did not change the fused source")

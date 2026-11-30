@@ -116,20 +116,29 @@ def supported(x: Tensor, w: Tensor) -> bool:
   return isinstance(n, int) and n >= 4 and n % 4 == 0 and tuple(w.shape) == (n,)
 
 
+CALLS = 0   # fused-norm kernel builds; an A/B arm uses it to prove the mechanism fired
+
+
 def norm(x: Tensor, w: Tensor, eps: float) -> Tensor:
+  global CALLS
+  CALLS += 1
   n, lead = x.shape[-1], x.shape[:-1]
   rows = 1
   for d in lead: rows *= d
-  out = Tensor.empty(rows * n, device="CPU", dtype=dtypes.float).custom_kernel(
-      x.contiguous().reshape(rows * n), w.contiguous(),
-      fxn=lambda o, a, b: _program(rows, n, eps, w.dtype is dtypes.float))[0]
+  # The model traces inside a @function capture, where device use is disallowed; the allocation is
+  # the same scoped escape the fused Linear plans use (`_raw_view`/`_device`).
+  from tinygrad.helpers import ALLOW_DEVICE_USAGE, Context
+  with Context(ALLOW_DEVICE_USAGE=1):
+    out = Tensor.empty(rows * n, device="CPU", dtype=dtypes.float).custom_kernel(
+        x.contiguous().reshape(rows * n), w.contiguous(),
+        fxn=lambda o, a, b: _program(rows, n, eps, w.dtype is dtypes.float))[0]
   return out.reshape(*lead, n)
 
 
 def norm_noweight(x: Tensor, eps: float) -> Tensor:
   """`x.rmsnorm(eps)` with no weight: a ones weight makes the multiply exact (x*1.0f)."""
   n = x.shape[-1]
-  ones = Tensor.ones(n, dtype=dtypes.half).contiguous().realize()
+  ones = Tensor.ones(n, dtype=dtypes.half).contiguous()
   return norm(x, ones, eps)
 
 

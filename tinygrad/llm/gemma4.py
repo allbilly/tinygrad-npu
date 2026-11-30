@@ -48,6 +48,22 @@ def segment_embedding_entries(entries:dict, name:str, rows:int) -> dict:
   return result
 
 
+def _native_rms(norm, x:Tensor) -> Tensor:
+  """Fused bitwise per-head rmsnorm, or the graph's two-kernel form when declined."""
+  import tinygrad.llm.model as _M
+  if not _M.RMS_NORM_NATIVE: return norm(x)
+  try:
+    from extra.rockchip.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
+  except ImportError:
+    try:
+      from rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
+    except ImportError:
+      return norm(x)
+  w = getattr(norm, 'weight', None)
+  if w is None: return _nw(x, norm.eps)
+  return _n(x, w, norm.eps) if _ok(x, w) else norm(x)
+
+
 def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
   """Fused causal attention for Gemma4's geometry, or None to use the explicit masked path.
 
@@ -125,7 +141,7 @@ class Gemma4Block(TransformerBlock):
       query_projection,k_projection,v_projection = qkv[...,:qw],qkv[...,qw:qw+kw],qkv[...,qw+kw:qw+kw+vw]
     else:query_projection,k_projection,v_projection = self.attn_q(x),self.attn_k(x),self.attn_v(x)
     q = query_projection.reshape(batch,length,heads,head).transpose(1,2)
-    q = apply_rope(self.attn_q_norm(q),self.freqs_cis[start_pos:start_pos+length])
+    q = apply_rope(_native_rms(self.attn_q_norm,q),self.freqs_cis[start_pos:start_pos+length])
     if self.shared:
       if shared is None:raise ValueError('Shared Gemma4 layer needs its source K/V tensor')
       assigned = shared
@@ -133,8 +149,8 @@ class Gemma4Block(TransformerBlock):
       assert k_projection is not None and v_projection is not None
       k = k_projection.reshape(batch,length,kv_heads,head).transpose(1,2)
       v = v_projection.reshape(batch,length,kv_heads,head).transpose(1,2)
-      k = apply_rope(self.attn_k_norm(k),self.freqs_cis[start_pos:start_pos+length])
-      v = self.v_norm(v)
+      k = apply_rope(_native_rms(self.attn_k_norm,k),self.freqs_cis[start_pos:start_pos+length])
+      v = _native_rms(self.v_norm,v)
       # store in the cache's own dtype: forcing half here made KV_FP32 inert for this model
       store = self.cache_kv[:,:,:,start_pos:start_pos+length,:].uop.store(
         Tensor.stack(k,v).cast(self.cache_kv.dtype).uop)

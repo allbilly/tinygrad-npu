@@ -831,7 +831,10 @@ form), and the existing fused kernel cannot take them over as-is:
   left-associative (each square added to `s` in turn), while the kernel summed the four squares first
   and added once. Matching the graph's order makes the fused kernel bitwise at every shape tested,
   including (2048,256) and (128,256), for half, **f32** and **weightless** weights (module self-test
-  PASS). The wiring into Gemma4's q/k/v norms is the next step.
+  PASS). Wired into Gemma4's q/k/v norms (`_native_rms`), model logits **262144/262144 bitwise**.
+  Measured with the per-arm ABBA: 517.86 (graph norms) vs 516.61 (fused), 0.9976x, **2/3 rounds**,
+  host -1.59 ms, on-arm spread 2.2 %. That is **on par**, not a win; the class was small, as the
+  split predicted, and the cell stays 513.87. Shipped as the bitwise one-kernel form, not as a gain.
 
 So the fusion first needs an f32/weightless variant **and** a reduction order that matches the
 graph's at (rows, 256); then a bitwise logits gate. No part of this shipped this turn.
