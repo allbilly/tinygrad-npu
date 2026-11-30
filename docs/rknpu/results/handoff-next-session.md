@@ -47,16 +47,20 @@ Full qwen2-05b class table with provenance: `results/qwen2-05b-swiglupool/DECOMP
 
 ## Open, in order
 
-1. **tinyllama regressed and is not explained.** A 3+3 on the current tree reads **24.83 tok/s** against
-   the 26.40 cell, and the whole 2.4 ms is **device** (`npu 36.6 ms/token` vs 34.1) — no host-side change
-   can produce that, so it points at machine state. Repeat before believing either reading; not banked.
+1. **tinyllama: resolved — it was the board, not the code.** A repeat at 66.5–69.3 °C reads **26.44 tok/s,
+   `npu 34.4 ms/token`** (trials 26.4387 / 26.5632 / 25.8387), matching the 26.40 cell. The 24.83 reading was taken
+   at **71.2 °C**, outside its 68–70 band, and device time degrades with temperature: 34.2 at 68.4 °C, 35.0 at 69.3,
+   36.6 at 71.2 — about 0.5 ms/token per °C above 68. Not banked either way; the cell stands.
 2. **The reference column is still not measured per kernel.** The only reference per-kernel numbers are
    its own counter (`ref-qwen2/kernel-profile.md`), whose totals do not reconcile (22.63 tok/s against a
    64-token run implies 341 ms/token), so quoting them per kernel would be worse than saying nothing.
    Measure the reference with a sampler instead: `py-spy record -f speedscope` (no root needed on this
    kernel — `ptrace_scope` is absent), then aggregate by function.
-3. **qwen3-06b**: 0.36 ms/token short. Its heads/KV-heads and which `nh` arm the 4-way split selects is
-   the next lever, by the same reasoning that paid on qwen2.
+3. **qwen3-06b**: 0.36 ms/token short, decomposition done
+   (`results/qwen3-06b-decomp/DECOMPOSITION.md`). Host is 4.06 ms: attention **1.431** (45%, 51.1 us/call on the
+   already-hoisted `nh == 2` arm — so the second qwen2 defect class does not exist here), elementwise 0.737,
+   in-call 0.710, swiglu 0.136 (already pooled at 4.9 us), argmax 0.130 — and **0.87 ms outside the measured
+   segments**, which is larger than the gap and has to be attributed before attention is called the lever.
 4. **gemma4-e2b prefill**: 60.4 ms short (539.5 vs 479.1); attention at m=128 runs at 46% of the fp32
    peak and the vendor refuses int8×int4 (`rknn_matmul_create ret=-5`).
 5. **deepseekocr-3b decode segfault.** Localised: prefill completes, decode faults on the first execution
