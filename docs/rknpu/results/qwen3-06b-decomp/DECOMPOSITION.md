@@ -64,7 +64,35 @@ fp16->fp32 **convert-bound at ~1 MAC/cycle** (per key: 32 converts for 64 FMA, w
 Also note the base arm now reads **24.782 ms (40.35 tok/s)**, better than the 25.06 ms certified cell - the cell
 predates the current tree. Against the reproduced reference (24.187 ms) the live gap is **0.60 ms**, not 0.87.
 
-## Where the gap is, ranked (revised)
+## The 0.87 ms is executor dispatch, not token glue (measured)
+
+`host_split.py`, 63 decode tokens:
+
+| phase | median ms | p10 | p90 |
+| --- | --: | --: | --: |
+| `item_prev` (read previous token, forces the sync) | 0.072 | 0.070 | 0.084 |
+| `embd` | 0.000 | 0.000 | 0.001 |
+| `call` (`Transformer.__call__` + executor) | ~24.6 | - | - |
+| `realize` | 0.018 | 0.017 | 0.022 |
+| `item_new` | 0.165 | 0.156 | 0.204 |
+| **step** | **24.851** | 24.634 | 25.147 |
+
+So the glue outside the model call is **0.255 ms**, not 0.87. The residual sits inside `call`, and the replay stat
+names it:
+
+```
+segs 0.0   exec_ms 24.6   c_ms 0.0   py_ms 0.0   calls_c 0.0   calls_py 0.0   fell_back 0.0
+```
+
+**qwen3-06b's decode builds zero replay segments.** Every one of its 113 submits per token is dispatched by the Python
+executor, which is where the 0.6 ms goes. qwen2-05b differs: its decode builds **6 segments holding 342 inlined C
+calls**, and its residual against the site sum is **0.086 ms** - an order of magnitude smaller, with 16 fewer submits.
+
+That is the lever for this row, and it is not a kernel: get qwen3-06b's decode captured into `replay_c` so the 113
+per-token dispatches become segments. Attention, swiglu, in-call host and elementwise are all at or near their
+measured floors; this is the one class worth 0.6 ms.
+
+## Where the gap is, ranked (superseded by the section above)
 
 1. **Attention, 1.431 ms at 51.1 µs/call.** 4 heads × 129 keys × 128 dims (D=128, twice qwen2's) is ~132K MAC per call;
    at 51.1 µs that is **~5.2 GFLOP/s across four threads**, against ~9 GFLOP/s that one A76 thread reaches with F4.
