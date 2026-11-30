@@ -73,6 +73,25 @@ Final trials: `[48.8419, 48.8735, 48.7867]`, spread 0.18%. Published 48.78, repr
 48.863. So this row is **on par, not ahead**: +0.13% over the published cell and −0.04% against the
 reproduced reference, both inside the row's own spread.
 
+A repeat of the same tree (`results/qwen2-05b-noflag-check`, same argv, 69.3 C) reads
+`[48.9358, 48.9541, 48.7448]`, median 48.94, ttft 130.1 — so the cell sits at **48.84–48.94**,
++0.3% over the published cell and +0.15% over the reproduced reference. The 48.84 run stays the
+certified cell because it is the first one and the lower one; quoting 48.94 alone would be cherry-picking.
+
+## No flag is required
+
+Both fixes are unconditional in the committed tree (`49e3d35bf`):
+
+- `swiglu_native.py` has **no env or flag reads**; `_build` takes `_pool_addr()` unconditionally and
+  falls back to serial only if the dispatch call itself returns non-zero.
+- the `nh == 3` arm in `attn.c` is plain C, not behind `#if`, and is exercised by the 4-way group split.
+- `DEV=CPU HALF=1 JIT=1 CAPTURING=1 PARALLEL=0` is the bench protocol used for every row, not
+  something these changes need.
+
+The shipped `attn.c` is bitwise equal to the previous commit at qwen2's real geometry
+`(h=14, kvh=2, D=64, tok=1)`: `bitwise True`, 0 differing lanes, max diff 0.0 — a direct check of the
+file, not of a generated transform.
+
 ## What is left
 
 0.008 ms of step. The largest remaining host item is the fused-call trio (0.812 ms: quantise 0.18,
