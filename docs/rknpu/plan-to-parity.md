@@ -771,9 +771,19 @@ softmax 6.4 ms, PV 0.7 ms. The kernel's arithmetic is ~4.7 GFLOP (2 x 128^2/2 x 
 for the same shape would be 427 GFLOP/s and cannot be the same computation; its component profile is
 the known-inflating cohort, so it is not a budget (M482).
 
-**`QK16` is a real 2.3 ms and stays off.** fp16 QK accumulation: 544.50 -> 542.18 ms, 0.9957x, 3/3
-rounds, host -2.87 ms. It is numerics-changing and 2.3 ms is far inside the cell's between-process
-spread (14-40 ms), so it cannot be certified; it is recorded, not shipped.
+**`QK16` is rejected on numerics.** fp16 QK accumulation saves 2.3 ms (544.50 -> 542.18, 0.9957x,
+3/3), but its logits gate fails: relative RMS **0.0607** against the <= 0.01 bar (262144/262144 differ,
+argmax still 2094). Not shipped. The 2.3 ms was also below the old 14-40 ms between-process spread,
+though the current cell's spread is 0.24 ms.
+
+**The 519 ms split** (`prefill_split.py`, current shipped config): wall 512.46, submit 235.03,
+dequantise **63.63** (was 110.30 row-major; the tiling recovered ~47), residual 171.59, quantise 21.64,
+sync 20.56. The leftover blocked-read penalty is 19 ms against the row-major body (63.6 vs 44.7), and
+it is the **output transpose**: the blocked read is now L1-resident, but the row-major fp32 write is
+strided. Removing it requires keeping the FFN activation in the DPU layout end-to-end through the
+GELU and the down quantise. That is the next structural step; attention (69 ms) is the largest
+residual item and is not at peak (68 GFLOP/s of ~144 GFLOP/s of A76 fp32), but the phase stubs only
+account for 28 ms of it, so its remaining 41 ms needs a profile, not another arm.
 
 **The pack remains the only structural FFN idea and it loses** (see above). A single-pass, pooled
 version would at best recover ~25 ms against the ~60 it removes, because the graph's GELU is already
