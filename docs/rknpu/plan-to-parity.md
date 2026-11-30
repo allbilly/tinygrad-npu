@@ -831,6 +831,15 @@ form), and the existing fused kernel cannot take them over as-is:
 So the fusion first needs an f32/weightless variant **and** a reduction order that matches the
 graph's at (rows, 256); then a bitwise logits gate. No part of this shipped this turn.
 
+**The "norm class ~35 ms" was mis-attributed.** The 175-call `r_128_384_4` is Gemma4's PLE/side
+residual (`sqrt(mean((a+b)^2))` over 128x1536, read from `docs/rknpu/results/gemma4-src3/`), not a
+norm, and the 175-call `E_32_512_3_4` is its 3-wide combine. Both are **already four-way split**:
+`E_32_512_3_4` is in `GUARDED_SPLITS` (occurrence 0) and every capture logs
+`transforms applied: {... 'E_32_512_3_4': 5 ...}`. The q/k/v norms are the smaller
+`r_8_128_64_4` / `r_8_128_128_4` entries (two sources each, split). So there is no un-split norm
+class left to reclaim; the remaining norm work is the bitwise fused reduce (M544), and the PLE
+already pays its transform.
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
