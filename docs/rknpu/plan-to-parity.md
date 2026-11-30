@@ -74,15 +74,22 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
   peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
   closable from the host side.
-- [ ] **Gemma4 now has one hypothesis left: the device body is 14-21% slower than the reference's.**
-  This is arithmetic, not a guess: 539.46 = 277.90 device + 261.56 host. To reach 479.08 with the host
-  unchanged the device must be **217.5 ms**; with a very good host result of 240 ms it must still be
-  **239 ms**. Our body runs 1.91-2.25 TFLOP/s at m=128 against a 6 TOPS recipe. The unmeasured
-  question is the vendor `rknn_matmul` INT8 body at **prefill m**, which M413 only timed at m=1
-  (0.79 ms, 2.7x slower than our 0.29 ms decode task). Next experiment: time `rknn_matmul` at
-  (128, 4096, 1536) and, if the API accepts it, a 24576-wide task, against our measured 759 us
-  (`probe_task_cost.py`). A vendor body at >=2.3 TFLOP/s would be the whole gap; at <=2.1 it closes
-  this hypothesis too and the row's published cell needs a different explanation.
+- [x] **The device hypothesis is closed, and in the opposite direction** (results/gemma4-ffn-tail/VENDOR.md).
+  The vendor `rknn_matmul` INT8 body is **2.06-2.85x slower** than ours at every shape, prefill
+  included: (128,4096,1536) 1566.8 us vs our 759, (128,12288,1536) 7204.1 vs 2529, and its rate
+  falls with width (1.03 -> 0.67 TFLOP/s). Ours also matches the m=64 ceiling (2.11 TFLOP/s), so
+  ~2.1 TFLOP/s is the array, not a tiling choice. No body on this board is 14-21% faster.
+- [ ] **Gemma4's published prefill now implies a different computation, not a faster kernel.** With
+  our host (261.56 ms) the cell needs the device at 217.5 ms against our 277.90, i.e. **~22% less
+  device work**. The one candidate that fits the observed shape (decode at parity, prefill behind) is
+  the elastic FFN width: the checkpoint carries `feed_forward_length` per block (15 x 6144,
+  20 x 12288), and running the narrow width where the model allows it would cut prefill FLOPs while
+  leaving decode's weight stream - and so its tok/s - unchanged. Testing it means reading the
+  reference's effective per-block width from its own placement, not optimising a kernel.
+- [ ] **DeepSeekOCR-3B: re-open with a current-path check.** Its row has no verified measurement:
+  see `results/dsocr-recheck/` for whether the recorded launcher still completes on this tree, then
+  `gdb` the fault PC (the existing `results/dsocr-gdb/gdb.log` stops at an unresolved address in
+  worker thread 7) before touching expert placement.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
