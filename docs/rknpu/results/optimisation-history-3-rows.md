@@ -47,6 +47,23 @@ behind `_gelu_ok(ffn_activation == "gelu_tanh" and fused layout)`, and its docst
 "bitwise ... 0/786432 differ ... 2.34x faster per element; the two-buffer layout is already 3.4x faster than that one".
 So the reference's 210.96 ms predates the change that is already shipped here, and the ~82 ms may already be banked.
 
+**Measured, and the lever is retired.** `prefill_sites.py` on gemma4-e2b, our tree:
+
+| site | ms | calls | us/call | % prefill |
+| --- | --: | --: | --: | --: |
+| `linear_128_12288_1536` (NPU projection family) | 175.76 | 55 | 3195.6 | 33.4% |
+| `linear_64_1536_4096` | 103.17 | 82 | 1258.2 | 19.6% |
+| `attn_128_512` | 57.07 | 35 | 1630.6 | 10.8% |
+| `E_524288_3` | 30.46 | 20 | 1523.2 | 5.8% |
+| **`rockchip_gelu_128_6144`** | **17.41** | 15 | 1160.9 | **3.3%** |
+
+GELU is **17.41 ms here against the reference's 210.96 ms** - the exp2 shortcut is already doing its work, so removing GELU
+entirely would gain 17.4 ms against a **60.4 ms** gap. The lever cannot close the row and is retired.
+
+The same table names the real components: the NPU projection family at 175.76 ms (the reference measured 187.49 for the same
+family, so we are already slightly ahead there), and `attn_128_512` at 57.07 ms, which is 94% of the whole gap and is the
+only host-side item of that size.
+
 That makes the immediate step a **measurement, not an implementation**: run `prefill_sites.py` on gemma4-e2b and read what
 GELU actually costs in our prefill. If it is small, this lever is spent and the gemma4 gap lies elsewhere (its CPU attention
 of 132.94 ms/request, or quantisation at 118.47); if it is still large, the gate is not taking the path we think.
