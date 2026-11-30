@@ -109,10 +109,13 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   8 tokens is **#566**, and its only difference from the 4-token run is the `TOK` it was built with.
   That is observation, not inference: the previous three attributions this session (the `sc[t][j]`
   OOB, the 8-token attention call) were each withdrawn by an experiment.
-- [ ] **Name kernel #566.** The hook's name extraction returned `ExecContext(...)`/`None` - the
-  program name is not on that object's `.prg`. Read it from `ExecContext`'s own field (or run with
-  `DEBUG=2`, which prints the kernel name and source for every call) at prompt 4, take #566's name
-  and geometry, then reproduce it in isolation before changing anything.
+- [ ] **Name kernel #566 - two dead ends recorded so the next attempt is short.** `ExecContext`
+  carries **no program field** (`dir` = cache, input_uops, jit, timeout, update_stats, var_vals,
+  wait), so the `exec_kernel` hook cannot name a call. `DEBUG=2` does print names, but its counter
+  counts copies too (1382 printed kernels against 1141 `exec_kernel` calls), so its line number is
+  not the same index. Two ways to close it: hook `tinygrad.device.Compiled.run` (it receives the
+  `Program`, whose `.name` is the kernel name), or filter the DEBUG log to CPU compute lines only
+  before counting. Then #566's name and geometry reproduce in isolation at TOK=8 before any edit.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
