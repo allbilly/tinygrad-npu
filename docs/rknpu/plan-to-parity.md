@@ -63,11 +63,26 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   and the graph's activation kernel had been absorbing neighbouring elementwise work, so `E_524288_3`
   merely redistributed (20 wide calls -> 55 narrow, same 30 ms). Net **+38.9 ms**, plus a 10.96 ms
   mapping regression on an untouched projection. Switch stays `FFN_TAIL_NATIVE = False`.
-- [ ] **Next gemma4 lever: the generated norm kernel.** `E_32_512_3_4` is 175 calls at 82 us and
-  14.33 ms for 16K outputs each, ~4.7 ns/element against a 0.3-1.0 ns/element floor in this tree
-  (`r_128_384_4` 9.7 ms and `E_32_35_8_8_4_4` 8.4 ms are the same class). Read what each one is
-  before replacing it: this session's FFN tail lost because a replacement kernel dropped the
-  graph's fusion of neighbouring ops.
+- [x] **The generated norm class is closed at ~5 ms of headroom, not 60** (this turn). The captured
+  `E_32_512_3_4` is not a plain norm: it is `(x / rms) * w` **already fused with the residual add**
+  (`residual + (x / rms) * w` in the other capture) over a stride-3 interleaved layout, 12 scalar
+  loads and 12 scalar stores per `(row, group)`. Floor arithmetic: 175 calls x 196 608 elements =
+  34.4 M at 14.33 ms is 0.416 ns/element with four threads, 1.67 ns single-thread, **3.7 cycles per
+  element at 2.2 GHz**, of which a vectorised `fdiv` is ~2.0. A perfect float4 transcription that
+  keeps the divide and the fused add can remove at most the ~1.7 cycles of stride-3 scalar access,
+  i.e. **~35% = 5.0 ms**. The same reading applies to the rest of the class: `E_524288_3` is 8.5
+  cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
+  peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
+  closable from the host side.
+- [ ] **Gemma4 now has one hypothesis left: the device body is 14-21% slower than the reference's.**
+  This is arithmetic, not a guess: 539.46 = 277.90 device + 261.56 host. To reach 479.08 with the host
+  unchanged the device must be **217.5 ms**; with a very good host result of 240 ms it must still be
+  **239 ms**. Our body runs 1.91-2.25 TFLOP/s at m=128 against a 6 TOPS recipe. The unmeasured
+  question is the vendor `rknn_matmul` INT8 body at **prefill m**, which M413 only timed at m=1
+  (0.79 ms, 2.7x slower than our 0.29 ms decode task). Next experiment: time `rknn_matmul` at
+  (128, 4096, 1536) and, if the API accepts it, a 24576-wide task, against our measured 759 us
+  (`probe_task_cost.py`). A vendor body at >=2.3 TFLOP/s would be the whole gap; at <=2.1 it closes
+  this hypothesis too and the row's published cell needs a different explanation.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
