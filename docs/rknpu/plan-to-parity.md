@@ -857,6 +857,20 @@ first), each layer's GEMM still streams its full weight from DRAM, and the joint
 shared layer's call wider. Porting it would not move 513.87; it is refuted before building, the same
 way the blocked-activation port was.
 
+**The FFN pack's single-pass variant is measured and still loses.** `loop_onepass` stores each
+row's `gelu(gate)*up` in a `float act[dep]` stack buffer, so the activation is computed once instead
+of twice (bitwise: the same `ft_act4` values, the same multiply chain):
+
+| pack arm (SDK on, in-C, both packed) | wall | host | rounds |
+| --- | --: | --: | --: |
+| two-pass activation | 858.38 ms | 618.86 | — |
+| **single-pass activation** | **713.95 ms** | 474.84 | **2/2**, spreads 0.3/0.0 % |
+
+-144 ms of pack cost, but the one-pass pack is still ~195 ms over the no-pack 519 baseline. Pooling
+the pack four ways would divide that ~195 by four (~49) while the pack removes ~60 ms of
+dequantise/GELU/quantise, i.e. a projected net of roughly -10 ms for a further port. The pack stays
+off; the line is closed on measurement, not on the earlier estimate.
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60

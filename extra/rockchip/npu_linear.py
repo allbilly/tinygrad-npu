@@ -787,6 +787,9 @@ DQ_TILE = True
 #: down quantise still read that buffer row-major, so their access volume is unchanged; the wall delta
 #: is the dequantise's transpose floor. Do not enable for a result.
 DQ_BLOCKED_OUT = False
+#: FFN pack: compute `gelu(gate)*up` once per element into a row-local buffer instead of twice (max
+#: scan and quantise). Same fp32 values, bitwise; halves the exp2 work and the plane reads.
+PACK_ONEPASS = True
 
 
 def _pool_addr():
@@ -1088,7 +1091,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     const float *us = (const float *)params[16];
     const float *gw = (const float *)params[17];
     const float *uw = (const float *)params[18];
-    {_FP.loop(rows_p, key.k, key.k_offset)}
+    {_FP.loop_onepass(rows_p, key.k, key.k_offset) if PACK_ONEPASS else _FP.loop(rows_p, key.k, key.k_offset)}
   }}
   {{
 #pragma clang fp contract(off)

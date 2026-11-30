@@ -102,6 +102,35 @@ def loop(rows: int, dep: int, k0: int) -> str:
   }}"""
 
 
+def loop_onepass(rows: int, dep: int, k0: int) -> str:
+  """The pack loop with the activation computed ONCE into a row-local buffer.
+
+  The shipped `loop` calls `ft_act4` twice per element (max scan, then quantise). Storing the four
+  lanes in a `float act[dep]` stack array keeps the same fp32 values and the same multiply chain, so
+  the codes are bitwise against `loop`; it halves the exp2 work and the plane reads.
+  """
+  return f"""for (int row = 0; row < {rows}; row++) {{
+    float ga = gs[row], ua = us[row];
+    float act[{dep}];
+    float mx = 0.0f;
+    for (int c = 0; c < {dep}; c += 4) {{
+      F4 v = ft_act4(PK_G({k0} + c), PK_U({k0} + c));
+      act[c+0] = v[0]; act[c+1] = v[1]; act[c+2] = v[2]; act[c+3] = v[3];
+      for (int j = 0; j < 4; j++) {{ float a = v[j] < 0 ? -v[j] : v[j]; if (a > mx) mx = a; }}
+    }}
+    float sc = mx / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+    hdr[row] = sc;
+    float inv = 1.0f / sc;
+    for (int c = 0; c < {dep}; c += 4) {{
+      for (int j = 0; j < 4; j++) {{
+        float q = __builtin_nearbyintf(act[c+j] * inv);
+        if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+        codes[(long)row * {dep} + c + j] = (signed char)q;
+      }}
+    }}
+  }}"""
+
+
 def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
           a_gate: int, a_up: int) -> str:
   header = (rows * 4 + 63) // 64 * 64
