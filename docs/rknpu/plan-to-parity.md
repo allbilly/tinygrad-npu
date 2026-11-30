@@ -109,6 +109,18 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   8 tokens is **#566**, and its only difference from the 4-token run is the `TOK` it was built with.
   That is observation, not inference: the previous three attributions this session (the `sc[t][j]`
   OOB, the 8-token attention call) were each withdrawn by an experiment.
+- [x] **Kernel #566 is named: `rockchip_linear_8_1792_1280`, our own fused INT8 call.** `DEBUG=2` at
+  prompt 8 with line-buffered output (`results/dsocr-dbg8/dbg.log`) ends on
+  `*** CPU 927 rockchip_linear_8_1792_1280 ... 132.41ms`, and the call before it
+  (`rockchip_linear_8_1280_1280`) completed. Attention is excluded twice over: not by the bisect
+  inference, but by the printed sequence and by `NOATTN8 = True` still faulting.
+- [x] **And the geometry is not the cause.** `packed_matmul_int8_fused` at exactly (8, 1792, 1280)
+  with synthetic weights runs clean in isolation: `CASE 8x1792x1280` -> `ok (8, 1792)`, exit 0. So the
+  fault needs **model state**, not that shape: a corruption from an earlier call that only lands on
+  this one, or a buffer alias/lifetime issue in the model's own buffers.
+- [ ] **Next: bisect the model, not the kernel.** Dump `x`, the packed weight and the plan's buffers at
+  that call in-model, or stub the few kernels immediately before it and see whether the fault moves.
+  Do not re-test the geometry alone; it is already clean.
 - [ ] **Name kernel #566 - two dead ends recorded so the next attempt is short.** `ExecContext`
   carries **no program field** (`dir` = cache, input_uops, jit, timeout, update_stats, var_vals,
   wait), so the `exec_kernel` hook cannot name a call. `DEBUG=2` does print names, but its counter
