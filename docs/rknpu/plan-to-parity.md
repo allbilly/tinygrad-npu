@@ -74,6 +74,61 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
   peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
   closable from the host side.
+### Gemma4 to 479.08: the plan, and the one measurement that decides it
+
+**Gap: 60.38 ms** (certified 539.46 = trials 539.1 / 541.7 / 539.5 at 68.4-70.2 C, target 479.08).
+The wall splits into device **277.9 ms** (297 submits, 1137 tasks) and host **~262 ms**. Everything
+below is from `results/gemma4-prefill-sites/run.log` (wall 534.9, 98% attributed) and the closed
+negatives above.
+
+| class | ms | measured rate | verdict |
+| --- | --: | --- | --- |
+| device submit | 277.9 | 1.91-2.25 TFLOP/s, matches the m=64 array ceiling (2.11) | needs +22% to reach 217.5 |
+| dequantise (in-call) | 48.3 | 0.72 ns/element, pool never tested for prefill | open |
+| CPU attention | 57.1 | 46% of fp32 peak, 1.63 ms/call | ~1.3x at best (QK44/QK2) |
+| `E_524288_3` | 30.5 | 8.5 cycles/element, stride-3 scalar access | ~35% recoverable |
+| quantise | 22.7 | in-call, pooled | at floor |
+| GELU | 17.4 | 0.68 G elem/s, exp-bound | at floor |
+| other CPU elementwise | 47.7 | norm class measured closed at ~5 ms | <=5 |
+| syncs | 19.1 | 1.0 us per ioctl | at floor |
+| python/dispatch | ~13 | | |
+
+So the host is bounded at **~20 ms** by four independent floor calculations, and the device needs
+**60.4 ms**, i.e. +22% on the body. That is why every host candidate measured flat or negative.
+
+**The only unknown left is the reference's own INT8 emitter.** Ours is 1.91-2.25 TFLOP/s; theirs
+would have to be 2.3-2.5 on the same 2.29 GB of identical packed weights. It cannot be timed by
+calling `RockchipInt8Linear` by hand (10.83 ms of wall at that shape, 14x our device time), only
+inside their captured forward.
+
+**Step 1, which decides the row (no code, one staged run).** Run `~/oNPU` on gemma4-e2b with the
+row's 128-token prompt through its own API, and read **its driver submit counters and per-shape
+device time** for `128x12288x1536` and `128x1536x4096`. Do not use its component profile: it sums
+to more than the cell it explains. Gate: same checkpoint sha256, same 128-token prompt, and
+`npu_submissions` recorded against ours (297 prefill).
+- Theirs within 5% of ours: **the row is unreachable on this board**, and it closes with a measured
+  body-parity claim instead of a modelled one.
+- Theirs 15-25% faster: Step 2.
+
+**Step 2, only if Step 1 says yes: port the identified difference.** The one mechanism found in
+their source and not in ours is the native lhs packing, `((c+j)/16*rows + r)*16 + (c+j)%16`
+(M485/M487/M488), whose kernel needs `r`/`rows` parameters and whose lhs descriptor must change
+with it. **Packing and descriptor land in one commit**: a packed buffer with the old descriptor is
+an invalid submit that wedges the NPU, not a slow row. Gate: bitwise on the packed planes and the
+dequantised output at `(128,12288,1536)` and `(128,1536,4096)`, then `logits_sha256`, then a paired
+prefill A/B, then 3+3.
+
+**Step 3, only if Step 2 gives less than 22%.** Then the host must supply the remainder, and the
+ranked candidates are the three still-open host rows above: dequantise pool for prefill (48.3 ms,
+never tested at this shape; the rejected column split was decode-only), `E_524288_3` unit-stride
+layout (30.5 ms at 8.5 cycles/element), and the QK44/QK2 attention arms (57.1 ms, 46% of peak,
+bitwise, and untestable until this session's module-identity fix - M518). Best case ~20 ms, which
+does not close the row alone.
+
+**Bound, stated up front.** If the reference's body matches ours, no combination of host work
+reaches 479.08; the row is then closed as unreachable and the evidence is that measurement. If it
+is 22% faster, the port is one layout change and one commit.
+
 - [x] **The device hypothesis is closed, and in the opposite direction** (results/gemma4-ffn-tail/VENDOR.md).
   The vendor `rknn_matmul` INT8 body is **2.06-2.85x slower** than ours at every shape, prefill
   included: (128,4096,1536) 1566.8 us vs our 759, (128,12288,1536) 7204.1 vs 2529, and its rate
