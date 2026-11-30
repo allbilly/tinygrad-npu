@@ -53,7 +53,13 @@ def main() -> int:
   RC.install()
 
   kv, _ = gguf_parse(args.ckpt)
-  ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT)[:args.prompt]
+  try:
+    ids = SimpleTokenizer.from_gguf_kv(kv).encode(TEXT)[:args.prompt]
+  except KeyError:
+    # Same fallback as bench_llm.py: TinyLlama's Q8_0 has no `tokenizer.ggml.pre`, and the certified
+    # tinyllama row was measured with synthetic ids (`prompt_source: synthetic`), so this matches it.
+    vocab = len(kv["tokenizer.ggml.tokens"]) if "tokenizer.ggml.tokens" in kv else kv[f"{kv['general.architecture']}.vocab_size"]
+    ids = [1] + [(i * 37 + 11) % (vocab - 1) + 1 for i in range(args.prompt - 1)]
   model, _ = Transformer.from_gguf(args.ckpt, max_context=args.context)
   if args.npu:
     NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)

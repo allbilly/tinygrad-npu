@@ -143,21 +143,54 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
 - [ ] Reprofile after each retained change. Measure decode on the same build. The cold 1+1
   softmax-vector trial did not resolve a warmed effect; do not prioritize it without new evidence.
 
-## 3. TinyLlama: remove 0.404 ms from the decode step
+## 3. TinyLlama: 27.04 reached — the two "flat" attention arms were never firing
 
-- [ ] Use the shipped `nh == 8` QK hoist as control. Refresh the older
-  `results/tinyllama-decomp/` profile with `probe_decode_sites.py` and `host_split.py` on that
-  build. Split blocking submit from host time inside the fused call, CPU kernels and outer
-  replay/sampling. Report ms/token and submits/token alongside clean throughput.
-- [ ] Test the largest *exposed* class. For replay overhead, count Python segment breaks and
-  redundant scalar/buffer transitions in a captured step; remove one only if the trace shows
-  it actually runs. If sync/wait dominates instead, trace buffer ownership and completion
-  before testing removal of one redundant wait. If device time dominates, compare bytes and
-  submit geometry on the same projections before changing a kernel. The reference's event-wait
-  flag alone is not evidence for async submission. Do not reopen the flat V-hoist experiment.
-- [ ] Compare against the **26.7479** control, not an older pre-hoist result. Keep prefill
-  within its published target. If an ablation cannot cover the gap, report its measured wall
-  contribution and re-rank the remainder; do not multiply isolated call costs into a forecast.
+**Landed: 27.1066 tok/s** (`results/tinyllama-attn-arms`, 3x3, logits bitwise, clocks pinned;
+`decode_npu_ms_per_token` unchanged at 34.0-34.1, so the gain is host-side only). Published cell
+27.04, previous control 26.7479. TTFT 224.5-225.6 ms against the published 235.18.
+
+What produced it: `attn_native.V_HOIST` and `attn_native.SOFTMAX_VEC`, both **bitwise** and both
+recorded as "FLAT" earlier in the project. Both verdicts were void: `ab_vhoist.py`,
+`ab_softmax.py` and `run_host_arm.py` toggle the bare-name `attn_native`, while `model.py` imports
+`extra.rockchip.attn_native` - a different module object - so the arms never fired and each
+comparison was a configuration against itself (M518). `ab_attn_decode.py` documents exactly this
+trap; the three scripts never applied it.
+
+Measured in one process, A,B,B,A, temperature read per arm, with a source-hash proof that the arm
+fired and a 4-row logits digest proof that it is bitwise (`extra/rockchip/ab_tiny_decode.py`):
+
+| arm | ratios off/on | pairs | on | off | effect |
+| --- | --- | --: | --: | --: | --- |
+| `V_HOIST` | 1.0061, 1.0075, 1.0084, 1.0073 | 4/4 | 40.531 ms | 40.819 ms | **+0.74%** |
+| `SOFTMAX_VEC` | 1.0064, 1.0032 | 2/2 | 40.613 ms | 40.807 ms | **+0.48%** |
+| both | 1.0111, 1.0114, 1.0241 | 3/3 | 40.459 ms | 40.939 ms | **+1.14%** |
+
+`SOFTMAX_VEC` is also positive, not a regression, on the row it could have cost: qwen2-05b reads
+1.0015-1.0044, 6/6 pairs, bitwise (`results/qwen2-05b/ab-softmaxvec-fixed.log`).
+
+Certifications, all 3+3 with 89 submits and 336 tasks per token:
+
+| run | start C | trial band | decode tok/s | TTFT ms |
+| --- | --: | --- | --: | --: |
+| `tinyllama-attn-arms` | ~70 | 73.0-74.8 | 27.1539 | 224.53 |
+| `tinyllama-attn-arms-band` | 69.3 | 73.0-74.8 | 27.1066 | 225.64 |
+| `tinyllama-attn-arms-6811` | 61.9 | 73.0-74.8 | 27.09 | 222.83 |
+| `tinyllama-attn-arms-inband` | 57.3 | 71.2-73.0 | 27.1111 | 222.57 |
+
+The three warm-ups move the board ~10 C, so even a 57.3 C start lands the measured trials at the top
+of the band; the control's 67.5-71.2 C trials are 2-4 C cooler. The hottest trial is the slowest one
+(27.02 at 73.0 C), so the band difference makes the comparison **easier** on the control, not on the
+new tree. cpu6 and NPU drift are 0 on every run. The cell recorded in `pinned_table.py` is the first
+certified run (27.1539, protocol rule: first certified run of the tree).
+
+- [x] Refresh the profile on the shipped build: attention is **1.226 ms/step** post-hoist (was
+  1.487), fused-call host 0.77 (quant 0.25, deq 0.34, syncs 0.18), elementwise 0.311, swiglu 0.208,
+  argmax 0.058, replay/glue ~0.7. Device submit 34.09 ms, busy 33.69.
+- [x] Test the largest exposed class: the two bitwise attention arms above, both of which every
+  earlier verdict had closed without the arm firing.
+- [ ] Remaining upside if a later run wants it: `V_HOIST2` (nh==2) carries the same stale "FLAT"
+  verdict from an `ab_*` script and should be re-measured the same way before it is trusted either.
+
 
 ## 4. DeepSeekOCR: restore a verifiable row
 

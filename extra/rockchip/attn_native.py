@@ -42,14 +42,17 @@ _PROGRAM: dict[tuple[int, int], UOp] = {}
 # dispatches the same partition at every size (`pool_head_part`, total >= 16).
 SPLIT_DECODE = True
 # V hoist for the nh==8 arm (tinyllama, qwen2-05b). Bitwise; see attn.c.
-# V hoist for the nh==8 arm (tinyllama). BITWISE but FLAT in the only paired test: signal-port
-# ABBA, 8 valid pairs, decode ratio serial/hoist 1.0001 (4/8), TTFT 0.9998 (3/8). The two 3+3
-# reports that read +0.59% compared a baseline measured in an earlier machine state.
-V_HOIST = False
-# Four-wide softmax exp2, lane-for-lane bitwise; guarded so the ABBA can toggle it in one process.
-# Four-wide softmax exp2, lane-for-lane bitwise. BITWISE but FLAT: 8/8 valid pairs on qwen3-06b read
-# decode 1.0000 (4/8) and TTFT 0.9992 - the exp is not a measurable share of the attention call.
-SOFTMAX_VEC = False
+# MEASURED +0.74% decode: `ab_tiny_decode.py --arm vhoist`, 4/4 valid pairs, ratios off/on
+# 1.0061/1.0075/1.0084/1.0073, on 40.531 ms vs off 40.819 ms, logits bitwise equal over 4 rows.
+# The earlier "FLAT, 8/8 pairs 1.0001" verdict came from `ab_vhoist.py`, which toggled the bare-name
+# `attn_native` module while `model.py` holds `extra.rockchip.attn_native` - a different object, so
+# that arm never fired and the comparison was a configuration against itself (M518).
+V_HOIST = True
+# Four-wide softmax exp2, lane-for-lane bitwise; guarded so an A/B can toggle it in one process.
+# MEASURED +0.48% decode: `ab_tiny_decode.py --arm softmaxvec`, 2/2 valid pairs, ratios off/on
+# 1.0064/1.0032, on 40.613 ms vs off 40.807 ms, logits bitwise equal over 4 rows. The earlier
+# "FLAT, 8/8 pairs" verdict from `ab_softmax.py` had the same wrong-module defect (M518).
+SOFTMAX_VEC = True
 # Attribution only: "qk"/"pv"/"both" replace that walk with a stub so a probe can size it in
 # model. The results are wrong by construction; nothing ships with this set.
 ATTN_ABLATE = None

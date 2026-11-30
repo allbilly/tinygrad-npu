@@ -22,6 +22,12 @@ NL.SKIP_SYNCS = arm == "sync"
 NL.SKIP_QZ = arm == "qz"
 NL.SKIP_DQ = arm == "dq"
 import attn_native as AN
+# `model.py` imports `extra.rockchip.attn_native`; the bare name is a DIFFERENT module object, so
+# every attention arm below was setting a constant nothing read and the ablation never fired (M518).
+import importlib
+import sys as _sys
+AN = importlib.import_module("extra.rockchip.attn_native")
+_sys.modules["attn_native"] = AN
 if arm == "noattn8":
   AN.NOATTN8 = True
 elif arm == "noattnd":
