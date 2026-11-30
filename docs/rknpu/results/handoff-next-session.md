@@ -63,7 +63,12 @@ Full qwen2-05b class table with provenance: `results/qwen2-05b-swiglupool/DECOMP
    segments**, which is larger than the gap and has to be attributed before attention is called the lever.
 4. **gemma4-e2b prefill**: 60.4 ms short (539.5 vs 479.1); attention at m=128 runs at 46% of the fp32
    peak and the vendor refuses int8×int4 (`rknn_matmul_create ret=-5`).
-5. **deepseekocr-3b decode segfault.** Localised: prefill completes, decode faults on the first execution
+5. **deepseekocr-3b decode segfault: NAMED.** Hook `tinygrad/engine/realize.py:exec_kernel` (the per-call level) and print the
+   kernel name: 690 calls, and the last before SIGSEGV is **`rockchip_logits_argmax_6_129280`**, immediately after
+   `rockchip_linear_1_129280_1280` (lm_head). `CapturedJit.__call__` enters and never exits, which localises the fault inside
+   `run_linear`'s loop; wrapping `run_linear` itself from either namespace prints nothing, which is why M472/M473 came back empty.
+   The row has no post-fix number until this kernel is fixed or excluded. Original note follows.
+5b. **deepseekocr-3b decode segfault.** Localised: prefill completes, decode faults on the first execution
    of the captured graph, inside the 18-kernel set keyed `CACHE MISS 09da276e` (`M448`). Later narrowed to
    the bench's `--embd` input path: a token-id harness runs 4 decode steps clean while
    `bench_replay_c --prompt 1 --gen 2` faults (`M449`). Neither shipped dumper survives
