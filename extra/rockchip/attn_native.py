@@ -87,9 +87,10 @@ F16PV = True
 F16D = False   # fp16 QK for 8:1/dim-64: SLOWER, 37.676/39.905 against 37.635/38.635 off (+1.27 ms at the same 69.3 C), ids identical
 # Attribution only: "qk"/"sm" stub that phase of the decode kernel. Results are garbage.
 ATTN_D_PHASE = None
-# Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING and FLAT: 1.0014 (5/8) over 8 pairs,
-# while shifting PPL 12.6832 -> 11.4572 on 512 tokens - which is not a rounding-scale effect, so it is rejected
-# on both counts (no speed, unexplained behaviour). The stack scratch buffer stays: a static one segfaults.
+# Prefill QK in fp16 lanes with q pre-rounded per call. NUMERICS-CHANGING. Re-measured on the
+# SDK-body tree, four trials per arm at matched temperature: **497.2 vs 491.5 ms**, i.e. +5.7 ms -
+# slower, not flat. With the earlier PPL shift (12.6832 -> 11.4572, unexplained) it is rejected on
+# both counts. The stack scratch buffer stays: a static one segfaults.
 QK16 = False
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),

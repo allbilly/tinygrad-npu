@@ -131,3 +131,17 @@ worse**, and the digest says the SDK-layout read is **not exact** either. `FFN_T
 False; `blocked` in `ffn_tail_native.ft_plane` must be treated as unverified. The old +38.9 ms
 verdict survives its first re-test on a different balance, so the fusion is not the answer in its
 current form.
+
+## Attention arms: both existing switches measured and rejected on this tree
+
+| arm | prefill median (4 trials/arm, matched temperature) | verdict |
+| --- | --: | --- |
+| shipped | 491.5 ms | control |
+| `QK44` (4x4 QK block, bitwise) | 521.5 ms | **+30.5 ms, rejected** |
+| `QK16` (fp16 QK lanes, numerics-changing) | 497.2 ms | **+5.7 ms, rejected** |
+
+So the 57.0 ms attention class has no switch left: beating the reference's attention figure needs a
+new kernel, not a flag. The remaining host budget is now bounded by measured items only: syncs
+9.3 ms (`SKIP_SYNCS`), the packed-embedding gather 8.28 ms in one call (`E_32_35_8_8_4_4`, the
+reference's packed lookup is 0.74 ms), and the FFN pack, which costs more than the 44 ms of
+dequantise it replaces (+36 ms measured).
