@@ -167,3 +167,19 @@ with a measured floor is the in-call dequantise: 44 ms against ~25 ms of unavoid
 (94 M elements, int32 in + fp32 out). Its blocked-layout read visits 16 B of every 2 KB per row and
 re-touches the same cache lines four times, so a 4-row × 64-column tiling is the next change - it is
 bitwise by construction, but it edits the shared fused-source generator and needs the full gate.
+
+## The dequantise is not losing to cache-line re-fetch (tiled read measured, neutral)
+
+The SDK plane stores element (row, col) at `((col/4)*m + row)*4 + col%4`, so one 64 B line holds
+rows row..row+3 of one 4-column group and the row-major read touches each line four times. A
+4-row x 4-column tiling that consumes each line once was implemented and gated:
+
+| arm | dequantise phase | prefill wall (69.3 C) | `logits_sha256_16` |
+| --- | --: | --: | --- |
+| row-major (shipped) | 43.70 ms | 492.7 ms | `f3f19fe5f828f827` |
+| 4x4 tiled | 43.66 ms | 492.6 ms | `f3f19fe5f828f827` |
+
+Bitwise at columns 0/4096/8192 (`max|diff| 0`) and **neutral**, so the line reuse was already being
+captured and 44 ms is closer to this kernel's real floor than the raw-traffic estimate implied. The
+tiling was reverted rather than kept as dead complexity. With that, every host item above is
+measured and none reaches 17.38 ms.
