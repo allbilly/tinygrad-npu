@@ -220,6 +220,43 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
       sc[2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
       sc[3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
     }
+  } else if (MAXG >= 8 && nh == 8) {
+    /* eight query heads per KV head (tinyllama: 32/4, the 4-way pool split gives nh=8): one K load and
+       one widen per key feeding eight accumulators, where the generic branch re-widens the same K row
+       once per head. Each head keeps its own ascending-d F4 sum, so this is bitwise with the generic
+       path - the property bench_attn_hoist measured for nh == 2 and nh == 4. The fp16 variant (F16D)
+       is measured slower here (+1.27 ms), so this is fp32. */
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      const float *q0 = q + ((size_t)(h0 + 0) * TOK + i) * D_;
+      const float *q1 = q + ((size_t)(h0 + 1) * TOK + i) * D_;
+      const float *q2 = q + ((size_t)(h0 + 2) * TOK + i) * D_;
+      const float *q3 = q + ((size_t)(h0 + 3) * TOK + i) * D_;
+      const float *q4 = q + ((size_t)(h0 + 4) * TOK + i) * D_;
+      const float *q5 = q + ((size_t)(h0 + 5) * TOK + i) * D_;
+      const float *q6 = q + ((size_t)(h0 + 6) * TOK + i) * D_;
+      const float *q7 = q + ((size_t)(h0 + 7) * TOK + i) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0}, a4 = (F4){0, 0, 0, 0}, a5 = (F4){0, 0, 0, 0}, a6 = (F4){0, 0, 0, 0}, a7 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+        a2 = a2 + *(const F4 *)(q2 + d) * kv;
+        a3 = a3 + *(const F4 *)(q3 + d) * kv;
+        a4 = a4 + *(const F4 *)(q4 + d) * kv;
+        a5 = a5 + *(const F4 *)(q5 + d) * kv;
+        a6 = a6 + *(const F4 *)(q6 + d) * kv;
+        a7 = a7 + *(const F4 *)(q7 + d) * kv;
+      }
+      sc[0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      sc[2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      sc[3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+      sc[4][j] = (a4[0] + a4[1] + a4[2] + a4[3]) * inv;
+      sc[5][j] = (a5[0] + a5[1] + a5[2] + a5[3]) * inv;
+      sc[6][j] = (a6[0] + a6[1] + a6[2] + a6[3]) * inv;
+      sc[7][j] = (a7[0] + a7[1] + a7[2] + a7[3]) * inv;
+    }
   } else if (MAXG >= 3 && nh == 3) {
     /* three query heads per KV head (qwen2-05b: 14 heads / 2 KV heads, pool groups of 3): one K load
        and one widen per key feeding three accumulators, where the generic branch below re-widens the
