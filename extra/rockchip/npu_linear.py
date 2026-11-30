@@ -773,6 +773,15 @@ DQ_MIN_ELEMS = 32768
 #: the remaining cost is per-plane latency, not the loop. OFF: bitwise and free, but it buys nothing
 #: and adds two typedefs to every generated source.
 DQ_VEC = False
+#: Tiled dequantise for the SDK body. The blocked plane is `(col/4, m, 4)`, so the row-major walk
+#: reads 16 B every `m*16` B (2 KB at m=128): 110.3 ms against the row-major body's 44.7 ms for the
+#: same 346 MB. A 32-row x 32-column tile keeps the tile's 32 lines in L1 (one line is 8 rows x 4
+#: columns) and fills each output line with one row's 32 floats. Element arithmetic is the shipped
+#: `(float)src * a * w` with contract(off), so the gate is bitwise; both the serial and the pooled
+#: emission are tiled, and the guarded pool split is 32-row aligned.
+#: Measured (ABBA, SDK on in both arms, pooled): 552.43 -> 528.14 ms, 0.9560x, 3/3 rounds, host
+#: -24.55 ms, device unchanged; `check_sdk_linear.py` BITWISE and model logits 262144/262144.
+DQ_TILE = True
 
 
 def _pool_addr():
@@ -946,6 +955,25 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       *(F4 *)(dst + j) = (v * (F4)a) * *(const F4 *)(w + j){_res};
     }}
   }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+      elif key.sdk and DQ_TILE:
+        # 32x32 tile: one 128 B line is 8 rows x 4 columns, so the tile's 32 lines are read once
+        # (row 0 misses, rows 1-31 hit L1) and each row's 32 floats fill one output line.
+        _res = (f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0 + jj + k]"
+                if key.residual else "")
+        planes_serial = "".join(f"""
+  for (int g = 0; g < {regions}; g++) {{
+  for (int r0 = 0; r0 < {key.m}; r0 += 32) {{
+  for (int j0 = 0; j0 < {width}; j0 += 32) {{
+  for (int row = r0; row < r0 + 32; row++) {{
+    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)(j0 >> 2)*{key.m}*4 + (long)row*4;
+    float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0;
+    float a = scales[g*{key.m}+row];
+    for (int jj = 0; jj < 32; jj += 4) {{
+      const int *s = src + (long)(jj >> 2)*{key.m}*4;
+      for (int k = 0; k < 4; k++)
+        dst[jj+k] = (float)s[k] * a * w_scale[{wcol + offset} + j0 + jj + k]{_res};
+    }}
+  }}}}}}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
       else:
         planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
@@ -965,7 +993,27 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # or a part-blocked row-major one. It carried only the row-major form, so with the pool on an
       # SDK plan read a blocked plane row-major - the same defect as `sdk = False` (M522), one
       # branch over. `check_sdk_linear.py` is the gate and it fails without this.
-      dq_rows = "".join(f"""
+      _tile_pool = (key.sdk and DQ_TILE and key.m % 32 == 0
+                    and (regions * key.m) % (QZ_THREADS * 32) == 0)
+      if _tile_pool:
+        # Same 32x32 tile as the serial path, inside each pool thread's 32- or 64-row slice. The
+        # slice is 32-aligned by the guard, and a region boundary is a multiple of 32 rows, so a
+        # tile never crosses regions.
+        dq_rows = "".join(f"""
+    for (int j0 = 0; j0 < {width}; j0 += 32) {{
+    for (int rr = 0; rr < 32; rr++) {{
+      const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)(j0 >> 2)*{key.m}*4 + (long)(row0 + rr)*4;
+      float *dst = dout + (long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0;
+      float a = dscales[g*{key.m} + row0 + rr];
+      for (int jj = 0; jj < 32; jj += 4) {{
+        const int *s = src + (long)(jj >> 2)*{key.m}*4;
+        for (int k = 0; k < 4; k++)
+          dst[jj+k] = (float)s[k] * a * dw[{wcol + offset} + j0 + jj + k]{(f" + rs[(long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj + k]" if key.residual else "")};
+      }}
+    }}
+    }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+      else:
+        dq_rows = "".join(f"""
     {{{{
     const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
     float *dst = dout + (long)t*{key.n} + {dst_col + offset};
@@ -975,7 +1023,14 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
       # 5.0 us per call and a pool dispatch costs ~10.5 us, so dequantise went 0.66 -> 0.77 ms and
       # the pool total 3.09 -> 3.70 ms/step. The single-core loop is the floor (0.72 ns/element).
-      dq_loop = f"""  int total = {regions * key.m};
+      if _tile_pool:
+        dq_loop = f"""  int total = {regions * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t0 = lo; t0 < hi; t0 += 32) {{
+    int g = t0 / {key.m}, row0 = t0 - g*{key.m};{dq_rows}
+  }}"""
+      else:
+        dq_loop = f"""  int total = {regions * key.m};
   int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
   for (int t = lo; t < hi; t++) {{
     int g = t / {key.m}, row = t - g*{key.m};
@@ -1632,11 +1687,12 @@ PREFILL_TILE_W = 12288
 # the exact geometry and 1.702 ms against 2.403 ms per projection, alternating on identical buffers
 # in one process (extra/rockchip/check_sdk_body.py): 0.7085x = 38.6 ms over 55 calls. It needs the
 # blocked lhs quantiser and the DPU's (n/4, m, 4) output index, both emitted only when this is True.
-# Measured with the corrected in-process ABBA (2026-12, 2 rounds, 74.8-78.5 C): the SDK body buys
-# 39.4 ms of device and pays 49.0 ms of host, so it LOSES 9.7 ms at the wall (537.77 standard vs
-# 547.43 SDK). Both chains are bitwise-gated (`check_sdk_linear.py`), so the standard body ships and
-# the 9.7 ms is banked. Re-enabling needs the host penalty removed, not the GEMM measured.
-SDK_PREFILL = False
+# Re-enabled after the tiled dequantise took 24.3 ms out of its host penalty. The SDK body buys
+# 39.4 ms of device and (row-major dequantise) paid 49.0 ms of host, for a 9.7 ms loss at the wall
+# (537.77 standard vs 547.43 SDK, ABBA). With `DQ_TILE` the same A/B reads 528.14 vs 552.43,
+# 0.9560x, 3/3 rounds, host -24.55 ms, device unchanged, logits bitwise. The remaining ~25 ms of
+# host penalty is not the load width and not the loop order; it is the blocked read itself.
+SDK_PREFILL = True
 CORES_OVERRIDE: dict[int, int] = {}
 # A/B: the ssm_alpha+ssm_beta fusion is suspected of breaking numerics (logits are zero in the
 # fused stack while stock Linears give real logits). Set False to grade the unfused path.

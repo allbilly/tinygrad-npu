@@ -183,7 +183,8 @@ bitwise on a real `NPULinear`; then 3+3. `SDK_PREFILL = True`; details in
 neither is implemented: cache syncs **9.3 ms** (`SKIP_SYNCS` 492.5 -> 483.5 in the same harness)
 and the stride-3 `E_524288_3` class **~10 ms** at its floor. The sync saving is mostly 346 MB of
 output invalidation, not ioctl overhead, so skipping the call is not a fix; attention is already
-four-threaded through librkpool and the dequantise pool is neutral.
+four-threaded through librkpool. The dequantise pool is **not** neutral: the corrected serial arm reads
+767 ms against 552 pooled on the SDK body, and the tiled blocked read is what recovered the 24.3 ms.
 
 **Step 2 candidates, for the record:**
 - device: adopt the reference's `_sdk` body for the 55 gate/up calls. Ours spends 136.5 ms there
@@ -641,7 +642,7 @@ whole opportunity: the reference's equivalent pass (`rockchip_int8_gelu_pack`) i
 same 35 blocks, because it reads the planes once and writes int8 codes instead of 6 MB of fp32 that
 are then read back twice (GELU, quantise).
 
-### Levers, in the order the corrected split says to take them
+### (superseded by the current plan section) Levers, in the order the 496 ms split said to take them
 
 1. **Pooled dequantise** (`PARALLEL_DEQUANT`). It is bitwise against the serial form at
    (128,12288,1536), (128,4096,1536), (128,2048,1536) and decode (1,1536,4096) - verified, and it
@@ -657,10 +658,10 @@ are then read back twice (GELU, quantise).
 
 ## Gemma4 to 437.36: the current plan
 
-**Target 437.36 ms; certified 546.16 ms; gap 108.80 ms** (547.41 / 545.84 / 546.16, device 280.8,
-decode 11.384, 74.8-77.6 C, `results/gemma4-sdkoff`). The previous cell was 555.60 ms with the SDK
-body; the 9.44 ms is the measured SDK host penalty (`results/abba-sdk`). The reference's own request
-on this board is 437.36 ms at 379 submits and 238.70 ms of device time.
+**Target 437.36 ms; certified 519.03 ms; gap 81.67 ms** (519.03 / 518.74 / 519.25, device 229.7,
+decode 11.357, 73.9-77.6 C, `results/gemma4-sdkdqtile`). The reference's own request on this board
+is 437.36 ms at 379 submits and 238.70 ms of device time. (555.60 -> 546.16 was the standard-body
+cell; 546.16 -> 519.03 is the tiled dequantise, which re-enabled the SDK body's 39.4 ms device win.)
 
 ### Blocker: the in-process A/B measured the same program twice
 
@@ -705,15 +706,27 @@ configuration: 542.03 vs 543.03 ms, **+1.0 ms**, arm spreads 0.1/0.2 %, 73.9-77.
 control (`--which sdk`) changes the source digest and moves the wall, so the instrument separates
 programs rather than repeating one.
 
-**The SDK body trades 39.4 ms of device for 49.0 ms of host, and loses 9.7 ms at the wall.**
+**The SDK body trades 39.4 ms of device for 49.0 ms of host**, and with the row-major dequantise it
+loses 9.7 ms at the wall.
 
-| arm | wall | device | host | submits |
+| arm (row-major dequantise) | wall | device | host | submits |
 | --- | --: | --: | --: | --: |
 | `SDK_PREFILL=False` (standard body) | 537.77 | 277.59 | 260.18 | 297 |
-| `SDK_PREFILL=True` (shipped) | 547.43 | 238.22 | 309.21 | 297 |
+| `SDK_PREFILL=True` | 547.43 | 238.22 | 309.21 | 297 |
 
-So the shipped body is the faster GEMM and the slower prefill. The reference has the SDK device body
-*and* a 198.7 ms host, i.e. it does not pay this read.
+The in-model class split names the penalty: **dequantise +65.7 ms** (110.3 vs 44.7), submit -44.9,
+residual +16.6, sync +5.1, quantise +1.3. The blocked plane is `(col/4, m, 4)`, so the row-major walk
+reads 16 B every 2 KB. `DQ_TILE` walks a 32-row x 32-column tile instead: one 128 B line is 8 rows x
+4 columns, so a tile's 32 lines stay in L1, and each row's 32 output floats fill one line. Bitwise at
+the op level and in model, and pooled:
+
+| arm (both SDK on, pooled) | wall | host | device | rounds |
+| --- | --: | --: | --: | --: |
+| row-major blocked read | 552.43 | 311.67 | 240.76 | — |
+| **tiled blocked read** | **528.14** | 287.12 | 241.02 | **3/3**, on-arm spread 0.2 % |
+
+So the SDK body now wins by 24.3 ms instead of losing 9.7. The remaining ~25 ms of its host penalty
+is the blocked read itself, not the load width (`DQ_VEC` neutral) and not the loop order.
 
 **The in-C FFN pack is bitwise and loses ~330 ms.** It is gated BITWISE at the model geometry
 (`check_ffn_pack_model.py`, both K groups, 196608/196608) and in model (262144/262144 logits, argmax
@@ -746,9 +759,10 @@ quantise ~22. The largest single class gap is attention, not the FFN.
 
 ### The certified result, and what is left
 
-**`gemma4-sdkoff`: 546.16 ms** (547.41 / 545.84 / 546.16), decode 11.384 tok/s, 297 submits,
-280.8 ms device, 74.8-77.6 C, DDR 2112 / CPU6 2256000 pinned. Shipped change: `SDK_PREFILL=False`,
-which the ABBA measures at -9.7 ms (it removes 49.0 ms of host for 39.4 ms of device).
+**`gemma4-sdkdqtile`: 519.03 ms** (519.03 / 518.74 / 519.25), decode 11.357 tok/s, 297 submits,
+229.7 ms device, 73.9-77.6 C, DDR 2112 / CPU6 2256000 pinned, spread 0.1 %. Shipped: `SDK_PREFILL=True`
+plus `DQ_TILE=True`, which recovers 24.3 ms of the SDK host penalty (ABBA) for a certified -27.1 ms
+against the 546.16 standard-body cell. Logits 262144/262144 bitwise against the SDK row-major arm.
 
 **Attention is 68.9 ms in model and at the hardware floor.** `NOATTN8` (whole prefill attention
 stubbed) saves 68.9 ms, 3/3 rounds, 0.2/0.7 % spreads. Phase stubs inside the kernel: QK 20.6 ms,
