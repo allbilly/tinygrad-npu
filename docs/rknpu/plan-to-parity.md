@@ -873,6 +873,21 @@ spreads 0.4/0.1 %, device unchanged. It removes another 143 ms of pack cost and 
 line is closed on measurement at all three stages (two-pass serial +330, one-pass serial +195,
 one-pass pooled +50).
 
+**Host-under-device overlap is not available on this kernel.** `/proc/config.gz` reports
+`# CONFIG_ROCKCHIP_RKNPU_FENCE is not set`, so `DRM_IOCTL_RKNPU_SUBMIT` cannot signal completion
+through a fence fd. The userspace substitute already existed (`extra/rockchip/probe_async.py`:
+NONBLOCK submit, CPU work, FIFO barrier submit) and is re-run here:
+
+| arm (64x64x64, per iteration) | ms |
+| --- | --: |
+| blocking only | 0.027 |
+| blocking + CPU work | 2.073 |
+| nonblock + CPU + barrier | **2.101** |
+
+Bit-identical output, no overlap: the NONBLOCK+barrier form costs the same as the blocking form plus
+the CPU work, so the device cannot run during the host work. Both remaining structural levers are
+therefore closed on measurement: overlap (this) and the FFN upload/pack (three stages, all losses).
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
