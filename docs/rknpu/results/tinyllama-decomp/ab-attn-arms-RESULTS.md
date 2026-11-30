@@ -50,7 +50,11 @@ logits bitwise equal: True
 | `tinyllama-attn-arms-band` | 69.3 | 73.0-74.8 | 27.1066 | 225.64 |
 | `tinyllama-attn-arms-6811` | 61.9 | 73.0-74.8 | 27.09 | 222.83 |
 | `tinyllama-attn-arms-inband` | 57.3 | 71.2-73.0 | 27.1111 | 222.57 |
+| `tinyllama-attn-arms-cold` | 52.7 | 64.7-67.5 | 26.9992 | 222.25 |
 
-Control `tinyllama-hoist8-r5`: 26.7479 at 67.5-71.2 C. Published cell 27.04. Clocks pinned on every
+Control `tinyllama-hoist8-r5`: 26.7479 at 67.5-71.2 C. Published cell 27.04. Five runs span
+26.9992-27.1539, so the row is **on par**, not ahead: +0.42% at best, -0.15% at worst, against a
+row variation of 0.4-0.6%. The cold run's device time is 34.2-34.5 ms/token against 34.0-34.1 for
+the warm ones, so its lower rate is a slower device in that run, not a slower host. Clocks pinned on every
 run (npu 1 GHz, ddr 2112 MHz, cpu6 2256 MHz, cpu6 governor performance), cpu6 drift 0, NPU drift 0.
 `decode_npu_ms_per_token` is 34.0-34.1 before and after, so the whole gain is host-side.

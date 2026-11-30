@@ -143,11 +143,16 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
 - [ ] Reprofile after each retained change. Measure decode on the same build. The cold 1+1
   softmax-vector trial did not resolve a warmed effect; do not prioritize it without new evidence.
 
-## 3. TinyLlama: 27.04 reached — the two "flat" attention arms were never firing
+## 3. TinyLlama: on par with 27.04 — the two "flat" attention arms were never firing
 
-**Landed: 27.1066 tok/s** (`results/tinyllama-attn-arms`, 3x3, logits bitwise, clocks pinned;
-`decode_npu_ms_per_token` unchanged at 34.0-34.1, so the gain is host-side only). Published cell
-27.04, previous control 26.7479. TTFT 224.5-225.6 ms against the published 235.18.
+**Verdict: on par, not ahead.** Five 3+3 certifications of the shipped tree read 27.00, 27.09,
+27.107, 27.111 and 27.154 tok/s, against the published 27.04 and the previous control 26.7479. The
+best margin is +0.42% and the worst is -0.15%; the row's own variation (control spread 0.39%, this
+tree's runs 0.02-0.58%) is the same size, so by the project's rule this is on par - the same class
+as qwen2-05b (+0.1%) and qwen3-06b (+0.3%). What is unambiguous is the **+1.5% over our own previous
+tree** (26.7479 -> 27.11 median of the four warm runs), and that is paired-gated: 3/3 pairs at
+1.0114 in-process, 4/4 and 6/6 for the individual arms. TTFT 222.2-225.6 ms against the published
+235.18. `decode_npu_ms_per_token` is 34.0-34.5 before and after, so the gain is host-side only.
 
 What produced it: `attn_native.V_HOIST` and `attn_native.SOFTMAX_VEC`, both **bitwise** and both
 recorded as "FLAT" earlier in the project. Both verdicts were void: `ab_vhoist.py`,
@@ -175,13 +180,16 @@ Certifications, all 3+3 with 89 submits and 336 tasks per token:
 | `tinyllama-attn-arms` | ~70 | 73.0-74.8 | 27.1539 | 224.53 |
 | `tinyllama-attn-arms-band` | 69.3 | 73.0-74.8 | 27.1066 | 225.64 |
 | `tinyllama-attn-arms-6811` | 61.9 | 73.0-74.8 | 27.09 | 222.83 |
+| `tinyllama-attn-arms-cold` | 52.7 | 64.7-67.5 | 26.9992 | 222.25 |
 | `tinyllama-attn-arms-inband` | 57.3 | 71.2-73.0 | 27.1111 | 222.57 |
 
-The three warm-ups move the board ~10 C, so even a 57.3 C start lands the measured trials at the top
-of the band; the control's 67.5-71.2 C trials are 2-4 C cooler. The hottest trial is the slowest one
-(27.02 at 73.0 C), so the band difference makes the comparison **easier** on the control, not on the
-new tree. cpu6 and NPU drift are 0 on every run. The cell recorded in `pinned_table.py` is the first
-certified run (27.1539, protocol rule: first certified run of the tree).
+The three warm-ups move the board ~10 C, so the trial band is set by the start temperature and the
+runs span 64.7-74.8 C. Two facts argue against reading the band as a slope in either direction: the
+hottest run is the fastest (27.154 at 73.0-74.8 C) but the coldest is the slowest (26.999 at
+64.7-67.5 C), and the cold run's device time is higher (34.2-34.5 ms/token against 34.0-34.1), so
+that run measured a slower device, not a slower host. cpu6 and NPU drift are 0 on every run. The
+`pinned_table.py` cell is the first certified run (27.1539, protocol rule); the table's arithmetic
+therefore reads +0.4%, and the verdict above is what that number means.
 
 - [x] Refresh the profile on the shipped build: attention is **1.226 ms/step** post-hoist (was
   1.487), fused-call host 0.77 (quant 0.25, deq 0.34, syncs 0.18), elementwise 0.311, swiglu 0.208,
