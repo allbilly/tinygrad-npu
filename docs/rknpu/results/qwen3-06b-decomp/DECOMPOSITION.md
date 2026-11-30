@@ -128,9 +128,23 @@ rows 1   n 1024: bitwise True
 rows 128 n 1024: bitwise False   max rel 4.35e-07
 ```
 
-The qk-norm shape is `(1, 16 heads, 1, 128)` -> **rows 16, n 128**: neither case in the self-test, and the kernel's
-own multi-row case is not bitwise. So it must not be wired until it is validated at `(rows=16, n=128)`, and the
-multi-row reduction order is fixed or the gate restricted to `rows == 1` shapes it has actually passed.
+The qk-norm shape is `(1, 16 heads, 1, 128)` -> **rows 16, n 128**. Measured directly against the same graph
+reference, at four shapes:
+
+| rows | n | bitwise | max rel |
+| --: | --: | --- | --: |
+| 1 | 128 | **False** | 1.76e-07 |
+| 16 | 128 | **False** | 1.48e-07 |
+| 16 | 256 | **False** | 2.98e-07 |
+| 128 | 1024 | **False** | 6.49e-07 |
+
+So it is **not a bitwise fusion at any shape we need** - only `(1, 1024)` passes, which is the one case its self-test
+covers. The difference is a last-bit denominator (`~1.5e-07` relative), i.e. a different reduction order inside
+`rmsnorm`, and it changes with width.
+
+That makes the qk-norm fusion a **numerics-changing** change, and it must be gated as one
+(`logits_sha256` / `ppl_gate <= 1.005`), not by the bitwise gate this plan assumed. It is still worth ~0.28 ms if the
+ppl gate passes, but the evidence bar is higher than "bitwise at dim=1024".
 
 So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
 ~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
