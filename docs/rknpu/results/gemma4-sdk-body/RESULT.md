@@ -114,3 +114,20 @@ why they are the named next step rather than one more guess.
 Thermal note: this certification ran at 72.1-75.8 C against the control's 68.4-70.2 C. The NPU and
 DDR are pinned at 1 GHz / 2112 MHz, so the hotter band costs CPU time, i.e. it works against this
 tree, not for it. The three trials span 0.07%.
+
+## The FFN tail, re-measured on the SDK tree (the last >17 ms lever): rejected
+
+`ffn_tail_native.py` was re-wired for the SDK plane layout - `ft_plane`'s within-part index becomes
+`(col%pw)/4*rows*4 + row*4 + col%4`, the same form the dequantise uses - and gated by a logits digest
+rather than by inspection:
+
+| arm | prefill (68.4 C) | in-call dequantise | `logits_sha256_16` |
+| --- | --: | --: | --- |
+| tail off (shipped) | **496.6 ms** | 44.0 ms | `f3f19fe5f828f827` |
+| tail on | 532.7 ms | 15.6 ms | `b5edb7d72c08614b` |
+
+It removes 28.4 ms of dequantise and pays more than that in pack cost, so the wall is **+36 ms
+worse**, and the digest says the SDK-layout read is **not exact** either. `FFN_TAIL_NATIVE` stays
+False; `blocked` in `ffn_tail_native.ft_plane` must be treated as unverified. The old +38.9 ms
+verdict survives its first re-test on a different balance, so the fusion is not the answer in its
+current form.
