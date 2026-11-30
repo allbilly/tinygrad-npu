@@ -65,9 +65,10 @@ V_HOIST2 = False
 # Two keys per QK iteration in the prefill group kernel: bitwise, halves the q reloads.
 QK2 = False
 # Four queries x four keys per block in the prefill QK: bitwise, 1.5 ops/FMA instead of 2.1.
-# Four queries x four keys per block, fully unrolled (16 register accumulators). Bitwise but FLAT: at matched
-# 70.2 C the arms read 576.01 / 574.75 / 576.87 / 564.94 ms, i.e. an 11.07 ms drift bracket and an effect inside
-# it - the kernel is not load-bound in practice either.
+# Four queries x four keys per block, fully unrolled (16 register accumulators). Bitwise. The old
+# note called it FLAT from a 564.94-576.87 ms bracket (11.07 ms of drift around a 576 ms prefill, so
+# the effect was never resolvable there). Re-measured on the SDK-body tree, four trials per arm at
+# 68.4-73.0 C with a 0.8% spread: 521.5 ms against 491.0, i.e. **+30.5 ms slower**. Off.
 QK44 = False
 # Attribution only: "qk"/"sm"/"pv" stubs one phase of attn_headgroup8 (prefill). Results are garbage.
 ATTN8_PHASE = None
