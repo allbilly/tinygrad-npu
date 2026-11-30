@@ -438,7 +438,70 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
-## Gemma4: the certified cell was invalid - corrected baseline 581.22 ms
+## Gemma4: the FFN pack is in - certified 541.56 ms, and the in-model split
+
+**Adopted and certified.** `ffn_pack_native` now writes the down projection's payload straight from
+the gate/up int32 planes: the gate/up dequantise, the graph's GELU, the multiply and the down
+quantise are gone. Model logits are **bitwise identical** to the control (262144/262144, argmax
+2094), so the pack is exact on this model, not merely inside the 0.01 relative-RMS gate.
+
+| run | trials | median | device | decode | band |
+| --- | --- | --: | --: | --: | --- |
+| control `gemma4-sdkfixed-pool2` (pack off) | 580.06 / 581.22 / 581.24 | 581.22 | 238.0 | 11.41 | 73.9-76.7 C |
+| **cell `gemma4-ffnpack2`** (pack on) | 541.09 / 541.56 / 542.33 | **541.56** | 238.6 | 11.40 | 73.9-76.7 C |
+
+`-39.66 ms (-6.8 %)`, single variable, matched band, 1.2 ms spread. (A first pack run read 569.20
+with a 78.5 C start and a 639 ms third trial; the matched re-run is the cell.)
+
+Two defects blocked this for a day and are now fixed and gated:
+* `pk_plane` still carried a `*4` on the SDK part base - the same defect as the dequantise's (M522).
+  Every column past the first 4096-wide part read past the plane buffer, so the activation was 0
+  and the payload landed on its 1e-8 scale floor. `check_ffn_pack_model.py` is now **BITWISE** at
+  (128, 6144, 1536) with both K groups filled.
+* the per-row scales are **baked as addresses** (`ffn_tail_native`'s proven mechanism) instead of
+  passed as `from_addr` views, which arrive in the kernel as zeroed pointers.
+
+### The in-model split on this tree (`prefill_split.py`, 297 calls, 1302 tasks)
+
+| class | ms | share | note |
+| --- | --: | --: | --- |
+| submit (blocking ioctl) | 238.24 | 41.7 % | the device half; the reference's is 238.7 |
+| dequantise | 104.97 | 18.4 % | down + attention plans only now; 4-way pooled |
+| residual (outside the fused calls) | 180.28 | 31.6 % | attention 58, elementwise 87, norm 16, embedding 8 (instrumented) |
+| syncs | 25.77 | 4.5 % | |
+| quantise | 21.84 | 3.8 % | |
+
+Per-site (`prefill_sites.py`, instrumented, wall 677.5): gate/up `128_12288_1536` **297.3 ms / 55
+calls** (5.41 ms wall against 1.73 ms device), down `64_1536_4096` 107.4 / 82, attention
+`attn_128_512` 58.0 / 35, **`E_524288_3` 30.4 / 20**, `E_32_512_3_4` 25.1 / 175, `r_128_384_4`
+9.6 / 175, embedding `E_32_35_8_8_4_4` 8.3 / 1.
+
+**To reach 437.36 the remaining -104.2 ms has to come from the residual 180 and the dequantise 105,
+not from the FFN path** - that path is now spent (the pack is in, and the ablation that removed all
+four passes read 547.3 ms, i.e. the reroute's whole ceiling was ~34 ms at that band).
+
+### Order of attack, from the measured split
+
+1. **`E_524288_3`: 30.4 ms, 20 calls, one per wide block.** It survives the pack, so it is not the
+   activation any more; 524288 = 128x4096 floats and 1.5 ms per call is 1.3 GB/s, far off the copy
+   rate. Trace it (`DEBUG=2` names it) and delete or fuse it. Gate: bitwise, then wall.
+2. **Dequantise 105 ms.** Everything left is the down (17.7 M elements) and the attention
+   projections. Vectorise the *loads* only (float4 over the (n/4, m, 4) lane keeps the arithmetic
+   and the rounding identical). Expected ~2x on the loop; gate bitwise at four geometries.
+3. **Residual attention (~58 instrumented).** Re-measure the phase stubs on this tree
+   (`QK`/`PV`), then the K/V hoist that won on qwen2 if the head split matches. Gate bitwise.
+4. **Norm class (~35 instrumented).** Fuse residual+norm into the stride-3 pass; the documented
+   floor is ~35 % of that form. Gate bitwise.
+5. **Syncs 26 ms** - needs a non-cacheable plane mapping, not a skipped ioctl. Gate bitwise at the
+   row geometry.
+6. **Embedding gather 8.3 ms**, one call; the reference's lookup is 0.74. Integer-only, so bitwise.
+7. **Quantise 22 ms** - only after the rest.
+
+Sum of the credible asks is ~180 ms against a 104.2 ms requirement, so 437.36 is reachable in
+principle - but only if items 1 and 2 move, and they are 135 of the 180. If item 2 stalls at the
+current rate, the plan does not close.
+
+## (superseded) Gemma4: the certified cell was invalid - corrected baseline 581.22 ms
 
 **Read this before any delta below.** Three defects in the SDK-body adoption made every m>1 fused
 Linear numerically wrong, and the 496.46 ms cell was measured on them (`mistake.md` M522-M525,

@@ -76,17 +76,7 @@ def main() -> int:
         ref = piece if ref is None else ref + piece
     ref = ref.realize().numpy()
 
-    # The scales ride in the gate/up plan's payload header; reading them through a fresh
-    # `from_addr` view is what fails (see the PACK_PLAIN note below).
-    gsv = FP.from_addr(plans[0].payload.addr, (ROWS,), dtypes.float)
-    # Diagnosis knob, not a fix: a plain CPU copy of the SAME values makes the kernel produce
-    # non-zero scales, so the characters come from the `from_addr` view's binding, not the body.
-    if os.environ.get("PACK_PLAIN_PLANES"):
-      gate_raw = Tensor(gate_raw.numpy().copy())
-    if os.environ.get("PACK_PLAIN_SCALES"):
-      gsv = Tensor(gsv.numpy().copy())
-    pack = FP.Pack(gate_raw, gate_raw,
-                   gsv, gsv,
+    pack = FP.Pack(gate_raw, gate_raw, plans[0].payload.addr, plans[0].payload.addr,
                    gu_scales, gu_scales, ROWS, HALF, pw, key.sdk, False,
                    token_addr=plans[0].out.addr)
     cand = None

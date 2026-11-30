@@ -58,7 +58,13 @@ FFN_TAIL_NATIVE = False
 #: 1e-8 floor, codes zero); a plain CPU copy of the same values makes it produce a payload that
 #: is still not the shipped quantiser's. Both are recorded in `check_ffn_pack_model.py`, which
 #: FAILS at the model geometry. Off until that gate passes.
-FFN_PACK_NATIVE = False
+FFN_PACK_NATIVE = True
+
+# Ablation only, same contract as SKIP_QZ/SKIP_SYNCS: runs the model with the gate/up dequantise,
+# the GELU, the multiply and the down quantise all removed but with the pack's kernel *also*
+# skipped, so the down submits read a stale payload and every number is garbage. It measures the
+# ceiling the pack could ever win (the reroute), separately from what the pack itself costs.
+PACK_ABLATE = False
 # Re-measured on the SDK-body tree (its first verdict predated it): still a loss, and its SDK plane
 # read is not exact. Prefill 532.7 vs 503.9 ms at 66.5-68.4 C, while the in-call dequantise fell
 # 43.6 -> 15.6 ms - the pack it adds costs more than the fp32 write it removes. `logits_sha256_16`
@@ -2281,13 +2287,16 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0):
   blocked = getattr(plans[0].key, "sdk", False)
   if FFN_PACK_NATIVE:
     # The packed payload write must land in the payload the DOWN plan reads, so this mode needs the
-    # planes and the activation to agree on the row count, with no K split in between.
-    if rows != plans[0].key.m or plans[0].key.m_rows not in (0, rows):
+    # planes and the activation to agree on the row count, with no K split in between. Decode
+    # (m=1) keeps the shipped path: it is not what this lever is for, and leaving it alone keeps
+    # the prefill A/B a single-variable change.
+    if rows < 2 or rows != plans[0].key.m or plans[0].key.m_rows not in (0, rows):
       return None
     try:
       import ffn_pack_native as FP
     except ImportError:
       from extra.rockchip import ffn_pack_native as FP
+    FP.Pack.ablate = PACK_ABLATE
     pack = FP.Pack(gate_raw, up_raw,
                    FP.from_addr(gate_a, (rows,), dtypes.float), FP.from_addr(up_a, (rows,), dtypes.float),
                    gate_w, up_w, rows, half, pw, blocked, separate,

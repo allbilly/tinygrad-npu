@@ -52,9 +52,13 @@ def _name(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separ
           f"{'_sep' if separate else ''}{'_blk' if blocked else '_row'}")
 
 
-def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool) -> str:
+def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
+          a_gate: int, a_up: int) -> str:
   header = (rows * 4 + 63) // 64 * 64
-  step = 4 if blocked else 1
+  # The part base is `(col/pw)*pw*rows` int32 for BOTH layouts: the SDK body is handed a BYTE dst
+  # (`out_dma + offset*m*4`) for a (n/4, m, 4) part of `width*m` int32, which is `offset*m` int32 -
+  # `check_sdk_body.py` reads it exactly that way. A `*4` here (and in the dequantise, M522) makes
+  # every column past the first part read past the plane buffer.
   inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
            if blocked else f"(long)row * {pw} + (col % {pw})")
   ucol = 0 if separate else half
@@ -65,7 +69,7 @@ def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separ
 {_ACT}
 {_DQ}
 static inline const int *pk_plane(const int *base, int row, int col) {{
-  return base + (long)(col / {pw}) * {pw} * {rows} * {step} + {inner};
+  return base + (long)(col / {pw}) * {pw} * {rows} + {inner};
 }}
 #define PK_G(col) pk_dq4(pk_plane(gate, row, (col)), ga, gw + (col))
 #define PK_U(col) pk_dq4(pk_plane(up, row, (col) + {ucol}), ua, uw + (col) + {ucol})
@@ -77,8 +81,13 @@ void {name}(void **args) {{
   const int *up = (const int *)args[2];
   const float *gw = (const float *)args[3];
   const float *uw = (const float *)args[4];
-  const float *gs = (const float *)args[5];
-  const float *us = (const float *)args[6];
+  /* Per-row activation scales: baked as addresses, not tensor arguments. A `from_addr` view of the
+     plan's payload header arrives in this kernel as a zeroed pointer (measured: every code 0, the
+     header lands on its 1e-8 floor), while the same view reads correctly from numpy. `_raw_view`
+     warns about exactly that, and `ffn_tail_native` avoids it the same way. The payload buffer is
+     pooled per (rows, k), so every block of a geometry shares one address and one compiled source. */
+  const float *gs = (const float *){a_gate}ULL;
+  const float *us = (const float *){a_up}ULL;
   for (int row = 0; row < {rows}; row++) {{
     float ga = gs[row], ua = us[row];
     float mx = 0.0f;
@@ -101,12 +110,12 @@ void {name}(void **args) {{
 }}"""
 
 
-def _build(o, g, u, gw, uw, gs, us, rows: int, dep: int, k0: int, half: int, pw: int,
-           blocked: bool, separate: bool) -> UOp:
-  src = _body(rows, dep, k0, half, pw, blocked, separate)
-  sink = UOp.sink(o, g, u, gw, uw, gs, us, arg=KernelInfo(_name(rows, dep, k0, half, pw, blocked, separate)))
-  info = replace(ProgramInfo.from_sink(sink, _renderer().target), outs=(0,), ins=(1, 2, 3, 4, 5, 6))
-  return UOp(Ops.PROGRAM, arg=info, src=(sink, UOp(Ops.LINEAR, src=(o, g, u, gw, uw, gs, us)),
+def _build(o, g, u, gw, uw, rows: int, dep: int, k0: int, half: int, pw: int,
+           blocked: bool, separate: bool, a_gate: int, a_up: int) -> UOp:
+  src = _body(rows, dep, k0, half, pw, blocked, separate, a_gate, a_up)
+  sink = UOp.sink(o, g, u, gw, uw, arg=KernelInfo(_name(rows, dep, k0, half, pw, blocked, separate)))
+  info = replace(ProgramInfo.from_sink(sink, _renderer().target), outs=(0,), ins=(1, 2, 3, 4))
+  return UOp(Ops.PROGRAM, arg=info, src=(sink, UOp(Ops.LINEAR, src=(o, g, u, gw, uw)),
                                         UOp(Ops.SOURCE, arg=src),
                                         UOp(Ops.BINARY, arg=_renderer().compiler.compile_cached(src))))
 
@@ -135,11 +144,11 @@ class Pack:
   before the submit in the captured graph; the quantise that would read it is skipped.
   """
 
-  def __init__(self, gate_raw: Tensor, up_raw: Tensor, gate_scales: Tensor, up_scales: Tensor,
+  def __init__(self, gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, pw: int, blocked: bool,
                separate: bool, token_addr: int):
     self.gate_raw, self.up_raw = gate_raw, up_raw
-    self.gate_scales, self.up_scales = gate_scales, up_scales
+    self.a_gate, self.a_up = a_gate, a_up
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
     self.blocked, self.separate = blocked, separate
@@ -152,6 +161,9 @@ class Pack:
       self._token = from_addr(self._token_addr, (self.rows, self.half), dtypes.float)
     return self._token
 
+  #: timing ablation, set by npu_linear from its own switch: skip the kernel, return the token
+  ablate = False
+
   def fill(self, dst: int, dep: int, k0: int) -> Tensor:
     """Write one `dep`-deep group at activation column `k0` into the payload at `dst`.
 
@@ -160,12 +172,15 @@ class Pack:
     """
     if dep % 4:
       raise ValueError(f"ffn_pack_native needs dep % 4 == 0, got {dep}")
+    if Pack.ablate:
+      self.fills.append((k0, dep))
+      return self.token()
     header = (self.rows * 4 + 63) // 64 * 64
     out = from_addr(dst, (header + self.rows * dep,), dtypes.uint8)
     packed = out.custom_kernel(
-        self.gate_raw, self.up_raw, self.gate_w, self.up_w, self.gate_scales, self.up_scales,
-        fxn=lambda o, g, u, gw, uw, gs, us: _build(o, g, u, gw, uw, gs, us, self.rows, dep, k0,
-                                                   self.half, self.pw, self.blocked, self.separate))[0]
+        self.gate_raw, self.up_raw, self.gate_w, self.up_w,
+        fxn=lambda o, g, u, gw, uw: _build(o, g, u, gw, uw, self.rows, dep, k0, self.half, self.pw,
+                                           self.blocked, self.separate, self.a_gate, self.a_up))[0]
     self.fills.append((k0, dep))
     # `custom_kernel` already returns `out.after(the kernel)`, i.e. this payload buffer with the
     # pack as its producer. Binding that directly as the down projection's activation input is the
