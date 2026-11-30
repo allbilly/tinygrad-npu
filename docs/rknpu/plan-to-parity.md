@@ -97,12 +97,22 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   `attn_headgroup8` is not the faulting call, and the earlier inference "the boundary is the 8-token
   block, therefore it is that function" was wrong - the only thing the bisect actually established is
   that the fault is **TOK-dependent** (4 completes, 8 and 16 do not).
-- [ ] **Localise it by kernel name, the instrument that worked for this row before.** The tree's
-  `realize.exec_kernel` hook prints every call in order (`plan-to-parity.md` section 9); with
-  `NOATTN8` off, run prompt 8 and take the **last kernel printed before SIGSEGV** against prompt 4's
-  sequence. The difference set is the fault's neighbourhood: any kernel whose geometry is built
-  per-`TOK` is a candidate, not just attention. That is the next step, and it needs the hook, not
-  another arm guess.
+- [x] **Fault localised to kernel index #566 of the prefill sequence.** Hooked
+  `realize.exec_kernel` and counted every call (`results/dsocr-kern{4,8}/kern.log`):
+
+  | prompt | kernels executed | result |
+  | --- | --: | --- |
+  | 4 | 1141 | exit 0, report written |
+  | 8 | 565 then SIGSEGV | no report |
+
+  The two sequences are **identical through K565**, so the first call that does not complete at
+  8 tokens is **#566**, and its only difference from the 4-token run is the `TOK` it was built with.
+  That is observation, not inference: the previous three attributions this session (the `sc[t][j]`
+  OOB, the 8-token attention call) were each withdrawn by an experiment.
+- [ ] **Name kernel #566.** The hook's name extraction returned `ExecContext(...)`/`None` - the
+  program name is not on that object's `.prg`. Read it from `ExecContext`'s own field (or run with
+  `DEBUG=2`, which prints the kernel name and source for every call) at prompt 4, take #566's name
+  and geometry, then reproduce it in isolation before changing anything.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
