@@ -122,7 +122,12 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   *before* execution, so the last line is the faulting call rather than the last finished one; and
   attention (excluded by `NOATTN8 = True` still faulting) and the (8,1792,1280) linear (clean in
   isolation) are both excluded independently.
-- [ ] **Next: read `r_8_896_6_40_32`'s emitted source and its in-model inputs.** It is a 2-D reduce
+- [x] **`dump_sources.py` cannot capture it: it writes at the end, and the run dies first** (0 `.c`
+  files in `results/dsocr-src8/`, exit 139). The capture has to happen **per compile**, not at exit:
+  wrap `thread_split.compile_cached` (or the CLANG renderer's `compile_cached`) to write each source
+  to `results/dsocr-src8/<name>.<hash>.c` before compiling, then run prompt 8 and read the file whose
+  name starts `r_8_896_6_40_32`.
+- [ ] **Then read `r_8_896_6_40_32`'s emitted source and its in-model inputs.** It is a 2-D reduce
   over an 8-row buffer - 8 is `TOK`, so the kernel is rebuilt per prompt length and only the 8-row
   build faults. Capture the generated C for that kernel (the tree keeps captured sources under
   `docs/rknpu/results/*-src*/`), then either reproduce it in isolation with `m=8, n=896` or bisect
