@@ -772,8 +772,11 @@ The phase stubs read QK 20.6, softmax 6.4, **PV 0.7**, which was impossible, and
 `RK_SKIPPV8` guards the per-query PV block, which `PVHOIST8` already bypasses: the active PV is the
 hoisted loop after it. That loop walked the score array and V once per 4-wide `d0` block, i.e. 64
 passes. `PVH8_D8` does eight lanes per pass (16 accumulators, still bitwise) and is the shipped
--10.4 ms. The kernel's arithmetic is ~4.7 GFLOP, so 68.9 ms is ~68 GFLOP/s of the A76's ~144
-GFLOP/s fp32, i.e. 47 %, not peak; the reference's 11 ms is still not credible for this work.
+-10.4 ms. The kernel's arithmetic is ~4.7 GFLOP; after the PV fix the QK is 2.36 GFLOP in 20.6 ms
+(~114 GFLOP/s of the A76's ~144, 79 %) and the PV 2.36 GFLOP in ~30 ms (~79 %), so both phases are
+near the arithmetic floor. `QK2` (two keys per pass) is **rejected**: 522.28 vs 514.89 ms, 1.0144x,
+0/3 rounds, host +7.4 ms. There is no large win left inside this kernel's arithmetic; the reference's
+11 ms is not credible for this work.
 
 **`QK16` is rejected on numerics.** fp16 QK accumulation saves 2.3 ms (544.50 -> 542.18, 0.9957x,
 3/3), but its logits gate fails: relative RMS **0.0607** against the <= 0.01 bar (262144/262144 differ,

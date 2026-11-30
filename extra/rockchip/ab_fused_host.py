@@ -117,6 +117,8 @@ def setter(which: str):
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = on, False
         elif which == "packablate":
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, on
+        elif which == "qk2":
+            AN.QK2 = on
         elif which == "pv8":
             AN.PVH8_D8 = on
         elif which == "dqbo":
@@ -217,7 +219,7 @@ def main() -> int:
     ap.add_argument("--prompt", type=int, default=128)
     ap.add_argument("--context", type=int, default=512)
     ap.add_argument("--which", choices=("none", "quant", "dequant", "dqvec", "sdk", "pack", "packablate",
-                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8"),
+                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2"),
                     default="none",
                     help="switch to toggle. `none` builds two identical captures as the fairness control.")
     ap.add_argument("--ckpt", default=CKPT)
@@ -277,7 +279,7 @@ def main() -> int:
     elif args.which in ("dqtile", "dqbo"):
         if off.identity["source_digest"] == on.identity["source_digest"]:
             raise SystemExit(f"{args.which} did not change the fused source")
-    elif args.which in ("noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "pv8"):
+    elif args.which in ("noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "pv8", "qk2"):
         if off.identity["attn_digest"] == on.identity["attn_digest"]:
             raise SystemExit("noattn8 did not change the attention source")
     elif args.which == "pack_sdk":
