@@ -230,10 +230,23 @@ domain, so the barrier cannot return before A finished.
 1. **Prove the primitive** (`probe_async.py <reps> <cpu_ms>`): (a) the output after NONBLOCK+barrier
    is bit-identical to the blocking submit, (b) wall(NONBLOCK + CPU work + barrier) <
    wall(BLOCK + CPU work), (c) no error from either ioctl. Any one failing ends this plan.
-2. **Move one class into the window.** The fused call already has a natural split: submit, then
-   dequantise (+0.3 ns/element), then the next call's quantise. Issue the submit NONBLOCK, run that
-   host work, balance with the barrier. One class at a time; `prefill_split.py`'s counters say how
-   much of the class actually left the wall.
+2. **Move the dequantise into the window - one C-level reorder, no new kernel.** The fused call is
+   already three stages in one function: quantise, submit, dequantise (`_fused_source` in
+   `extra/rockchip/npu_linear.py`, the `planes_serial` block after the submit). The change is the
+   order of the last two, for `m == 1` only:
+
+   ```
+   quantise
+   submit   with RKNPU_JOB_NONBLOCK        (returns in ~0.03 ms)
+   dequantise                              (the host class we want hidden)
+   barrier  one tiny BLOCK submit          (returns only after the work above finished)
+   ```
+
+   The barrier is what makes it safe: the driver queue is FIFO per domain, so the next plan's submit
+   cannot overtake work the barrier has not passed. Each plan already owns its plane buffer, so no
+   other plan writes it in between. Expected win for tinyllama: the dequantise is ~0.8 ms/token of
+   the 3.28 ms host, which is twice the 0.40 ms the cell needs; `prefill_split.py`'s `dequantise_ms`
+   should fall while `submit_ms` and the plan's traffic do not move.
 3. **Gate.** Bitwise against the previous commit at `(h, kvh, D, tok)` plus `logits_sha256`, because
    the ordering proof is the driver's FIFO, not the graph's dependency edge - a wrong barrier position
    gives the right answer by luck or a silent stale read.
