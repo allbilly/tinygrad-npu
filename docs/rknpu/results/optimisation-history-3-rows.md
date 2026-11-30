@@ -316,3 +316,24 @@ architecture from the grouped-INT8 CPU candidate in the decision log (which was 
 
 **Consequence:** my "SDK prefill packing" derivation is a different lever from the one the published gemma4 cell used. The
 flag set above is the authoritative list, and it is available for both rows without any source recovery.
+
+### None of gemma4's decisive knobs exist in this tree
+
+`grep -rIl` over `tinygrad/` and `extra/rockchip/` for each knob the published profile sets:
+
+| knob | flag / env | in our tree |
+| --- | --- | --- |
+| wide tile packing | `ONPU_CPU_PREFILL_WIDE_TILE=1`, `wide_tile_pack` | **absent** |
+| SDK GELU prefill | `--fused-gelu-sdk-prefill`, `sdk_gelu_prefill` | **absent** (only `onpu_profiles.py`, the reader, names it) |
+| shared projection weights | `--share-projection-weights`, `share_projection_weights` | **absent** (same) |
+| tile columns 24576 | `--tile-columns 24576` | **absent** (`tile_columns` only in NVIDIA autogen) |
+| FFN packed upload | `ONPU_FFN_PACKED_UPLOAD=1` | **absent** |
+| small GELU prefill | `ONPU_CPU_SMALL_GELU_PREFILL=1` | **absent** |
+
+So the 77.8 ms gap to the live 461.72 ms is not a setting we are mis-configuring: the published cell runs on **five mechanisms
+this tree does not implement**. Reaching it is a port of those, not a flag flip - and the two most likely to matter for
+prefill are `wide_tile_pack` (changes the CPU prefill tile layout) and `share_projection_weights` (a 55-call projection family
+whose weights are currently per-call).
+
+This also explains why our own component profile looks *better* than the reference's diagnostic one (GELU 17.41 vs 210.96,
+attention 57.07 vs 132.94) and still loses overall: they have replaced surrounding machinery we have not.
