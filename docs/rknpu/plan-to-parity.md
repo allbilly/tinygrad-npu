@@ -109,7 +109,14 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   8 tokens is **#566**, and its only difference from the 4-token run is the `TOK` it was built with.
   That is observation, not inference: the previous three attributions this session (the `sc[t][j]`
   OOB, the 8-token attention call) were each withdrawn by an experiment.
-- [x] **Kernel #566 is named: `rockchip_linear_8_1792_1280`, our own fused INT8 call.** `DEBUG=2` at
+- [x] **CORRECTION: `rockchip_linear_8_1792_1280` is the last call that COMPLETED, not the faulting
+  one.** `DEBUG=2` prints a kernel only *after* it runs - every line carries `tm <x>ms` - so the
+  fault is in the call that never printed, the one after it. The name is still useful (it brackets
+  the fault to the next call), but "the faulting call is 8_1792_1280" was wrong and is withdrawn.
+  A pre-execution hook needs `tinygrad/runtime/ops_cpu.py`'s `Program.__call__` (the base
+  `Program.__call__` at `device.py:322` is a stub and `Compiled` has no `run`), which can print the
+  program name before invoking it.
+- [x] **`rockchip_linear_8_1792_1280`, our own fused INT8 call, was the last line printed.** `DEBUG=2` at
   prompt 8 with line-buffered output (`results/dsocr-dbg8/dbg.log`) ends on
   `*** CPU 927 rockchip_linear_8_1792_1280 ... 132.41ms`, and the call before it
   (`rockchip_linear_8_1280_1280`) completed. Attention is excluded twice over: not by the bisect
