@@ -43,6 +43,31 @@ that no longer exists.
 This is the same class of finding the project already records for other cohorts ("source epochs are partly gone,
 26-33 pins per cohort differ"): here it is 32, and the missing half is the decode loop.
 
+## The reproduction attempt (fresh oNPU run, same protocol as the qwen2 cell)
+
+`results/ref-tinyllama/api-repro/report.json`, 3 warm-ups + 10 measured, 128 in / 64 out, temp 0, port 8093:
+
+| quantity | published | reference, current tree | ours |
+| --- | --: | --: | --: |
+| decode tok/s | **27.04** | **25.5395** | 26.40 |
+| step ms | 36.98 | 38.544 | 37.879 |
+| TTFT ms | 235.18 | **194.84** | 222.15 |
+| `npu_submissions` | — | 7190 | — |
+| temp °C | — | 74.846 - 81.307 | 66-69 |
+
+**It does not reproduce — and not for a thermal reason.** The board ran at 74.8-81.3 °C, which is the same window in
+which qwen2-05b reproduced exactly (75.769-78.538 °C, 48.863 against a published 48.78). Under identical protocol
+conditions the reference lands 5.6% below its own published decode, while being **8% faster than its publication on
+prefill** (194.84 vs 235.18 ms). One direction gained and the other lost: that is a decode-path change, not a clock
+or protocol difference.
+
+The pin-set audit above is the mechanism, and it is why this row cannot be closed by re-running anything.
+
+**Consequence for judging this row.** By the project rule parity is judged against the published cell, so 27.04
+stands as the target and we are 2.4% behind it. But the reference itself now reads 25.54 on this board, i.e. our
+26.40 is **3.4% ahead of the reference as it exists today**. Both statements are true and this file carries both,
+because "behind a published cell" and "behind the reference" have stopped meaning the same thing for this row.
+
 ## Our per-kernel decomposition
 
 `probe_decode_sites.py`, 32 steps, 22 layers, `device submit 34.84 ms`, `fused calls 89.0/step`.
