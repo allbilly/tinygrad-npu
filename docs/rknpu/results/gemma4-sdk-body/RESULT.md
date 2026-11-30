@@ -207,3 +207,27 @@ three passes - in-call dequantise ~40 ms of the 43.7, GELU 17.3, swiglu `E_52428
 91 ms, and our own `ffn_tail_native.py` is a 205-line subset whose pack alone costs 73 ms.
 
 That 643-line pipeline is the remaining 17.38 ms, and it is a port, not a switch.
+
+## Localisation: the tail's digest flip is the GELU arrangement, not the plane read
+
+Three checks, in order, on the SDK plane read:
+
+1. **Offset mapping, by arithmetic.** With the part step `pw*rows*4`, `ft_plane` computes
+   `(col/pw)*pw*rows*4 + (col%pw)/4*rows*4 + row*4 + col%4`, which is exactly the fused
+   dequantise's `(offset)*m*4 + ((j>>2)*m + row)*4 + (j&3)` for `j = col%pw`. The two readers agree
+   element for element, so the blocked read is not the divergence.
+2. **The 4x part step changed nothing.** Re-running the tail with `pw*rows*4` left
+   `logits_sha256_16` at `b5edb7d72c08614b` and the wall at +28 ms, consistent with (1).
+3. **The activation differs in rounding.** The tail computes `x / (1 + exp2(-2.302208...*(x +
+   0.044715x^3)))`; the graph lowers `up * gate.gelu(approximate="tanh")` as
+   `0.5x(1 + tanh(c(x + 0.044715x^3)))`. Over 2,000,001 points in [-12, 12] the two fp32 forms
+   differ in **940,503 elements, max |diff| 4.77e-7** (about 1 ULP at |g| = 1).
+
+**Consequence for the FFN pack plan.** The fused pack cannot be gated by
+`logits_sha256_16 == f3f19fe5f828f827`: any kernel that applies the gated activation itself rounds
+it differently from the graph's own lowering, so the digest will change by construction. The
+correct gate for that port is the project's numerics-changing one - relative-RMS logits <= 0.01
+against the control - and the tail's +28 ms wall rejection stands independently of it.
+
+The same applies to any future attempt to fold the activation into the dequantise: it is a numerics
+change, not a layout change, and the plan should stop demanding bitwise logits for it.
