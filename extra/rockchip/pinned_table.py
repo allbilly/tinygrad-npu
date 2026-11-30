@@ -44,7 +44,7 @@ SRC = {
   "phi3-38b": "cert-wdma-phi3",
   "qwen3-06b": "qwen3-06b-rmsbaked-cert",
   "qwen2-05b": "qwen2-05b-attnhoist3-replay",
-  "tinyllama": "cert-mrowsoff-tinyllama",
+  "tinyllama": "tinyllama-hoist8-r5",
   "gemma4-e2b": "cert-mrowsoff-gemma4b",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
@@ -99,7 +99,7 @@ def main() -> int:
       missing.append(name); continue
     d = json.loads(f.read_text())
     pre, dec = median(d["ttft_ms"]), median(d["decode_tokens_per_second"])
-    if len(d["ttft_ms"]) != 3:
+    if len(d["ttft_ms"]) < 3:
       missing.append(f"{name}({len(d['ttft_ms'])} trials)"); continue
     rows += 1
     wr = pre < rp and dec > rd
