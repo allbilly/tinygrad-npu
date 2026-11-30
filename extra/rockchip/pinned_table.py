@@ -42,7 +42,7 @@ REF = {
 SRC = {
   "deepseekocr-3b": "dsocr-split-clean2",
   "phi3-38b": "cert-wdma-phi3",
-  "qwen3-06b": "qwen3-06b-cert-now",
+  "qwen3-06b": "qwen3-06b-rmsbaked-cert",
   "qwen2-05b": "qwen2-05b-attnhoist3-replay",
   "tinyllama": "cert-mrowsoff-tinyllama",
   "gemma4-e2b": "cert-mrowsoff-gemma4b",

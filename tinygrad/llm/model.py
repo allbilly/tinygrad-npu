@@ -71,6 +71,25 @@ def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
   return supported is not None and supported(gateup, half)
 
 
+def _rmsnorm_native_module():
+  try:
+    from extra.rockchip.rmsnorm_native import norm, supported
+  except ImportError:
+    try:
+      from rmsnorm_native import norm, supported
+    except ImportError:
+      return None, None
+  return norm, supported
+
+
+def _rms_apply(norm, x):
+  if not RMS_NORM_NATIVE: return norm(x)
+  apply, supported = _rmsnorm_native_module()
+  w = norm.weight
+  if apply is not None and w is not None and supported(x, w): return apply(x, w, norm.eps)
+  return norm(x)
+
+
 def _swiglu2_module():
   try:
     from extra.rockchip.swiglu_native import gated2, supported2
@@ -230,6 +249,7 @@ GELU_NATIVE = True
 # attention site changes the 4th greedy token at an 8-token prompt (82579 vs 18484) despite being
 # bitwise at plan level. Ships OFF; `probe_norm_quant_in_model.py` is the two-arm reproduction.
 NORM_IN_QUANT = False
+RMS_NORM_NATIVE = True
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
 # of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
@@ -783,7 +803,7 @@ class TransformerBlock(FFNBlock):
     q = q.reshape(B, T, self.config.n_heads,    self.config.head_dim).transpose(1, 2)  # (B,H,T,Hd)
     k = k.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
     v = v.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
-    if self.config.qk_norm == self.config.head_dim: q, k = self.attn_q_norm(q), self.attn_k_norm(k)
+    if self.config.qk_norm == self.config.head_dim: q, k = _rms_apply(self.attn_q_norm, q), _rms_apply(self.attn_k_norm, k)
 
     freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos))
     q = apply_rope(q[..., :self.config.rope_dim], freqs).cat(q[..., self.config.rope_dim:], dim=-1)

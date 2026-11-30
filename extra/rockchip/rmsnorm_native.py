@@ -50,15 +50,15 @@ static void rn_part(void **ctx, int unused, int group) {
   float *out = (float *)ctx[0];
   const float *x = (const float *)ctx[1];
   const H *w = (const H *)ctx[2];
-  const float eps = *(const float *)ctx[3];
-  const int rows = *(const int *)ctx[4];
+  const float eps = EPS_;
+  const int rows = ROWS_;
   const int n = N_;
   for (int r = rows * group / THREADS; r < rows * (group + 1) / THREADS; r++)
     rn_row(n, out + (long)r * n, x + (long)r * n, w, eps);
 }
 void rnorm(void *args) {
-  void *ctx[5];
-  for (int i = 0; i < 5; i++) ctx[i] = *((void **)args + i);
+  void *ctx[3];
+  for (int i = 0; i < 3; i++) ctx[i] = *((void **)args + i);
   volatile unsigned long t[2];
   t[0] = POOL_ULL >> 32; t[1] = POOL_ULL & 0xFFFFFFFFUL;
   rn_dispatch *fp = (rn_dispatch *)((t[0] << 32) | t[1]);
@@ -73,35 +73,34 @@ def _renderer() -> ClangRenderer:
   return ClangRenderer(Target("CPU", arch=arch + ",native", renderer="CLANG"))
 
 
-def _source(n: int) -> str:
+def _source(n: int, rows: int, eps: float) -> str:
   import thread_split
-  return _POOL + _SRC.replace("N_", str(n)).replace("THREADS", str(THREADS)).replace(
-      "POOL_ULL", f"{thread_split.pool_address()}ULL")
+  return (_POOL + _SRC.replace("N_", str(n)).replace("THREADS", str(THREADS))
+          .replace("POOL_ULL", f"{thread_split.pool_address()}ULL")
+          .replace("ROWS_", str(rows)).replace("EPS_", f"{eps!r}f"))
 
 
 _PROGRAM: dict[tuple[int, int], UOp] = {}
 
 
-def _build(rows: int, n: int) -> UOp:
-  src = _source(n)
+def _build(rows: int, n: int, eps_v: float) -> UOp:
+  src = _source(n, rows, eps_v)
   out = UOp.placeholder((rows * n,), dtypes.float, 0)
   x = UOp.placeholder((rows * n,), dtypes.float, 1)
   w = UOp.placeholder((n,), dtypes.half, 2)
-  eps = UOp.placeholder((1,), dtypes.float, 3)
-  rows = UOp.placeholder((1,), dtypes.int32, 4)
   renderer = _renderer()
-  sink = UOp.sink(out, x, w, eps, rows, arg=KernelInfo(f"rmsnorm_{n}"))
-  info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3, 4))
+  sink = UOp.sink(out, x, w, arg=KernelInfo(f"rmsnorm_{n}"))
+  info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2))
   return UOp(Ops.PROGRAM, arg=info,
-             src=(sink, UOp(Ops.LINEAR, src=(out, x, w, eps, rows)),
+             src=(sink, UOp(Ops.LINEAR, src=(out, x, w)),
                   UOp(Ops.SOURCE, arg=src),
                   UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(src))))
 
 
-def _program(rows: int, n: int) -> UOp:
-  key = (rows, n)
+def _program(rows: int, n: int, eps: float) -> UOp:
+  key = (rows, n, eps)
   if (prog := _PROGRAM.get(key)) is None:
-    _PROGRAM[key] = prog = _build(rows, n)
+    _PROGRAM[key] = prog = _build(rows, n, eps)
   return prog
 
 
@@ -116,8 +115,8 @@ def norm(x: Tensor, w: Tensor, eps: float) -> Tensor:
   rows = 1
   for d in lead: rows *= d
   out = Tensor.empty(rows * n, device="CPU", dtype=dtypes.float).custom_kernel(
-      x.contiguous().reshape(rows * n), w.contiguous(), Tensor([eps], dtype=dtypes.float),
-      Tensor([rows], dtype=dtypes.int32), fxn=lambda o, a, b, c, d: _program(rows, n))[0]
+      x.contiguous().reshape(rows * n), w.contiguous(),
+      fxn=lambda o, a, b: _program(rows, n, eps))[0]
   return out.reshape(*lead, n)
 
 
