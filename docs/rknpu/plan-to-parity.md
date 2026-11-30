@@ -104,10 +104,15 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   the kernel `nh == 4`, so the generic arm writes `sc[0..3]` into a one-row array - a stack overflow
   per call, which is the segfault. The compile warning is the same defect from the other side
   (`sc[1][j]` past the end at `MAXG == 1`).
-  Two candidate fixes, both needing the same gate: (a) clamp the group in the dispatcher so
-  `nh <= H_/KVH_`, or (b) emit `MAXG = max(H_/KVH_, group)` for the geometry the pool will use.
-  Neither is safe to land without a bitwise check at dsocr's `(h, kvh, D, tok)` **and** a re-run of
-  the certified rows' attention, so it is written up rather than half-applied.
+  The fix is **not** a one-line gate, and the reason decides it: every arm of that kernel, the generic
+  one included, loads **one** `kj` for all `nh` heads of a call (`bh_kv` is computed for the whole
+  call). That is only correct when all `nh` heads share a KV head, i.e. `nh <= H_/KVH_`. So
+  `MAXG = max(H_/KVH_, group)` would silence the overflow and compute GQA arithmetic on an MHA model;
+  and clamping `nh` inside the kernel would drop heads from the output. The bound belongs where the
+  **head group is chosen**: a call may cover at most `H_/KVH_` query heads, so an MHA model must be
+  driven with `nh == 1` (more calls), not with the 4-way pool's group. That changes the split, so it
+  needs its own bitwise gate at dsocr's `(h, kvh, D, tok)` **and** a re-run of a certified row's
+  attention before the row can be certified. Written up here rather than half-applied.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
