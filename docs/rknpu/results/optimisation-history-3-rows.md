@@ -389,3 +389,20 @@ re-packs, that is the overhead this removes.
 
 This also makes the store split concrete: codex holds the *diff* for this mechanism (25 sessions), opencode holds the
 *settings* for the others.
+
+### Complete map: gemma4 mechanism -> identifier -> store -> present here
+
+| mechanism | code identifier -> env/flag | where the diff is | in our tree |
+| --- | --- | --- | --- |
+| FFN packed upload | `packed_upload` -> `ONPU_FFN_PACKED_UPLOAD` | **codex, real hunk** (`@@ -401,10 +425,13 @@`, Oct 31) | absent |
+| SDK prefill (gate/up) | `sdk_gate_up` -> `ONPU_INT8_SDK_PREFILL` | codex (placement assert) | absent |
+| SDK GELU prefill | knob `sdk_gelu_prefill`, flag `--fused-gelu-sdk-prefill` | opencode (409 rows) | absent |
+| wide tile pack | reports as `wide_tiles` -> **`RK_WIDE`** | codex (in the reference's `ops_rockchip`) | **absent** (0 files) |
+| shared projection weights | `share_projection_weights` (appears beside `cpu_mla_*` / `npu_mla_*` options) | opencode (2182 rows) | absent |
+
+Two clarifications that matter: `sdk_gate_up`/`ONPU_INT8_SDK_PREFILL` and the `sdk_gelu_prefill` knob are **different features**
+(gate/up int8 prefill vs GELU-in-SDK-prefill); and `share_projection_weights` appears in the MLA option block, so it may belong
+to the MLA family rather than being a gemma4-specific switch even though gemma4's registry sets it true.
+
+So: every gemma4 mechanism is identified, its store located, and **none is present here** - a port of five mechanisms, with
+only `FFN_PACKED_UPLOAD` available as an actual diff.
