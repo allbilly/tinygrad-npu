@@ -84,7 +84,29 @@ names it:
 segs 0.0   exec_ms 24.6   c_ms 0.0   py_ms 0.0   calls_c 0.0   calls_py 0.0   fell_back 0.0
 ```
 
-**qwen3-06b's decode builds zero replay segments.** Every one of its 113 submits per token is dispatched by the Python
+**RETRACTED: qwen2 builds zero segments here too.** Running the same `host_split.py` on qwen2-05b gives
+`segs 0.0, exec_ms 19.9, calls_c 0.0, fell_back 0.0` as well, and step 20.458 (`call` 20.184). The "6 segments / 342
+inlined calls" figure was from an older run with different flags and does not describe this harness. So replay capture
+is **not** the difference between the two rows, and the mechanism below is withdrawn (`M458`).
+
+What the two rows actually differ in:
+
+| | qwen2-05b | qwen3-06b |
+| --- | --: | --: |
+| step | 20.458 | 24.851 |
+| `call` | 20.184 | ~24.6 |
+| glue (item_prev + realize + item_new) | 0.273 | 0.255 |
+| elementwise kernel calls/token | 195 | 255 |
+| site sum | 20.771 | 24.194 |
+| step - site sum | **0.086** | **0.588** |
+
+The glue is the same in both. The residual tracks the **count of tiny elementwise kernels** (255 vs 195): 60 extra
+launches at ~5 us of Python dispatch each is the ~0.5 ms. That is the lever - fewer elementwise launches - not replay
+capture, and not a kernel body.
+
+The withdrawn text follows, retained only so the next reader does not repeat it:
+
+~~qwen3-06b's decode builds zero replay segments.~~ Every one of its 113 submits per token is dispatched by the Python
 executor, which is where the 0.6 ms goes. qwen2-05b differs: its decode builds **6 segments holding 342 inlined C
 calls**, and its residual against the site sum is **0.086 ms** - an order of magnitude smaller, with 16 fewer submits.
 

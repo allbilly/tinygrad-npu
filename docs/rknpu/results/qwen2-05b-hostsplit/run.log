@@ -1,0 +1,21 @@
+ckpt qwen2-0_5b-instruct-q8_0.gguf  prompt 128  gen 63  npu True
+phase         median ms      p10      p90
+item_prev         0.076    0.073    0.080
+embd              0.000    0.000    0.001
+call             20.184   20.093   20.284
+realize           0.021    0.019    0.023
+item_new          0.176    0.167    0.184
+step             20.458   20.367   20.568
+sum of phases (excluding step) = 20.457 ms
+replay stat        per token
+segs                     0.0
+exec_ms                 19.9
+c_ms                     0.0
+py_ms                    0.0
+arr_ms                   0.0
+calls_c                  0.0
+calls_py                 0.0
+fell_back                0.0
+
+[thread_split] compile_cached calls 71, names [('qz_row_n', 15), ('E_224_4', 7), ('E_682752_8_4', 6), ('r_224_4', 3), ('E_28672_4', 2), ('E', 2), ('rockchip_q8_embed_1_896', 2), ('E_14_32_2', 2), ('E_2_32_2_2', 2), ('E_32256_8_4', 1), ('E_384_3', 1), ('E_136192_32_2', 1)]
+[thread_split] transforms applied: {'E_28672_4': 2, 'r_128_224_4': 1, 'E_32_224_4_4': 1, 'E_14_128_32_2': 1, 'E_2_128_32_2_2': 1}
