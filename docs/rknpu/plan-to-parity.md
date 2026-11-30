@@ -65,6 +65,12 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
   peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
   closable from the host side.
+**Reproduce it:** `.venv/bin/python extra/rockchip/onpu_profiles.py gemma4-e2b` for the
+checksum-selected recipe, then `.venv/bin/python docs/rknpu/results/ref-gemma4-body/repro_body.py`
+for the 437.36 ms run. Do **not** use `run_ref.py`, which overrides the recipe. Exact commands,
+API calls and the reason the live 461.72 ms cohort differs are in
+`results/ref-gemma4-body/RESULT.md` ("Reproducing the reference's numbers").
+
 ### Gemma4: how the reference's prefill was measured (and the trap that voided the first attempt)
 
 The reference's prefill cannot be read from a Python hook: its native replay compiles C that calls
