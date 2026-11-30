@@ -191,3 +191,21 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   most; confirm a borderline miss with a repeat rather than treating high variance as a pass.
   Update `pinned_table.py` only with a qualified report. Leave failed or unverified changes
   out of the submit, attention and dequantisation paths.
+
+### TinyLlama: chaining is void, and the only route left is the per-submit wait
+
+The decode token chain is **89 sequential submits** (`tinyllama-hoist8-r5`: `decode_per_token` 89,
+336 tasks, 34.1 ms NPU/token). Per block the four projections are strictly dependent - qkv ->
+attention -> attn_output -> ffn_gateup -> ffn_down -> next block - so no two tasks are independent
+and a chain cannot reduce the count. `K_SPLIT_4096` is off for this row (nothing to merge there
+either).
+
+What remains is the handshake: 89 submits x 20.5 us = **1.82 ms of the 34.1 ms device time**, and the
+published cell came from the candidate backend, whose decode differs in exactly this - a host event
+wait (`decode_host_event_wait`), not a kernel. Halving the handshake is ~0.9 ms, 37.38 -> 36.5 ms =
+**27.4 tok/s**, which clears 27.04.
+
+So: reachable, but only by changing how a submit completes, not by any kernel. It is the one lever
+this session did not try, and it is the risky one - every submit here is a blocking ioctl and the
+board wedges on an invalid task. Gate: bitwise ids plus `logits_sha256` at the row's geometry, and
+`decode_npu_ms_per_token` must fall by ~0.9 ms while bytes/token is unchanged.
