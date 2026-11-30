@@ -87,32 +87,23 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   A hand-wrapped `RockchipInt8Linear` cannot answer it (10.83 ms of wall at that shape, 14x our
   device time: their Linear only pays off inside their captured forward). Measure it through a
   staged `~/oNPU` probe on gemma4 and the `submit_count` delta, not by calling the class directly.
-- [x] **DeepSeekOCR-3B's crash is located, and it is a dispatcher bug, not a model bug.**
-  A 4-token run now completes (`results/dsocr-recheck/`, exit 0), but the recorded launcher at the
-  cell's own geometry (**128/64, 512**) still dies in the **first forward** after loading
-  (`results/dsocr-recheck-3plus3/run.log`: 21 lines, load 48.6 s, then SIGSEGV with no trial). The
-  short run only dodged it.
-- [ ] **Fix `attn_headgroup`'s unguarded generic arm.** `extra/rockchip/attn.c` declares
-  `float sc[MAXG][CAP]` with `#define MAXG (H_ / KVH_)`, and every specialised arm is gated
-  `MAXG >= nh` - but the fallback arm is not:
-  ```c
-  } else {
-      for (int t = 0; t < nh; t++) { ... sc[t][j] = ...; }
-  ```
-  `attn_native.supported()` accepts any `heads % kv_heads == 0` and never asks whether the *pool
-  group* fits `MAXG`. DeepSeekOCR is MHA (`H_ == KVH_`, so `MAXG == 1`) while the 4-way pool hands
-  the kernel `nh == 4`, so the generic arm writes `sc[0..3]` into a one-row array - a stack overflow
-  per call, which is the segfault. The compile warning is the same defect from the other side
-  (`sc[1][j]` past the end at `MAXG == 1`).
-  The fix is **not** a one-line gate, and the reason decides it: every arm of that kernel, the generic
-  one included, loads **one** `kj` for all `nh` heads of a call (`bh_kv` is computed for the whole
-  call). That is only correct when all `nh` heads share a KV head, i.e. `nh <= H_/KVH_`. So
-  `MAXG = max(H_/KVH_, group)` would silence the overflow and compute GQA arithmetic on an MHA model;
-  and clamping `nh` inside the kernel would drop heads from the output. The bound belongs where the
-  **head group is chosen**: a call may cover at most `H_/KVH_` query heads, so an MHA model must be
-  driven with `nh == 1` (more calls), not with the 4-way pool's group. That changes the split, so it
-  needs its own bitwise gate at dsocr's `(h, kvh, D, tok)` **and** a re-run of a certified row's
-  attention before the row can be certified. Written up here rather than half-applied.
+- [x] **My OOB attribution was WRONG, and the record is corrected here.** `rockchip_attn_part`
+  already clamps the group to one KV head (`a`/`b` bounded by `h0 + H_/KVH_`), so `nh <= H_/KVH_ =
+  MAXG` holds for every call, the special arms are all gated on `MAXG >= nh`, and the compile
+  warning is a dead branch. The `sc[t][j]` overflow I recorded on the previous turns does not exist.
+- [x] **The crash is the 8-token prefill path, bisected in three runs** (`results/dsocr-tok{8,16}/`):
+
+  | prompt | path | result |
+  | --- | --- | --- |
+  | 4 | `attn_headgroup` only (`i + 7 < TOK` is false) | completes, exit 0 |
+  | 8 | first `attn_headgroup8` call | **SIGSEGV** |
+  | 16 | two 8-token blocks | **SIGSEGV** |
+
+  So the fault is inside `attn_headgroup8` (or the `for (int i = 0; i < TOK; i += 8)` blocking that
+  only it uses), not in head-group arithmetic. Next: `gdb` that function's frame at prompt 8, or
+  bisect it the same way the tree already does for arms (`RK_SKIPQK8`, `RK_QK44`, `RK_F16`) to find
+  which block writes out of bounds for this geometry. Its arrays are `sc[MAXG][8][CAP]` and, under
+  `RK_QK16`, `qh[MAXG][8][CAP]` indexed by `d < D_` - the one index not bounded by `CAP`.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
