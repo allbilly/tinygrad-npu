@@ -825,8 +825,11 @@ form), and the existing fused kernel cannot take them over as-is:
 * `v_norm` is created with `elementwise_affine=False`, so it has **no weight** at all.
 * Most importantly, the fused kernel is **not bitwise** at these row counts. Its own self-test prints
   `rows 128 n 1024: bitwise False max rel 4.35e-07`, and a direct check at the q shape (2048 rows x
-  256) differs in 343,438 of 524,288 elements. The graph's reduce order at rows > 1 is not the
-  scalar `s += v0^2+...` order the kernel emits.
+  256) differs in 343,438 of 524,288 elements. The cause is **not** the reduce order: the graph's own
+  dumped kernel (`gemma4-src3/r_128_64_4.10736c.c`) accumulates `s += v0^2+v1^2+v2^2+v3^2`
+  sequentially per row, exactly the native order. The mismatch is in the apply/rounding
+  (`sqrt`-and-divide versus the graph's reciprocal path), which still has to be isolated before any
+  fused norm can be bitwise.
 
 So the fusion first needs an f32/weightless variant **and** a reduction order that matches the
 graph's at (rows, 256); then a bitwise logits gate. No part of this shipped this turn.
