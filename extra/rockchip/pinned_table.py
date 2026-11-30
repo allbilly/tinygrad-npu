@@ -45,7 +45,7 @@ SRC = {
   "qwen3-06b": "qwen3-06b-rmsbaked-cert",
   "qwen2-05b": "qwen2-05b-attnhoist3-replay",
   "tinyllama": "tinyllama-attn-arms",      # 27.1539 at 73.0-74.8 C; V_HOIST + SOFTMAX_VEC, bitwise (M518)
-  "gemma4-e2b": "gemma4-sdkdqtile",
+  "gemma4-e2b": "gemma4-pv8",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
 }

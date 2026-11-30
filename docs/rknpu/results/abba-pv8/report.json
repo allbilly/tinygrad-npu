@@ -1,0 +1,219 @@
+{
+ "kind": "abba-in-process",
+ "which": "pv8",
+ "prompt": 128,
+ "context": 512,
+ "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf",
+ "npu_linears": 212,
+ "rounds": 3,
+ "trials": [
+  {
+   "round": 0,
+   "arm": "off",
+   "ms": 521.6253679827787,
+   "temp_c": 73.0,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 241.5549210000001
+  },
+  {
+   "round": 0,
+   "arm": "on",
+   "ms": 508.3698729868047,
+   "temp_c": 73.923,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.26944800000015
+  },
+  {
+   "round": 0,
+   "arm": "on",
+   "ms": 509.2448619834613,
+   "temp_c": 74.846,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.33914999999973
+  },
+  {
+   "round": 0,
+   "arm": "off",
+   "ms": 519.3778140237555,
+   "temp_c": 74.846,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.27790100000036
+  },
+  {
+   "round": 1,
+   "arm": "off",
+   "ms": 519.3713970074896,
+   "temp_c": 75.769,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.34935700000005
+  },
+  {
+   "round": 1,
+   "arm": "on",
+   "ms": 508.2721649960149,
+   "temp_c": 76.692,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.20469099999985
+  },
+  {
+   "round": 1,
+   "arm": "on",
+   "ms": 508.508705010172,
+   "temp_c": 76.692,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.22482799999977
+  },
+  {
+   "round": 1,
+   "arm": "off",
+   "ms": 519.1765659837984,
+   "temp_c": 76.692,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.3694810000002
+  },
+  {
+   "round": 2,
+   "arm": "off",
+   "ms": 519.1669409978203,
+   "temp_c": 77.615,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.95357299999986
+  },
+  {
+   "round": 2,
+   "arm": "on",
+   "ms": 509.43910898058675,
+   "temp_c": 77.615,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.26360700000026
+  },
+  {
+   "round": 2,
+   "arm": "on",
+   "ms": 509.54906598781236,
+   "temp_c": 78.538,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.14052800000007
+  },
+  {
+   "round": 2,
+   "arm": "off",
+   "ms": 519.8584749887232,
+   "temp_c": 78.538,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.2125690000002
+  }
+ ],
+ "off_median_ms": 519.3746055156225,
+ "on_median_ms": 508.87678349681664,
+ "on_over_off": 0.9797875716153202,
+ "device_median_ms": {
+  "off": 239.31362900000022,
+  "on": 239.24421750000002
+ },
+ "host_median_ms": {
+  "off": 280.0609765156223,
+  "on": 269.63256599681665
+ },
+ "paired_ratios": [
+  0.9775327804558801,
+  0.979040839941175,
+  0.9807153504525977
+ ],
+ "rounds_on_faster": 3,
+ "identities": {
+  "off": {
+   "n_programs": 17,
+   "n_attn_programs": 2,
+   "attn_digest": "c956cbac2cc2c751",
+   "source_digest": "089c2983c8cdab34",
+   "pack_kernels": 0,
+   "skip_qz_out_devices": [],
+   "parallel_quant": true,
+   "parallel_dequant": true,
+   "dq_vec": false,
+   "sdk_prefill": true,
+   "ffn_pack_native": false,
+   "ffn_pack_separate": false,
+   "pack_ablate": false
+  },
+  "on": {
+   "n_programs": 17,
+   "n_attn_programs": 2,
+   "attn_digest": "2844cca290e2a880",
+   "source_digest": "089c2983c8cdab34",
+   "pack_kernels": 0,
+   "skip_qz_out_devices": [],
+   "parallel_quant": true,
+   "parallel_dequant": true,
+   "dq_vec": false,
+   "sdk_prefill": true,
+   "ffn_pack_native": false,
+   "ffn_pack_separate": false,
+   "pack_ablate": false
+  }
+ },
+ "capture_ms": {
+  "off": 5924.67396100983,
+  "on": 3289.5545960054733
+ },
+ "before": {
+  "clocks": {
+   "ddr_hz": 2112000000,
+   "npu_min_hz": 1000000000,
+   "npu_cur_hz": 1000000000,
+   "cpu6_hz": 2256000,
+   "cpu6_gov": "performance"
+  },
+  "temp_c": 56.384,
+  "affinity": [
+   4,
+   5,
+   6,
+   7
+  ],
+  "pin_error": null,
+  "provenance": {
+   "head": "fcbcd372bbfb4fb43f12386266cd4c2bc9be6ab1",
+   "extra_rockchip_dirty": true,
+   "file_sha256_16": {
+    "extra/rockchip/npu_linear.py": "6af703dc835117ab",
+    "extra/rockchip/ffn_pack_native.py": "9c4ba451c4c96045",
+    "extra/rockchip/ab_fused_host.py": "ec5e22ec0d642fa6"
+   }
+  },
+  "argv": [
+   "extra/rockchip/ab_fused_host.py",
+   "--ckpt",
+   "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf",
+   "--prompt",
+   "128",
+   "--which",
+   "pv8",
+   "--rounds",
+   "3"
+  ]
+ },
+ "after": {
+  "clocks": {
+   "ddr_hz": 2112000000,
+   "npu_min_hz": 1000000000,
+   "npu_cur_hz": 1000000000,
+   "cpu6_hz": 2256000,
+   "cpu6_gov": "performance"
+  },
+  "temp_c": 78.538
+ }
+}

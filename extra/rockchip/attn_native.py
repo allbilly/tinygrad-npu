@@ -74,6 +74,10 @@ QK44 = False
 ATTN8_PHASE = None
 # Prefill PV hoisted across the 8 queries: bitwise, one V load per key per 4-lane block.
 PVHOIST8 = True
+#: Hoisted PV with eight d-lanes per pass instead of four: half the passes over the score array and
+#: V, 16 accumulators. Bitwise (each lane still sums j ascending; model logits 262144/262144).
+#: Measured with the per-arm ABBA: 519.37 -> 508.88 ms, 0.9798x, 3/3 rounds, host -10.43 ms.
+PVH8_D8 = True
 # Attribution only: 1 skips the whole decode attention call (attn_headgroup).
 NOATTND = False
 # Decode PV hoisted across a 4-head group: bitwise, one V load per key per 4-lane block.
@@ -206,6 +210,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_SKIPSM8", "1" if ATTN8_PHASE == "sm" else "0")
   body = body.replace("RK_SKIPPV8", "1" if ATTN8_PHASE == "pv" else "0")
   body = body.replace("RK_PVHOIST8", "1" if PVHOIST8 else "0")
+  body = body.replace("RK_PVH8D8", "1" if PVH8_D8 else "0")
   body = body.replace("RK_QK16", "1" if QK16 else "0")
   body = body.replace("RK_QK2", "1" if QK2 else "0")
   body = body.replace("RK_VHOIST2", "1" if V_HOIST2 else "0")

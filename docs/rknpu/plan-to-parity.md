@@ -658,10 +658,11 @@ are then read back twice (GELU, quantise).
 
 ## Gemma4 to 437.36: the current plan
 
-**Target 437.36 ms; certified 519.03 ms; gap 81.67 ms** (519.03 / 518.74 / 519.25, device 229.7,
-decode 11.357, 73.9-77.6 C, `results/gemma4-sdkdqtile`). The reference's own request on this board
-is 437.36 ms at 379 submits and 238.70 ms of device time. (555.60 -> 546.16 was the standard-body
-cell; 546.16 -> 519.03 is the tiled dequantise, which re-enabled the SDK body's 39.4 ms device win.)
+**Target 437.36 ms; certified 513.87 ms; gap 76.51 ms** (513.36 / 513.87 / 526.87, device 238.0,
+decode 11.380, 73.9-77.6 C, `results/gemma4-pv8`). The reference's own request on this board is
+437.36 ms at 379 submits and 238.70 ms of device time. The trajectory this session: 555.60 standard
+body -> 546.16 (SDK host penalty removed) -> 519.03 (tiled blocked dequantise, SDK body re-enabled)
+-> 513.87 (PV eight-lane hoist).
 
 ### Blocker: the in-process A/B measured the same program twice
 
@@ -759,17 +760,20 @@ quantise ~22. The largest single class gap is attention, not the FFN.
 
 ### The certified result, and what is left
 
-**`gemma4-sdkdqtile`: 519.03 ms** (519.03 / 518.74 / 519.25), decode 11.357 tok/s, 297 submits,
-229.7 ms device, 73.9-77.6 C, DDR 2112 / CPU6 2256000 pinned, spread 0.1 %. Shipped: `SDK_PREFILL=True`
-plus `DQ_TILE=True`, which recovers 24.3 ms of the SDK host penalty (ABBA) for a certified -27.1 ms
-against the 546.16 standard-body cell. Logits 262144/262144 bitwise against the SDK row-major arm.
+**`gemma4-pv8`: 513.87 ms** (513.36 / 513.87 / 526.87), decode 11.380 tok/s, 297 submits, 238.0 ms
+device, 73.9-77.6 C, clocks zero drift, spread 2.6 % (one 526.87 trial; the other two are 513.4/513.9).
+Shipped: `PVH8_D8=True`, the hoisted PV in eight d-lanes per pass instead of four. ABBA: 519.37 ->
+508.88 ms, 0.9798x, 3/3 rounds, host -10.43 ms, device unchanged, spreads 0.3/0.5 %; model logits
+262144/262144 bitwise. The certified gain is 5.16 ms because one trial is slow; the paired A/B is the
+comparison and it is 10.4 ms.
 
-**Attention is 68.9 ms in model and at the hardware floor.** `NOATTN8` (whole prefill attention
-stubbed) saves 68.9 ms, 3/3 rounds, 0.2/0.7 % spreads. Phase stubs inside the kernel: QK 20.6 ms,
-softmax 6.4 ms, PV 0.7 ms. The kernel's arithmetic is ~4.7 GFLOP (2 x 128^2/2 x 16 heads x 256 dim x
-35 blocks), so 69 ms is **~68 GFLOP/s on four A76 cores**, i.e. compute peak. The reference's 11 ms
-for the same shape would be 427 GFLOP/s and cannot be the same computation; its component profile is
-the known-inflating cohort, so it is not a budget (M482).
+**Attention: the 41 ms the phase stubs missed was the hoisted PV.** `NOATTN8` saves 68.9 ms (3/3).
+The phase stubs read QK 20.6, softmax 6.4, **PV 0.7**, which was impossible, and the reason is that
+`RK_SKIPPV8` guards the per-query PV block, which `PVHOIST8` already bypasses: the active PV is the
+hoisted loop after it. That loop walked the score array and V once per 4-wide `d0` block, i.e. 64
+passes. `PVH8_D8` does eight lanes per pass (16 accumulators, still bitwise) and is the shipped
+-10.4 ms. The kernel's arithmetic is ~4.7 GFLOP, so 68.9 ms is ~68 GFLOP/s of the A76's ~144
+GFLOP/s fp32, i.e. 47 %, not peak; the reference's 11 ms is still not credible for this work.
 
 **`QK16` is rejected on numerics.** fp16 QK accumulation saves 2.3 ms (544.50 -> 542.18, 0.9957x,
 3/3), but its logits gate fails: relative RMS **0.0607** against the <= 0.01 bar (262144/262144 differ,

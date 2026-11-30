@@ -681,9 +681,36 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
     }
   }
 #if RK_PVHOIST8
-  /* PV hoisted across the eight queries: one V load and one widen per key per 4-lane block instead of
+  /* PV hoisted across the eight queries: one V load and one widen per key per lane block instead of
      eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.
      Measured: PV was 46.2 ms of this kernel's 69.5 ms exposed (M419). */
+#if RK_PVH8D8
+  /* Eight d-lanes per pass: half the passes over the score array and V, 16 accumulators (fits the 32
+     SIMD registers). Every lane still sums j ascending with the same p*vv product, so bitwise. */
+  for (int t = 0; t < nh; t++) {
+    for (int d0 = 0; d0 < D_; d0 += 8) {
+      F4 a0[8], a1[8];
+      for (int qi = 0; qi < 8; qi++) { a0[qi] = (F4){0, 0, 0, 0}; a1[qi] = (F4){0, 0, 0, 0}; }
+      for (int j = 0; j <= (pos + i + 7); j++) {
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 vv0 = __builtin_convertvector(*(const H4 *)(vj), F4);
+        const F4 vv1 = __builtin_convertvector(*(const H4 *)(vj + 4), F4);
+        for (int qi = 0; qi < 8; qi++) {
+          if (j > pos + i + qi) continue;   /* later queries have a larger causal bound */
+          const float p = sc[t][qi][j];
+          const F4 pv = (F4){p, p, p, p};
+          a0[qi] = a0[qi] + pv * vv0;
+          a1[qi] = a1[qi] + pv * vv1;
+        }
+      }
+      for (int qi = 0; qi < 8; qi++) {
+        float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0;
+        *(F4 *)(oi) = a0[qi];
+        *(F4 *)(oi + 4) = a1[qi];
+      }
+    }
+  }
+#else
   for (int t = 0; t < nh; t++) {
     for (int d0 = 0; d0 < D_; d0 += 4) {
       F4 a[8];
@@ -701,6 +728,7 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
         *(F4 *)(out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0) = a[qi];
     }
   }
+#endif
 #endif
 }
 
