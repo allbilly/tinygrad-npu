@@ -94,7 +94,11 @@ typedef int sw_dispatch(sw_fn *, void **, int);
 
 def _build(out: UOp, x: UOp, rows: int, half: int) -> UOp:
     name = f"rockchip_swiglu_{rows}_{half}"
-    addr = _pool_addr() if rows >= THREADS else None
+    # Always take the pool: the `rows < THREADS` arm below splits the float4 lane loop, which is the
+    # decode case (rows == 1). Gating on `rows >= THREADS` disabled the pool exactly when that arm was
+    # needed, so decode ran the whole 2*half serial: measured 23.1 us/call at half=4864 over 24 layers
+    # in the qwen2-05b decode census, against the lane-split arm the code already contains.
+    addr = _pool_addr()
     if addr is None:
         body = _MATH + f"""
 void {name}(void *args) {{
@@ -109,7 +113,7 @@ void {name}(void *args) {{
         # disjoint slice of `half/4` and every element's arithmetic is untouched, so it is bitwise.
         nvec = max(1, half // 4)
         loop = (f"  for (int j = {nvec} * group / {THREADS}; j < {nvec} * (group + 1) / {THREADS}; j++)\n"
-                f"    sw_row_range(0, {half}, out, in, j * 4, (j + 1) * 4);"
+                f"    sw_row_range(0, {half}, out, in, j, j + 1);"
                 if rows < THREADS else
                 f"  for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)\n"
                 f"    sw_row(row, {half}, out, in);")

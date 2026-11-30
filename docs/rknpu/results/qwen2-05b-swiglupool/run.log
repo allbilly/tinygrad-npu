@@ -1,0 +1,30 @@
+one decode step: wall 25.55 ms (39.14 tok/s)
+  device submit 18.05 ms  busy 17.62 ms  fused calls 97.0/step
+  fused-call host: quant 0.18  deq 0.28  syncs 0.19
+
+kernel                                         ms/step   calls
+rockchip_linear_1_9728_896                       7.289   24.00
+rockchip_linear_1_896_4096                       4.535   24.00
+rockchip_linear_1_151936_896                     4.398    1.00
+rockchip_linear_1_1152_896                       1.332   24.00
+rockchip_linear_1_896_896                        1.187   24.00
+rockchip_attn_1_512                              0.550   24.00
+E[90m_[0m[31m224[0m[90m_[0m[33m4[0m      0.205   74.00
+rockchip_swiglu_1_4864                           0.165   24.00
+rockchip_logits_argmax_7_151936                  0.135    1.00
+r[90m_[0m[31m224[0m[90m_[0m[33m4[0m      0.042   49.00
+E[90m_[0m[31m14[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m     0.028   24.00
+E[90m_[0m[31m2[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m[90m_[0m[33m2[0m     0.011   24.00
+rockchip_q8_embed_1_896                          0.002    1.00
+E                                                0.001   24.00
+TOTAL sites                                     19.881   outside  5.667
+
+call order from the decode segment (index 364 of 708):
+  0:rockchip_linear_1_151936_896 1:rockchip_logits_argmax_7_151936 2:rockchip_q8_embed_1_896 3:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 4:r[90m_[0m[31m224[0m[90m_[0m[33m4[0m 5:E 6:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 7:rockchip_linear_1_1152_896
+  8:E[90m_[0m[31m14[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m 9:E[90m_[0m[31m2[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m[90m_[0m[33m2[0m 10:rockchip_attn_1_512 11:rockchip_linear_1_896_896 12:r[90m_[0m[31m224[0m[90m_[0m[33m4[0m 13:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 14:rockchip_linear_1_9728_896 15:rockchip_swiglu_1_4864
+  16:rockchip_linear_1_896_4096 17:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 18:r[90m_[0m[31m224[0m[90m_[0m[33m4[0m 19:E 20:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 21:rockchip_linear_1_1152_896 22:E[90m_[0m[31m14[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m 23:E[90m_[0m[31m2[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m[90m_[0m[33m2[0m
+  24:rockchip_attn_1_512 25:rockchip_linear_1_896_896 26:r[90m_[0m[31m224[0m[90m_[0m[33m4[0m 27:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 28:rockchip_linear_1_9728_896 29:rockchip_swiglu_1_4864 30:rockchip_linear_1_896_4096 31:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m
+  32:r[90m_[0m[31m224[0m[90m_[0m[33m4[0m 33:E 34:E[90m_[0m[31m224[0m[90m_[0m[33m4[0m 35:rockchip_linear_1_1152_896 36:E[90m_[0m[31m14[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m 37:E[90m_[0m[31m2[0m[90m_[0m[31m32[0m[90m_[0m[33m2[0m[90m_[0m[33m2[0m 38:rockchip_attn_1_512 39:rockchip_linear_1_896_896
+
+[thread_split] compile_cached calls 85, names [('qz_row_n', 20), ('E_224_4', 8), ('E_682752_8_4', 6), ('E_28672_4', 4), ('r_224_4', 4), ('rockchip_q8_embed_128_896', 2), ('r_128_224_4', 2), ('E', 2), ('E_32_224_4_4', 2), ('E_14_128_32_2', 2), ('E_2_128_32_2_2', 2), ('rockchip_q8_embed_1_896', 2)]
+[thread_split] transforms applied: {'E_28672_4': 4, 'r_128_224_4': 2, 'E_32_224_4_4': 2, 'E_14_128_32_2': 2, 'E_2_128_32_2_2': 2}
