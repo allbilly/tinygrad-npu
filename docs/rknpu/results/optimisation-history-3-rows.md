@@ -156,3 +156,19 @@ Two things follow for dsocr:
 2. The **gate is the hard part**, and it is not the PPL ratio we have been using: a *passing* PPL ratio (0.96179) did not
    rescue a failed relative-RMS logit limit. So dsocr's expert work must be gated on logits (relative RMS <= 0.01), not on
    PPL alone - a stricter bar than the qk-norm fusion needed.
+
+### The gemma4 "SDK prefill selection" is a layout, not a switch (checked)
+
+`grep -i sdk` over `extra/rockchip/npu_linear.py` and `tinygrad/llm/model.py` returns **nothing** - no `SDK_PREFILL`, no
+`sdk_prefill`, no per-shape selector. All 55 calls of `rockchip_linear_128_12288_1536` take our ported INT8 path and there is
+no second path to select.
+
+The reference's own numbers rule out the vendor runtime as the meaning: its int8 API is **2.7x slower** than our fused task
+for the same matmul (0.79 vs 0.29 ms device, M413). Its log describes the lever as an *"SDK-derived INT8 prefill layout ...
+measured as a complete projection pipeline ... its 64/3072/2048 case is 9.7% faster than the current control"* - a **packing
+and layout**, not a switch.
+
+So the -7.29% is not available by flipping a selector; it is a new prefill layout for the projection family, which is an
+implementation with its own bitwise gate. That reclassifies the cheapest gemma4 lever from "selection" to "build", and the
+first step is therefore to read what the SDK layout does differently from ours at `(m=128, n=12288, k=1536)`, not to look
+for a flag.
