@@ -68,6 +68,23 @@ stands as the target and we are 2.4% behind it. But the reference itself now rea
 26.40 is **3.4% ahead of the reference as it exists today**. Both statements are true and this file carries both,
 because "behind a published cell" and "behind the reference" have stopped meaning the same thing for this row.
 
+## History dig: the epoch is not recoverable either
+
+Searched both stores for the 17 decode-path files, by content hash and by path:
+
+| search | result |
+| --- | --- |
+| codex sessions containing the pinned hash `2364a9582dce67b6` | **8** (Oct 30 - Nov 1, the publication window) |
+| ... of those, containing a patch or source dump | **0** — all prose/manifest references |
+| codex sessions with a `*** Update/Add File` patch for `rockchip_decode.py` | 2 (Oct 23, Nov 1) — neither reproduces the pin |
+| opencode storage hits for `rockchip_decode.py` | **0** |
+| `~/tinygrad` commits dated after the publication that "preserve … source snapshot" | 3 (Nov 13) — snapshot is *later*, 0 of 32 pins match |
+| recoverable from any git ref, binary-hashed | **15 of 32**; the other **17** are the decode path |
+
+So the source that produced 27.04 exists nowhere: not in the current tree, not in git (any ref, including the Nov 13
+freeze snapshots), not in the codex sessions, not in the opencode store. The published decode number cannot be
+reproduced, and it cannot be reconstructed either.
+
 ## Our per-kernel decomposition
 
 `probe_decode_sites.py`, 32 steps, 22 layers, `device submit 34.84 ms`, `fused calls 89.0/step`.
