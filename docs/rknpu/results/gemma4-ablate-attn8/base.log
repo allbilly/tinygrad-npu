@@ -1,0 +1,17 @@
+fused 50 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 53.8s, 212 linears, prompt synthetic
+  warmup 1/1 prefill 16.1s 297 submits 0.3s in npu
+{"event": "first_token", "index": 0, "first_token_ms": 16123.59422800364}
+  warmup 1/1 done decode 0.89 tok/s (9.0s) 282.0 submits/token 891.0 tasks/token npu 78.3 ms/token
+{"event": "run", "index": 0, "first_token_ms": 16123.59422800364, "decode_tps": 0.8898535576747745, "prefill_submits": 297, "decode_submits": 2256}
+  warmup 1/1 thermal start 67.5 C -> end 69.3 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  trial 1/1 prefill 5.3s 297 submits 0.3s in npu
+{"event": "first_token", "index": 1, "first_token_ms": 5326.111483009299}
+  trial 1/1 done decode 11.40 tok/s (0.7s) 282.0 submits/token 891.0 tasks/token npu 78.5 ms/token
+{"event": "run", "index": 1, "first_token_ms": 5326.111483009299, "decode_tps": 11.403489762335564, "prefill_submits": 297, "decode_submits": 2256}
+  trial 1/1 thermal start 69.3 C -> end 70.2 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  wrote report: 1/1 trials, median ttft 5326 ms decode 11.40 tok/s
+{"name": "g4-base", "median_ttft_ms": 5326.11, "median_decode_tokens_per_second": 11.4035}
+
+[thread_split] compile_cached calls 386, names [('E_64_4', 72), ('E_128_64_4', 70), ('qz_row_n', 62), ('E_512_3', 14), ('E_1170432_8_4', 10), ('E_32_512_3_4', 10), ('r_128_384_4', 6), ('r_384_4', 6), ('rockchip_argmax_1_262144', 5), ('E_1536_128_8_4', 4), ('E_65536_4', 4), ('r_8_128_64_4', 4)]
+[thread_split] transforms applied: {'E_65536_4': 4, 'E_128_48_32_4_4': 2, 'E_65536_3': 2, 'E_32_35_8_8_4_4': 2, 'r_128_384_4': 6, 'E_32_512_3_4': 10, 'r_8_128_64_4': 4, 'E_8192_4': 3, 'r_8_128_128_4': 4, 'E_524288_3': 2}

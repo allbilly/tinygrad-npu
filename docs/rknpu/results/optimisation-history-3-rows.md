@@ -85,3 +85,15 @@ instrument last printed. The crash and the performance lever are in different pl
 | deepseekocr-3b | "argmax segfault, unverified" | **98.8% of prefill / 87.2% of decode is grouped expert matmuls** |
 
 None of the three needs a new theory. Each has a named component, a measured size, and - for gemma4 - a documented fix.
+
+### gemma4: the prefill attention is confirmed exposed (measured)
+
+| arm | TTFT ms | decode tok/s |
+| --- | --: | --: |
+| base | 5326.11 | 11.40 |
+| `noattn8` (prefill attention skipped) | 5274.23 | 11.72 |
+| **delta** | **51.88** | +2.8% |
+
+51.88 ms is 91% of the site counter's 57.07 ms and **86% of the 60.4 ms gap** - so `attn_headgroup8` at
+`(H=16, KVH=4, D=256)` with m=128 is the gemma4 lever, validated by ablation rather than assumed from the site table.
+The absolute TTFT is a cold first trial (compile included); the delta is the measurement.
