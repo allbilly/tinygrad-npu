@@ -97,3 +97,21 @@ None of the three needs a new theory. Each has a named component, a measured siz
 51.88 ms is 91% of the site counter's 57.07 ms and **86% of the 60.4 ms gap** - so `attn_headgroup8` at
 `(H=16, KVH=4, D=256)` with m=128 is the gemma4 lever, validated by ablation rather than assumed from the site table.
 The absolute TTFT is a cold first trial (compile included); the delta is the measurement.
+
+## Caveat that governs both remaining rows: the profiles are diagnostic cohorts, not the cells
+
+Summing the reference's own recorded components for gemma4:
+
+```
+GELU 210.96 + CPU attention 132.94 + quantisation 118.47 + NPU projections 187.49 = 649.86 ms
+published prefill cell = 479.08 ms      our prefill = 539.5 ms
+```
+
+The profile is **larger than the cell it is supposed to explain**, and the artifact says why: *"These are instrumented
+diagnostic costs; selected performance rows remain unchanged."* For DeepSeekOCR the same sentence appears in the same
+shape: *"one-request diagnostic kernel timings after three full warmups, not new throughput rows."*
+
+So the history supplies the **shape** of the work (experts dominate DeepSeekOCR; CPU components dominate gemma4's diagnostic),
+but it must not be used as a budget for the published cells - its totals contradict them. The only valid budget is a
+measurement of our own tree against our own certified cell, which is why `prefill_sites.py` (GELU 17.41) and the `noattn8`
+ablation (51.88 ms) supersede the reference's 210.96 / 132.94 for this purpose.
