@@ -252,3 +252,19 @@ maps onto gemma4's 55-call `linear_128_12288_1536` site.
 So of the levers the record names, the decode ones (narrow CBUF, event waits) are either already matched or unimplemented-but-
 small, and the prefill one (SDK packing) is the only large, unexploited gain - which is consistent with gemma4 being the row
 whose gap sits in prefill.
+
+### Corrected scope of the SDK packing port: four pieces, in generated code (M490)
+
+`qz_row_n(` appears **only at its definition** (`npu_linear.py:511`); it is called by name (`qzfn = "qz_row_n"`, line 669)
+from a **generated** row loop, so `r` and `rows` live in emitted C. That makes the port four coupled pieces, not three:
+
+| # | piece | why it matters |
+| --: | --- | --- |
+| 1 | `qz_row_n` signature: add `r`, `rows` | the store index needs both |
+| 2 | the **generated** caller loop: pass `r` (and bake or pass `rows`) | there is no static call site to edit |
+| 3 | store: `o[i]` -> `o[((i/16)*rows + r)*16 + i%16]` | the packing itself |
+| 4 | **padding tail**: `for (int i = depth; i < k; i++) o[i] = 0;` | under the new layout these offsets belong to *other rows*, so an unported tail silently corrupts neighbours' activations |
+
+plus the prefill lhs descriptor -> `(k/16, rows, 16)`. Five changes, all of which must agree; four of them are in generated
+source. That is the concrete reason this is not a one-commit, low-risk edit, and why it needs a session with room to run the
+byte-permutation and logits gates.
