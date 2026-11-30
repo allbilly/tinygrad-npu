@@ -117,6 +117,10 @@ def setter(which: str):
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = on, False
         elif which == "packablate":
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, on
+        elif which == "dqbo":
+            # TIMING DIAGNOSTIC ONLY: the dequantise writes in the DPU order, so the on arm's model
+            # output is garbage. It bounds what the blocked-activation port can win.
+            NL.SDK_PREFILL, NL.PARALLEL_DEQUANT, NL.DQ_TILE, NL.DQ_BLOCKED_OUT = True, True, True, on
         elif which == "dqtile":
             # Both arms use the SDK body and the serial dequantise; the switch is the tiled blocked
             # read. This is the candidate for the 49 ms host penalty the SDK body pays.
@@ -211,7 +215,7 @@ def main() -> int:
     ap.add_argument("--prompt", type=int, default=128)
     ap.add_argument("--context", type=int, default=512)
     ap.add_argument("--which", choices=("none", "quant", "dequant", "dqvec", "sdk", "pack", "packablate",
-                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile"),
+                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo"),
                     default="none",
                     help="switch to toggle. `none` builds two identical captures as the fairness control.")
     ap.add_argument("--ckpt", default=CKPT)
@@ -268,9 +272,9 @@ def main() -> int:
         if off.identity["pack_kernels"] <= 0 or on.identity["pack_kernels"] != 0:
             raise SystemExit(f"ablation did not replace the pack: off={off.identity['pack_kernels']} "
                              f"on={on.identity['pack_kernels']}")
-    elif args.which == "dqtile":
+    elif args.which in ("dqtile", "dqbo"):
         if off.identity["source_digest"] == on.identity["source_digest"]:
-            raise SystemExit("dqtile did not change the fused source")
+            raise SystemExit(f"{args.which} did not change the fused source")
     elif args.which in ("noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16"):
         if off.identity["attn_digest"] == on.identity["attn_digest"]:
             raise SystemExit("noattn8 did not change the attention source")

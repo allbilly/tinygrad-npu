@@ -1,0 +1,182 @@
+{
+ "kind": "abba-in-process",
+ "which": "dqbo",
+ "prompt": 128,
+ "context": 512,
+ "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf",
+ "npu_linears": 212,
+ "rounds": 2,
+ "trials": [
+  {
+   "round": 0,
+   "arm": "off",
+   "ms": 522.6628119999077,
+   "temp_c": 74.846,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 243.2022250000001
+  },
+  {
+   "round": 0,
+   "arm": "on",
+   "ms": 524.9272840155754,
+   "temp_c": 74.846,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.400862
+  },
+  {
+   "round": 0,
+   "arm": "on",
+   "ms": 527.6490820106119,
+   "temp_c": 75.769,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 239.14898300000021
+  },
+  {
+   "round": 0,
+   "arm": "off",
+   "ms": 517.8777909895871,
+   "temp_c": 76.692,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.37694799999997
+  },
+  {
+   "round": 1,
+   "arm": "off",
+   "ms": 517.8681670222431,
+   "temp_c": 76.692,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.64820099999972
+  },
+  {
+   "round": 1,
+   "arm": "on",
+   "ms": 523.8597969873808,
+   "temp_c": 77.615,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.11738000000025
+  },
+  {
+   "round": 1,
+   "arm": "on",
+   "ms": 529.5641400152817,
+   "temp_c": 77.615,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 240.47311700000006
+  },
+  {
+   "round": 1,
+   "arm": "off",
+   "ms": 518.3123690076172,
+   "temp_c": 78.538,
+   "submits": 297,
+   "tasks": 1302,
+   "device_ms": 238.32913399999978
+  }
+ ],
+ "off_median_ms": 518.0950799986022,
+ "on_median_ms": 526.2881830130937,
+ "on_over_off": 1.0158138985116663,
+ "device_median_ms": {
+  "off": 238.51257449999986,
+  "on": 238.77492250000012
+ },
+ "host_median_ms": {
+  "off": 279.5825054986023,
+  "on": 287.51326051309354
+ },
+ "paired_ratios": [
+  1.0115668365099002,
+  1.0166413094757314
+ ],
+ "rounds_on_faster": 0,
+ "identities": {
+  "off": {
+   "n_programs": 17,
+   "n_attn_programs": 2,
+   "attn_digest": "92768d164a23ca4d",
+   "source_digest": "800f24514972aac8",
+   "pack_kernels": 0,
+   "skip_qz_out_devices": [],
+   "parallel_quant": true,
+   "parallel_dequant": true,
+   "dq_vec": false,
+   "sdk_prefill": true,
+   "ffn_pack_native": false,
+   "ffn_pack_separate": false,
+   "pack_ablate": false
+  },
+  "on": {
+   "n_programs": 17,
+   "n_attn_programs": 2,
+   "attn_digest": "92768d164a23ca4d",
+   "source_digest": "2d12b6970f161225",
+   "pack_kernels": 0,
+   "skip_qz_out_devices": [],
+   "parallel_quant": true,
+   "parallel_dequant": true,
+   "dq_vec": false,
+   "sdk_prefill": true,
+   "ffn_pack_native": false,
+   "ffn_pack_separate": false,
+   "pack_ablate": false
+  }
+ },
+ "capture_ms": {
+  "off": 6060.950529004913,
+  "on": 3282.412062981166
+ },
+ "before": {
+  "clocks": {
+   "ddr_hz": 2112000000,
+   "npu_min_hz": 1000000000,
+   "npu_cur_hz": 1000000000,
+   "cpu6_hz": 2256000,
+   "cpu6_gov": "performance"
+  },
+  "temp_c": 57.307,
+  "affinity": [
+   4,
+   5,
+   6,
+   7
+  ],
+  "pin_error": null,
+  "provenance": {
+   "head": "2a8f0810d307c9e4af3e9ef01f21583ed9d1ce3c",
+   "extra_rockchip_dirty": true,
+   "file_sha256_16": {
+    "extra/rockchip/npu_linear.py": "6af703dc835117ab",
+    "extra/rockchip/ffn_pack_native.py": "9c4ba451c4c96045",
+    "extra/rockchip/ab_fused_host.py": "301b2369f2f1745b"
+   }
+  },
+  "argv": [
+   "extra/rockchip/ab_fused_host.py",
+   "--ckpt",
+   "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf",
+   "--prompt",
+   "128",
+   "--which",
+   "dqbo",
+   "--rounds",
+   "2"
+  ]
+ },
+ "after": {
+  "clocks": {
+   "ddr_hz": 2112000000,
+   "npu_min_hz": 1000000000,
+   "npu_cur_hz": 1000000000,
+   "cpu6_hz": 2256000,
+   "cpu6_gov": "performance"
+  },
+  "temp_c": 78.538
+ }
+}

@@ -778,12 +778,26 @@ though the current cell's spread is 0.24 ms.
 
 **The 519 ms split** (`prefill_split.py`, current shipped config): wall 512.46, submit 235.03,
 dequantise **63.63** (was 110.30 row-major; the tiling recovered ~47), residual 171.59, quantise 21.64,
-sync 20.56. The leftover blocked-read penalty is 19 ms against the row-major body (63.6 vs 44.7), and
-it is the **output transpose**: the blocked read is now L1-resident, but the row-major fp32 write is
-strided. Removing it requires keeping the FFN activation in the DPU layout end-to-end through the
-GELU and the down quantise. That is the next structural step; attention (69 ms) is the largest
-residual item and is not at peak (68 GFLOP/s of ~144 GFLOP/s of A76 fp32), but the phase stubs only
-account for 28 ms of it, so its remaining 41 ms needs a profile, not another arm.
+sync 20.56.
+
+**The blocked-activation end-to-end FFN port is refuted by measurement.** Its premise was that the
+remaining 19 ms (63.6 vs 44.7) is the row-major fp32 *write* being strided, so writing in the DPU
+`(col/4, m, 4)` order would make both sides sequential. `DQ_BLOCKED_OUT` does exactly that as a
+timing-only diagnostic (numerics invalid, same access volume downstream):
+
+| arm (both SDK on, pooled, tiled) | wall | host | device |
+| --- | --: | --: | --: |
+| row-major fp32 write (shipped) | 518.10 | 279.58 | 238.51 |
+| DPU-order fp32 write | 526.29 | 287.51 | 238.77 |
+
+1.0158x, 0/2 rounds, host **+7.9 ms**. Writing blocked makes both the read and the write 16 B per
+2 KB, so each tile touches twice the lines and the write-allocate costs more; the sequential write is
+the cheap side. The 19 ms is therefore the blocked **read**, inherent to the DPU output order, and a
+consumer-side blocked quantise would add its own gather on top. Do not port it.
+
+The next lever is the 41 ms of the attention kernel that the phase stubs do not account for (QK 20.6,
+softmax 6.4, PV 0.7 of a 69 ms total). It needs a profile of the kernel, not another arm; at 68
+GFLOP/s it is ~47 % of the A76 fp32 peak, so there is headroom.
 
 **The pack remains the only structural FFN idea and it loses** (see above). A single-pass, pooled
 version would at best recover ~25 ms against the ~60 it removes, because the graph's GELU is already

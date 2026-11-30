@@ -782,6 +782,11 @@ DQ_VEC = False
 #: Measured (ABBA, SDK on in both arms, pooled): 552.43 -> 528.14 ms, 0.9560x, 3/3 rounds, host
 #: -24.55 ms, device unchanged; `check_sdk_linear.py` BITWISE and model logits 262144/262144.
 DQ_TILE = True
+#: TIMING DIAGNOSTIC ONLY (numerics invalid): the dequantise writes fp32 in the DPU `(col/4, m, 4)`
+#: order, so the read and write use the same tiled index and neither is a transpose. The GELU and the
+#: down quantise still read that buffer row-major, so their access volume is unchanged; the wall delta
+#: is the dequantise's transpose floor. Do not enable for a result.
+DQ_BLOCKED_OUT = False
 
 
 def _pool_addr():
@@ -1003,12 +1008,13 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     for (int j0 = 0; j0 < {width}; j0 += 32) {{
     for (int rr = 0; rr < 32; rr++) {{
       const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)(j0 >> 2)*{key.m}*4 + (long)(row0 + rr)*4;
-      float *dst = dout + (long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0;
+      float *dst = {'(dout + (long)g*%d*%d + (long)((%d) >> 2)*%d*4 + (long)(j0 >> 2)*%d*4 + (long)(row0 + rr)*4)' % (key.m, key.n, dst_col + offset, key.m, key.m) if DQ_BLOCKED_OUT else 'dout + (long)(g*%d+row0+rr)*%d + %d + j0' % (key.m, key.n, dst_col + offset)};
       float a = dscales[g*{key.m} + row0 + rr];
       for (int jj = 0; jj < 32; jj += 4) {{
         const int *s = src + (long)(jj >> 2)*{key.m}*4;
+        float *d = {'dst + (long)(jj >> 2)*%d*4' % key.m if DQ_BLOCKED_OUT else 'dst'};
         for (int k = 0; k < 4; k++)
-          dst[jj+k] = (float)s[k] * a * dw[{wcol + offset} + j0 + jj + k]{(f" + rs[(long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj + k]" if key.residual else "")};
+          d[{'k' if DQ_BLOCKED_OUT else 'jj+k'}] = (float)s[k] * a * dw[{wcol + offset} + j0 + jj + k]{(f" + rs[(long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj + k]" if key.residual else "")};
       }}
     }}
     }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
