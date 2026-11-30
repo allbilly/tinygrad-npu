@@ -1437,6 +1437,11 @@ _SHAPE_IDS: dict[tuple[int, int], int] = {
     # Qwen3.5-0.8B: hidden 1024, ffn 3584
     (24384, 1024): 8, (7168, 1024): 9, (8224, 1024): 10, (1024, 3584): 11,
     (1024, 2048): 12, (5120, 1024): 13, (4480, 1024): 14,
+    # Gemma4-E2B prefill families, measurement only: no other model uses these ids in one run.
+    # hw lands at [16+id] and calls at [56+id]; ids are capped at 22 because a submit-wall
+    # write for id i lands at [24+i], which collides with [16+j] for j = i+8.
+    (12288, 1536): 15, (1536, 4096): 16, (1536, 2048): 17, (1536, 512): 18,
+    (24384, 1536): 19, (2048, 1536): 20, (2560, 1536): 21, (5120, 1536): 22,
 }
 
 _SPLIT_PROBE_TILES: dict[tuple[int, int], tuple[Tensor, Tensor]] = {}

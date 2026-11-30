@@ -44,19 +44,10 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
 
 ## 2. Gemma4: find the exposed prefill cost
 
-- [ ] Split **both** warmed engines by blocking submit, host packing/quantisation, sync,
-  dequantisation, CPU attention/activation, and residual. Use `prefill_split.py` and
-  `prefill_sites.py` in `extra/rockchip/`. Record `class | ours | reference | delta | provenance`
-  in ms/request, and reconcile each column to its own wall. Unmatched classes stay unknown.
-  `results/gemma4-prefill-sites/run.log` identifies the 55-call `128×12288×1536` family
-  (175.76 ms) and the 82-call `64×1536×4096` family (103.17 ms). Both are **fused call walls**,
-  not device times or recoverable savings.
-- [ ] First test the shared-upload hypothesis on the right consumer. In the archive's
-  `~/tinygrad/tinygrad/llm/kernels/rockchip_gelu_ffn.py`, `parts=self.down.parts`; packing
-  precedes the `shared_input` branch. The branch uploads one packed allocation and passes
-  offsets to the **down-projection** K groups while preserving per-group scales. Trace the
-  local producer, payload offsets, scale slices, bytes written/synced and consumers in the
-  shipped replay. Do not assume 55 gate/up calls mean 55 duplicate uploads.
+- [x] **Both warmed engines split by class** (table below). Device is the driver's own
+  `hw_elapse_time`; host is wall minus device. `results/gemma4-prefill-sites/run.log` still gives
+  our per-family fused-call walls (55-call `128×12288×1536` at 175.76 ms, 82-call
+  `64×1536×4096` at 103.17 ms), which are call walls, not device times.
 - [x] **FFN-tail fusion: closed on measurement** (results/gemma4-ffn-tail/RESULT.md). One kernel
   reading the int32 planes, dequantising and activating is **bit-exact** (0/262144 logits) and removes
   **49.7 ms** of real work (32.35 in-call dequantise + 17.35 activation), but the pack costs **72.98 ms**
@@ -74,16 +65,61 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
   peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
   closable from the host side.
+### Gemma4: how the reference's prefill was measured (and the trap that voided the first attempt)
+
+The reference's prefill cannot be read from a Python hook: its native replay compiles C that calls
+libc `ioctl` directly, so a wrapper on `rk.DRM_IOCTL_RKNPU_SUBMIT` sees 0 of its submits. Two
+instruments, both read-only with respect to the archive:
+
+| instrument | what it reads |
+| --- | --- |
+| `extra/rockchip/ref_gemma_probe/ioctl_probe.c` (`LD_PRELOAD`) | every `ioctl` 0x41: `hw_elapse_time`, a monotonic timestamp, task count, core mask |
+| `extra/rockchip/ref_gemma_probe/labels_sitecustomize/` | `NativeReplay.labels`, i.e. the per-call kernel names including the INT8 geometry |
+
+`docs/rknpu/results/ref-gemma4-body/repro_body.py` drives the app's own HTTP API (so the recipe is
+looked up by checkpoint checksum, never retyped), snapshots the probe at request boundaries with
+`SIGUSR2`, and derives `prefill` from `submits(1 token) - one decode token` where one decode token
+is `submits(2 tokens) - submits(1 token)`.
+
+**The trap, measured:** the first version of that runner sent one sentence and the trials' own
+metrics read `prompt_tokens=50`. At 50 rows the projection families pad to 64 and the m=128 shapes
+never run, so the submit count it produced (102) described a different row and was discarded. The
+runner now asserts `prompt_tokens == 128 and cached_tokens == 0` per trial and fails closed (M519).
+The prompt is the fixture's own text, saved as `results/ref-gemma4-body/prompt128.txt`.
+
 ### Gemma4 to 479.08: the plan, and the one measurement that decides it
 
 **Gap: 60.38 ms** (certified 539.46 = trials 539.1 / 541.7 / 539.5 at 68.4-70.2 C, target 479.08).
-The wall splits into device **277.9 ms** (297 submits, 1137 tasks) and host **~262 ms**. Everything
-below is from `results/gemma4-prefill-sites/run.log` (wall 534.9, 98% attributed) and the closed
-negatives above.
+
+**Both engines are now measured on this board at the row's own 128-token prompt** (the reference via
+its own HTTP API and checksum-selected recipe, `results/ref-gemma4-body/report.json`; ours from
+`cert-mrowsoff-gemma4b` and the `--gen 1` prefill run in `results/gemma4-body-ours`). Every reference
+trial asserted `prompt_tokens=128, cached_tokens=0`; its prefill is `submits(1 token)` minus one
+decode token, where one decode token is `submits(2) - submits(1)`.
+
+| class | ours | reference | delta | provenance |
+| --- | --: | --: | --: | --- |
+| prefill wall | **539.46** | **437.36** | **+102.10** | 3+3 certified (ours) / 3 measured after 2 warm-ups (ref) |
+| prefill device | 277.7 | 163.6 | **+114.1** | ours `prefill_npu_ms` (297 submits, 1137 tasks); ref `hw_elapse_time` over 102 submits |
+| prefill host | 261.8 | 273.8 | -12.0 | wall minus device, same runs |
+| prefill submits | 297 | 102 | +195 | same |
+| decode device / token | 78.8 | 75.75 | +3.05 | ours `decode_npu_ms_per_token`; ref 282 vs 277 submits |
+| decode tok/s | 11.35 | 11.48 | -0.13 | |
+
+**The host is not the gap: ours is 12.0 ms *faster*.** The whole 102.1 ms is the device body, and it
+is the **number and shape of submits** (297 against 102), not a faster kernel in isolation: both
+engines push the same packed weights through the same 6 TOPS recipe. Matching the reference's body
+while keeping our own host would read **425.8 ms**, i.e. **53.3 ms inside 479.08** - so the row is
+reachable by a geometry port alone, and no host work is required.
+
+The old reading in this document - "the reference's device cannot be timed, so the row is
+unreachable" - was wrong on both halves: the body is measurable through a libc `ioctl` shim (below),
+and it is 114 ms faster.
+
+Host classes, unchanged, from `results/gemma4-prefill-sites/run.log` (wall 534.9, 98% attributed):
 
 | class | ms | measured rate | verdict |
 | --- | --: | --- | --- |
-| device submit | 277.9 | 1.91-2.25 TFLOP/s, matches the m=64 array ceiling (2.11) | needs +22% to reach 217.5 |
 | dequantise (in-call) | 48.3 | 0.72 ns/element, pool never tested for prefill | open |
 | CPU attention | 57.1 | 46% of fp32 peak, 1.63 ms/call | ~1.3x at best (QK44/QK2) |
 | `E_524288_3` | 30.5 | 8.5 cycles/element, stride-3 scalar access | ~35% recoverable |
@@ -93,32 +129,25 @@ negatives above.
 | syncs | 19.1 | 1.0 us per ioctl | at floor |
 | python/dispatch | ~13 | | |
 
-So the host is bounded at **~20 ms** by four independent floor calculations, and the device needs
-**60.4 ms**, i.e. +22% on the body. That is why every host candidate measured flat or negative.
+So the host is bounded at **~20 ms** by four independent floor calculations, and it does not need
+to be touched: the reference's own host is 12 ms slower than ours.
 
-**The only unknown left is the reference's own INT8 emitter.** Ours is 1.91-2.25 TFLOP/s; theirs
-would have to be 2.3-2.5 on the same 2.29 GB of identical packed weights. It cannot be timed by
-calling `RockchipInt8Linear` by hand (10.83 ms of wall at that shape, 14x our device time), only
-inside their captured forward.
+**Step 1 is done and it says yes.** The reference's prefill is 102 submits / 163.6 ms device
+(`results/ref-gemma4-body`), against our 297 / 277.7. What remains is to name those 102 submits and
+port the geometry that produces them: the labels probe
+(`extra/rockchip/ref_gemma_probe/labels_sitecustomize/`) records `NativeReplay.labels`, i.e. every
+INT8 projection's `{m}_{n}_{k}` in call order.
 
-**Step 1, which decides the row (no code, one staged run).** Run `~/oNPU` on gemma4-e2b with the
-row's 128-token prompt through its own API, and read **its driver submit counters and per-shape
-device time** for `128x12288x1536` and `128x1536x4096`. Do not use its component profile: it sums
-to more than the cell it explains. Gate: same checkpoint sha256, same 128-token prompt, and
-`npu_submissions` recorded against ours (297 prefill).
-- Theirs within 5% of ours: **the row is unreachable on this board**, and it closes with a measured
-  body-parity claim instead of a modelled one.
-- Theirs 15-25% faster: Step 2.
+**Step 2, the port.** Land the geometry as one change, gated bitwise at the shipped shapes, then a
+prefill A/B, then 3+3. The candidate must reproduce the reference's **submits-per-projection** (its
+102 for the same 35 blocks), because that ratio, not the kernel body, is where 114 ms sit. The one
+mechanism already identified in their source and absent from ours - the native lhs packing
+`((c+j)/16*rows + r)*16 + (c+j)%16` (M485/M487/M488) - is a *packing* change: packing and
+descriptor land in one commit, because a packed buffer with the old descriptor is an invalid submit
+that wedges the NPU. Gate: bitwise on the packed planes and the dequantised output at both dominant
+shapes, then `logits_sha256`, then a paired prefill A/B, then 3+3.
 
-**Step 2, only if Step 1 says yes: port the identified difference.** The one mechanism found in
-their source and not in ours is the native lhs packing, `((c+j)/16*rows + r)*16 + (c+j)%16`
-(M485/M487/M488), whose kernel needs `r`/`rows` parameters and whose lhs descriptor must change
-with it. **Packing and descriptor land in one commit**: a packed buffer with the old descriptor is
-an invalid submit that wedges the NPU, not a slow row. Gate: bitwise on the packed planes and the
-dequantised output at `(128,12288,1536)` and `(128,1536,4096)`, then `logits_sha256`, then a paired
-prefill A/B, then 3+3.
-
-**Step 3, only if Step 2 gives less than 22%.** Then the host must supply the remainder, and the
+**Step 3, only if Step 2 gives less than 114 ms.** Then the host must supply the remainder, and the
 ranked candidates are the three still-open host rows above: dequantise pool for prefill (48.3 ms,
 never tested at this shape; the rejected column split was decode-only), `E_524288_3` unit-stride
 layout (30.5 ms at 8.5 cycles/element), and the QK44/QK2 attention arms (57.1 ms, 46% of peak,
