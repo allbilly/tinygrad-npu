@@ -209,3 +209,38 @@ So: reachable, but only by changing how a submit completes, not by any kernel. I
 this session did not try, and it is the risky one - every submit here is a blocking ioctl and the
 board wedges on an invalid task. Gate: bitwise ids plus `logits_sha256` at the row's geometry, and
 `decode_npu_ms_per_token` must fall by ~0.9 ms while bytes/token is unchanged.
+
+## Plan to reach tinyllama 27.04: overlap host under device (NONBLOCK + barrier)
+
+The cell is the reference's **candidate** backend (27.1298 against control 25.8009 the same day), and
+the only mechanism that separates those two backends on this row is the decode host work: every tuned
+reference row runs `ONPU_DECODE_HOST_WFE=1` and `ONPU_ASYNC_IRQ_WAKE=1`.
+
+Ours per token: **37.38 ms = 34.1 device + 3.28 host**, over **89 strictly sequential submits**
+(`tinyllama-hoist8-r5`: `decode_per_token` 89, 336 tasks). Chaining is void (M517), traffic is at 93%
+of the bus, and the vendor body is slower - so the 0.40 ms the cell needs can only come from the host
+being hidden under the device instead of serialised with it.
+
+The kernel image this board runs has **`# CONFIG_ROCKCHIP_RKNPU_FENCE is not set`**, so there is no
+fence and no event to wait on; a completion primitive does not exist. The tree already carries the
+substitute and its three checks (`extra/rockchip/probe_async.py`): submit A with `RKNPU_JOB_NONBLOCK`,
+run the host work, then issue a cheap blocking **barrier** submit - the driver's queue is FIFO per
+domain, so the barrier cannot return before A finished.
+
+1. **Prove the primitive** (`probe_async.py <reps> <cpu_ms>`): (a) the output after NONBLOCK+barrier
+   is bit-identical to the blocking submit, (b) wall(NONBLOCK + CPU work + barrier) <
+   wall(BLOCK + CPU work), (c) no error from either ioctl. Any one failing ends this plan.
+2. **Move one class into the window.** The fused call already has a natural split: submit, then
+   dequantise (+0.3 ns/element), then the next call's quantise. Issue the submit NONBLOCK, run that
+   host work, balance with the barrier. One class at a time; `prefill_split.py`'s counters say how
+   much of the class actually left the wall.
+3. **Gate.** Bitwise against the previous commit at `(h, kvh, D, tok)` plus `logits_sha256`, because
+   the ordering proof is the driver's FIFO, not the graph's dependency edge - a wrong barrier position
+   gives the right answer by luck or a silent stale read.
+4. **Certify** with `bench_replay_c.py --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3` in the
+   68-71 C band and require `decode_npu_ms_per_token` to stay at 34.1 while the step falls: the
+   device must do the same work, only overlapped.
+5. **Expected**, and the bound that makes it worth doing: hiding even 12% of the 3.28 ms host is the
+   0.40 ms the cell needs (27.0-27.4 tok/s); hiding most of it is ~29 tok/s. If step 1 fails, the row
+   closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
+   result, not a pause.
