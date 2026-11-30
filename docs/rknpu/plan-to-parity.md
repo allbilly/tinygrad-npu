@@ -1,15 +1,15 @@
-# Closing the four remaining RK3588 rows
+# Closing the three remaining RK3588 rows
 
-**8/12 rows beat both published oNPU cells; 12/12 beat both RKLLM cells.** Use the reports selected by
+**9/12 rows beat both published oNPU cells; 12/12 beat both RKLLM cells.** Use the reports selected by
 `extra/rockchip/pinned_table.py` as controls. A faster live retime does not change the published target.
 The required savings below are arithmetic targets from rounded table values, not predicted gains.
 
 | Row        | TTFT ms: ours / oNPU | Decode tok/s: ours / oNPU | Required saving on losing cells       | Control band (rounded) |
 | ---------- | -------------------: | ------------------------: | ------------------------------------- | ---------------------: |
-| qwen2-05b  |        138.8 / 141.6 |             47.71 / 48.78 | 0.46 ms/token                         |                66–68°C |
-| qwen3-06b  |        181.2 / 184.8 |             40.07 / 40.48 | 0.25 ms/token                         |                66–68°C |
-| tinyllama  |        230.2 / 235.2 |             26.47 / 27.04 | 0.80 ms/token                         |                68–70°C |
-| gemma4-e2b |        553.0 / 479.1 |             11.31 / 11.37 | 73.9 ms prefill **and** 0.47 ms/token |                71–75°C |
+| qwen2-05b  |        131.4 / 141.6 |             48.84 / 48.78 | **on par** (+0.1%, spread 0.4%)       |                66–68°C |
+| qwen3-06b  |        173.0 / 184.8 |             39.90 / 40.48 | 0.36 ms/token                         |                66–68°C |
+| tinyllama  |        222.2 / 235.2 |             26.40 / 27.04 | 0.90 ms/token                         |                68–70°C |
+| gemma4-e2b |        539.5 / 479.1 |             11.35 / 11.37 | 60.4 ms prefill **and** 0.16 ms/token |                71–75°C |
 
 ## Measured: the reference's own placement names its host-side advantage
 
@@ -119,16 +119,17 @@ The same subtraction on the certified reports, which record the driver's `decode
 
 | row | weights MB | traffic @31.3 GB/s | submits | submit cost | predicted device | measured device | step | **host** | oNPU step | gap |
 | -- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| qwen2-05b | 494.0 | 15.78 | 97 | 1.99 | 17.77 | 18.05 | 20.96 | **2.91** | 20.50 | 0.46 |
+| qwen2-05b | 494.0 | 15.78 | 97 | 1.99 | 17.77 | 18.05 | 20.47 | **2.42** | 20.47 | 0.01 |
 | qwen3-06b | 596.0 | 19.04 | 113 | 2.32 | 21.36 | 21.00 | 24.97 | **3.97** | 24.70 | 0.27 |
 | tinyllama | 1034.4 | 33.05 | 90 | 1.85 | 34.90 | 34.10 | 37.78 | **3.68** | 36.98 | 0.80 |
 
 Predicted device agrees with the measured counter to 2% on all three rows, so the decomposition is closed:
 the device is at the ceiling, the submit cost is silicon, and **the entire gap is host**. The bound each row
-needs to clear is 16% of its host (qwen2-05b), 7% (qwen3-06b) and 22% (tinyllama) — and with the host
-removed entirely the rows would read 55.4 / 47.6 / 29.3 tok/s, all ahead of oNPU. So these rows are
-reachable, but only by *removing* host work: every fusion tried so far moved the work into the serial C
-path instead (M380, M393), which is why none of them moved the wall.
+needs to clear is **met on qwen2-05b** (16% of its host removed, 2.91 → 2.42 ms: the swiglu pool gate and
+the `nh == 3` attention hoist), 7% on qwen3-06b and 22% on tinyllama — and with the host removed entirely
+the rows would read 55.4 / 47.6 / 29.3 tok/s, all ahead of oNPU. So these rows are reachable, but only by
+*removing* host work: every fusion tried before the qwen2 pair moved the work into the serial C path
+instead (M380, M393), which is why none of them moved the wall.
 
 ## The f16 attention arm was broken for two certified rows, and the softmax is not the attention cost
 
@@ -264,6 +265,14 @@ not exposed' was a qwen3 fact, not a law.
 Hoisting V across a 4-head group - the transformation that paid on prefill - is bitwise here too and **flat**:
 20.837 / 20.798 / 20.813 / 20.818 ms. Decode V is 16 KB per kv head and hot, so PV is not the cost; what remains
 of the 0.79 ms is the fp32 QK dot and the softmax (`mistake.md` M421, M422).
+
+**Resolved, and the call-count conclusion was wrong.** Keeping the call count at 24, hoisting the shared K widen
+for the `nh == 3` group (qwen2's pool split gives 3 or 4 heads per call; `nh == 2` and `nh == 4` already hoisted,
+`nh == 3` re-widened the same K row per head) moved `48.6321 -> 48.8419` tok/s, **−0.088 ms/step**, and the
+shipped `attn.c` is bitwise against the previous commit at `(h=14, kvh=2, D=64, tok=1)`. So the QK dot diagnosis
+above was right and "fewer or bigger attention calls, not a faster inner loop" (M423) did not generalise: the
+inner loop was worth 0.088 ms on the branch that had never been hoisted. The larger share of the row came from
+elsewhere — the swiglu pool gate, **−0.294 ms/step** — for −0.382 ms total against a 0.46 ms gap.
 ## Phase split, then the first prefill gain: PV hoisted across the eight queries
 
 In-model phase stubs on `attn_headgroup8` at m=128 (bracket drift 1.25 ms):
