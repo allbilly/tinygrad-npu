@@ -1,0 +1,25 @@
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+fused 56 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 14.7s, 113 linears, prompt tokenizer
+  warmup 1/1 prefill 4.2s 113 submits 0.1s in npu
+{"event": "first_token", "index": 0, "first_token_ms": 4200.981836009305}
+  warmup 1/1 decode 16/63 4.21 tok/s
+  warmup 1/1 decode 32/63 7.63 tok/s
+  warmup 1/1 decode 48/63 10.45 tok/s
+  warmup 1/1 done decode 12.68 tok/s (5.0s) 113.0 submits/token 357.0 tasks/token npu 21.1 ms/token
+{"event": "run", "index": 0, "first_token_ms": 4200.981836009305, "decode_tps": 12.684661392879564, "prefill_submits": 113, "decode_submits": 7119}
+  warmup 1/1 thermal start 61.9 C -> end 63.8 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  trial 1/1 prefill 1.8s 113 submits 0.1s in npu
+{"event": "first_token", "index": 1, "first_token_ms": 1831.373958993936}
+  trial 1/1 decode 16/63 40.76 tok/s
+  trial 1/1 decode 32/63 40.68 tok/s
+  trial 1/1 decode 48/63 40.57 tok/s
+  trial 1/1 done decode 40.46 tok/s (1.6s) 113.0 submits/token 357.0 tasks/token npu 21.0 ms/token
+{"event": "run", "index": 1, "first_token_ms": 1831.373958993936, "decode_tps": 40.4599172818116, "prefill_submits": 113, "decode_submits": 7119}
+  trial 1/1 thermal start 64.7 C -> end 65.6 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  wrote report: 1/1 trials, median ttft 1831 ms decode 40.46 tok/s
+{"name": "pyop", "median_ttft_ms": 1831.37, "median_decode_tokens_per_second": 40.4599}
+[replay_c] {'linear': 3, 'c_ms': 0.0, 'py_ms': 0.0, 'arr_ms': 2.7926748734898865, 'segs': 0, 'by_seg': {}, 'built': 3, 'fell_back': 0, 'segments': 24, 'calls_c': 1363, 'calls_py': 0, 'compile_ms': 623.657866002759, 'exec_ms': 3198.452851152979, 'probe_ms': 0.0, 'reasons': {}} split={'seen': 35, 'rewritten': 7, 'by_name': {'r_16_32_4': 1, 'r_128_256_4': 1, 'E_32_256_4_4': 1, 'r_16_128_32_4': 1, 'r_8_128_32_4': 1, 'E_16_128_64_2': 1, 'E_8_128_64_2_2': 1}}
+
+[thread_split] compile_cached calls 87, names [('qz_row_n', 18), ('E_256_4', 8), ('E_780288_8_4', 6), ('E_32768_4', 4), ('r_256_4', 4), ('r_16_32_4', 3), ('rockchip_q8_embed_128_1024', 2), ('r_128_256_4', 2), ('E', 2), ('E_32_256_4_4', 2), ('r_16_128_32_4', 2), ('r_8_128_32_4', 2)]
+[thread_split] transforms applied: {'r_128_256_4': 2, 'E_32_256_4_4': 2, 'r_16_128_32_4': 2, 'r_8_128_32_4': 2, 'E_16_128_64_2': 2, 'E_8_128_64_2_2': 2, 'r_16_32_4': 3}
