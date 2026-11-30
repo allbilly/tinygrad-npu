@@ -282,3 +282,37 @@ Land it behind a module constant, default **off**, so the shipped path cannot re
 
 The reason for the structure: every failure mode here is silent (wrong row, zeroed neighbour) rather than a crash, so the
 default must be provably untouched before the new path is measured.
+
+## The reference's actual flag sets for the two remaining models (registry, not inference)
+
+`extra/rockchip/onpu_profiles.py <row>` expands the per-checksum recipe. Both of ours are registry-matched:
+
+### gemma4-e2b -> `gemma4-e2b-shared-prefill-context512`, 43 env vars
+
+```
+ONPU_ASYNC_IRQ_WAKE=1   ONPU_DECODE_HOST_WFE=1   ONPU_CPU_DECODE_POOL=1
+ONPU_CPU_PREFILL_WIDE_TILE=1   ONPU_EXP2_FAST_PATH=1   ONPU_EXP2_SCALE_BITS=1
+ONPU_FFN_PACKED_UPLOAD=1   ONPU_CPU_SMALL_GELU_PREFILL=1
+knobs: sdk_gelu_prefill true | wide_tile_pack true | share_projection_weights true |
+       scalar_decode_loop true | tile_columns 24576 | prefill_chunk 128 | cached_prefix_warmup true
+flags: --fused-gelu-sdk-prefill --share-projection-weights --tile-columns 24576
+       --chunk-size 128 --scalar-decode-loop --cpu-q8-embedding --cpu-q8-side-embedding ...
+```
+
+So gemma4's prefill levers are **`sdk_gelu_prefill` (fused GELU into the SDK prefill path), `wide_tile_pack`, and
+`share_projection_weights` at `tile_columns 24576`** - *not* the activation packing I inferred from the quantiser index.
+`ONPU_ASYNC_IRQ_WAKE=1` and `ONPU_DECODE_HOST_WFE=1` are on for this model, confirming the decode-overlap mechanism.
+
+### deepseekocr-3b -> `deepseek-ocr-npu-experts-context512`, 10 env vars
+
+```
+ONPU_INT8_EXPERT_DEPTHS=1   ONPU_NPU_DOMAINS=3   ONPU_NPU_DOMAIN_BYTES=3221225472
+ONPU_INT8_SDK_PREFILL=0     ONPU_DECODE_HOST_WFE=0   ONPU_SHARED_HOST_POOL=0   ONPU_STATIC_PREFILL=0
+knobs: npu_experts true | tile_columns 24576 | fixed_prefill_chunk 128 | initial_bos true
+```
+
+So dsocr runs its experts **on the NPU across 3 domains totalling 3 GB**, with SDK prefill and host-wait off - a different
+architecture from the grouped-INT8 CPU candidate in the decision log (which was rejected on relative-RMS anyway).
+
+**Consequence:** my "SDK prefill packing" derivation is a different lever from the one the published gemma4 cell used. The
+flag set above is the authoritative list, and it is available for both rows without any source recovery.

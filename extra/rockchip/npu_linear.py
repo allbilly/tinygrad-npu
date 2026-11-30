@@ -508,6 +508,37 @@ _QZ_HELPER = r"""
    from `xr` makes the plan depend on nothing but `x`, which IS a scheduled kernel input, and it
    also deletes the graph's own reduce + rsqrt passes.
    params[11] is the fp16 rmsnorm weight, params[12] carries `eps` as its low 32 bits. */
+/* SDK prefill layout: the int8 activation lands as (k/16, rows, 16) - sixteen consecutive
+   k-values contiguous, interleaved across rows by 16-block - the device's native lhs order,
+   instead of the row-major (rows, k) qz_row_n produces. Same arithmetic, same scales; only the
+   byte order differs. Selected via qzfn when SDK_PREFILL_PACK is true (default off), so this is
+   dead code on the shipped path. The tail zeroes its OWN slots - a row-major tail would land on
+   other rows' activations under this layout. */
+static void qz_row_n_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
+                          const __fp16 *w, float eps, int r, int rows) {
+  float ss = 0.0f;
+  for (int i = 0; i < depth; i++) ss += xr[i] * xr[i];
+  const float rms = 1.0f / __builtin_sqrtf(ss / (float)depth + eps);
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) {
+    float v = (xr[i] * rms) * (float)w[i];
+    float a = v < 0.0f ? -v : v;
+    if (a > largest) largest = a;
+  }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int i = 0; i < k; i++) o[((i/16)*rows + r)*16 + i%16] = 0;
+  for (int i = 0; i < depth; i++) {
+    float v = (xr[i] * rms) * (float)w[i];
+    float q = __builtin_nearbyintf(v * inv);
+    if (q > 127.0f) q = 127.0f;
+    if (q < -127.0f) q = -127.0f;
+    o[((i/16)*rows + r)*16 + i%16] = (signed char)q;
+  }
+}
+
 static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *scale_out,
                      const __fp16 *w, float eps) {
   float ss = 0.0f;
@@ -615,6 +646,9 @@ SKIP_QZ = False
 SKIP_DQ = False
 QZ_THREADS = 4
 QZ_MIN_ELEMS = 32768
+# (k/16, rows, 16) prefill activation packing (reference SDK layout). Default OFF: the off path
+# emits exactly the shipped qz_row_n call, so the generated source is unchanged.
+SDK_PREFILL_PACK = False
 # DISABLED, and measured neutral rather than harmful. An early comparison read 62.46 -> 67.85 ms of
 # dequantise and 1,220.68 -> 1,233.23 ms of wall, but it was not interleaved, so it priced thermal
 # drift. The in-process ABBA (`ab_fused_host.py --which dequant`, 3 rounds, Gemma4 prefill) reads
