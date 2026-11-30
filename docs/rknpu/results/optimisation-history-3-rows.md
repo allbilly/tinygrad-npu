@@ -195,3 +195,22 @@ Porting it means: read what `sdk_prefill` changes in `try_quantize` and in the t
 reproduce that packing in `npu_linear`'s prefill path for `(m=128, n=12288, k=1536)` and gate bitwise. This is a build of a
 few hundred lines, not a flag - but it is a build whose source exists, which is the first time that has been true for a
 remaining lever.
+
+### The SDK prefill packing is one index expression (read from the patch)
+
+`rockchip_norm_quant.py:52`, inside the generated quantise kernel:
+
+```c
+index = ((c+j)/16*rows + first+r)*16 + (c+j)%16     // sdk
+      : (first+r)*padded + c+j                       // non-sdk (ours)
+```
+
+Our quantiser writes the int8 activation **row-major** `(rows, padded)`. The SDK path writes it **16-block transposed** as
+`(k/16, rows, 16)`: sixteen consecutive k-values contiguous, then the next row, then the next 16-block. That is the device's
+native lhs order - this tree's matmul reads lhs as `(m,k) -> (k/8, m, 8)` - so the SDK quantiser emits the activation already
+in submit-ready layout and the matmul needs no re-pack, which is where the 7-9% comes from.
+
+Porting it therefore reduces to: in `npu_linear`'s prefill quantise (`qz_row_n`), emit `(k/16, rows, 16)` instead of
+`(rows, padded)`, and point the prefill task's lhs descriptor at that layout. It is a packing change in one kernel plus the
+descriptor, not a new matmul, and it is bitwise in the sense that the integer payload and scales are unchanged - only their
+order in memory differs, so the gate is "same bytes, permuted" plus a logits check on the shipped model.
