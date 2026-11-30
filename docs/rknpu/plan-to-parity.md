@@ -87,12 +87,27 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   A hand-wrapped `RockchipInt8Linear` cannot answer it (10.83 ms of wall at that shape, 14x our
   device time: their Linear only pays off inside their captured forward). Measure it through a
   staged `~/oNPU` probe on gemma4 and the `submit_count` delta, not by calling the class directly.
-- [x] **DeepSeekOCR-3B now runs: the two crash sites are gone on this tree** (`results/dsocr-recheck/run.log`:
-  the recorded launcher `bench_dsocr_npu.py` exits 0, `[npu-install]` attaches through blk 4992, and
-  `moe_experts` compiles 35 times). The reading it produced - TTFT 23974 ms, decode 0.3345 tok/s - is
-  **compile time, not inference**: it ran with `--warmups 0 --runs 1`, the `--quick` trap. So the row
-  has a runnable path and no `gdb` work is needed; it needs a warmed 3+3 (128/64, context 512,
-  `--warmups 3 --runs 3`) certified against 617.63 ms / 37.24 tok/s before any optimisation.
+- [x] **DeepSeekOCR-3B's crash is located, and it is a dispatcher bug, not a model bug.**
+  A 4-token run now completes (`results/dsocr-recheck/`, exit 0), but the recorded launcher at the
+  cell's own geometry (**128/64, 512**) still dies in the **first forward** after loading
+  (`results/dsocr-recheck-3plus3/run.log`: 21 lines, load 48.6 s, then SIGSEGV with no trial). The
+  short run only dodged it.
+- [ ] **Fix `attn_headgroup`'s unguarded generic arm.** `extra/rockchip/attn.c` declares
+  `float sc[MAXG][CAP]` with `#define MAXG (H_ / KVH_)`, and every specialised arm is gated
+  `MAXG >= nh` - but the fallback arm is not:
+  ```c
+  } else {
+      for (int t = 0; t < nh; t++) { ... sc[t][j] = ...; }
+  ```
+  `attn_native.supported()` accepts any `heads % kv_heads == 0` and never asks whether the *pool
+  group* fits `MAXG`. DeepSeekOCR is MHA (`H_ == KVH_`, so `MAXG == 1`) while the 4-way pool hands
+  the kernel `nh == 4`, so the generic arm writes `sc[0..3]` into a one-row array - a stack overflow
+  per call, which is the segfault. The compile warning is the same defect from the other side
+  (`sc[1][j]` past the end at `MAXG == 1`).
+  Two candidate fixes, both needing the same gate: (a) clamp the group in the dispatcher so
+  `nh <= H_/KVH_`, or (b) emit `MAXG = max(H_/KVH_, group)` for the geometry the pool will use.
+  Neither is safe to land without a bitwise check at dsocr's `(h, kvh, D, tok)` **and** a re-run of
+  the certified rows' attention, so it is written up rather than half-applied.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
