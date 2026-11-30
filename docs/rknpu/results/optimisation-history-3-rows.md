@@ -172,3 +172,26 @@ So the -7.29% is not available by flipping a selector; it is a new prefill layou
 implementation with its own bitwise gate. That reclassifies the cheapest gemma4 lever from "selection" to "build", and the
 first step is therefore to read what the SDK layout does differently from ours at `(m=128, n=12288, k=1536)`, not to look
 for a flag.
+
+### Where the gemma4 SDK prefill layout actually lives (portable, unlike tinyllama's epoch)
+
+Not lost. It is in the reference's patch tree:
+
+```
+~/oNPU/patches/tg-exp-stream-minicpm3-20261110/tinygrad/llm/kernels/rockchip_norm_quant.py:144
+    def try_quantize(x, padded, *, sdk_prefill: bool = False)
+~/oNPU/patches/.../tinygrad/llm/kernels/rockchip_gelu_ffn.py:721-741
+    sdk = (self.activation == 'gelu_tanh' and getattr(self,'sdk_prefill',False)
+           and bool(getenv('ONPU_INT8_SDK_PREFILL', 0)))
+    payload, scale = quantize(joint.scaled_input(part), k, sdk_prefill=sdk)
+    raw.append(raw_int8_matmul(payload, weight, rows, count, column, sdk_prefill=sdk))
+```
+
+So "SDK prefill selection" is an **activation quantisation/packing variant** threaded through `try_quantize` and
+`raw_int8_matmul`, switched by `ONPU_INT8_SDK_PREFILL`. The matmul is the same; the packed layout and scale arrangement
+differ, which is why the reference measured it as a complete pipeline (quantise, transfer, NPU, dequantise).
+
+Porting it means: read what `sdk_prefill` changes in `try_quantize` and in the task layout built by `raw_int8_matmul`, then
+reproduce that packing in `npu_linear`'s prefill path for `(m=128, n=12288, k=1536)` and gate bitwise. This is a build of a
+few hundred lines, not a flag - but it is a build whose source exists, which is the first time that has been true for a
+remaining lever.
