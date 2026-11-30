@@ -47,7 +47,24 @@ must be attributed before attention is called the lever.
   produced 3 `array-bounds` warnings. Both are unreachable when `MAXG < 4`, and the conditions now say so
   (`MAXG >= 4 && nh == 4`, `MAXG >= 3 && nh == 3`): warnings 3 → 0, bitwise unchanged at `(14,2,64)` and `(16,8,128)`.
 
-## Where the 0.36 ms is, ranked
+## Attention is not the lever (measured, not argued)
+
+Before editing `attn_headgroup`, the arm that would actually change the arithmetic at D=128 was measured:
+
+| arm | decode | step | delta |
+| --- | --: | --: | ---: |
+| base | 40.35 tok/s | 24.782 ms | - |
+| `f16pv` (16-wide fp16 PV, `RK_F16 && RK_VHOIST2`) | 40.40 tok/s | 24.749 ms | **0.13%** |
+
+That is inside the row's 0.2% spread, so the one non-bitwise PV arm is **not** a lever. The bitwise option,
+`SOFTMAX_VEC` (four-wide exp, off by default), covers only ~7% of a 51.1 us call. At D=128 the QK/PV loops are
+fp16->fp32 **convert-bound at ~1 MAC/cycle** (per key: 32 converts for 64 FMA, with the K widen already hoisted for
+`nh == 2`), which is why neither a hoist nor a vectorised exp can reach the 0.6-0.87 ms gap.
+
+Also note the base arm now reads **24.782 ms (40.35 tok/s)**, better than the 25.06 ms certified cell - the cell
+predates the current tree. Against the reproduced reference (24.187 ms) the live gap is **0.60 ms**, not 0.87.
+
+## Where the gap is, ranked (revised)
 
 1. **Attention, 1.431 ms at 51.1 µs/call.** 4 heads × 129 keys × 128 dims (D=128, twice qwen2's) is ~132K MAC per call;
    at 51.1 µs that is **~5.2 GFLOP/s across four threads**, against ~9 GFLOP/s that one A76 thread reaches with F4.
