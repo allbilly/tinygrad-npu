@@ -143,8 +143,19 @@ covers. The difference is a last-bit denominator (`~1.5e-07` relative), i.e. a d
 `rmsnorm`, and it changes with width.
 
 That makes the qk-norm fusion a **numerics-changing** change, and it must be gated as one
-(`logits_sha256` / `ppl_gate <= 1.005`), not by the bitwise gate this plan assumed. It is still worth ~0.28 ms if the
-ppl gate passes, but the evidence bar is higher than "bitwise at dim=1024".
+(`logits_sha256` / `ppl_gate <= 1.005`), not by the bitwise gate this plan assumed. It is still worth ~0.28 ms *if* it can be run without per-call Python cost - and it cannot, measured:
+
+| build | decode | step | device |
+| --- | --: | --: | --: |
+| graph's two kernels | 40.35 tok/s | 24.782 ms | 21.0 ms |
+| `rmsnorm_native` wired at `model.py:786` | **32.08 tok/s** | **31.176 ms** | 21.0 ms |
+
+Device is unchanged, so the fusion **added ~6.4 ms of host** - about 0.23 ms per call for 28 layers x 2 projections. A
+`custom_kernel` that is not captured into the step is far slower than the two graph kernels it replaces, which is the
+same failure mode as the swiglu pool arm (M462). The change was reverted; the ppl gate never mattered.
+
+So this fusion is only viable if the kernel is reached from inside the captured step (the replay/segment path), not
+from Python per layer. That is the same structural requirement as everything else that has worked on this board.
 
 So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
 ~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
