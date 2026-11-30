@@ -10,9 +10,10 @@ executed linear is printed with its kernel name.
 import sys, pathlib, runpy
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from tinygrad.engine import realize as R
-
-_orig = R.run_linear
+import tinygrad.engine.jit as J          # CapturedJit calls the run_linear bound into THIS namespace
+R = J
+_orig = J.run_linear
+_seen = set()
 _n = {"i": 0}
 
 def _patched(linear, *a, **k):
@@ -22,6 +23,14 @@ def _patched(linear, *a, **k):
   except Exception:
     pass
   _n["i"] += 1
+  key = id(linear)
+  if key not in _seen:            # print the captured call list once per distinct linear
+    _seen.add(key)
+    names = []
+    for c in linear.src:
+      try: names.append(getattr(getattr(c, "arg", None), "name", None) or c.op.name)
+      except Exception: names.append("?")
+    print(f"CALLS {len(names)}: {names}", flush=True)
   print(f"K {_n['i']} {linear.op.name} {nm}", flush=True)
   return _orig(linear, *a, **k)
 
