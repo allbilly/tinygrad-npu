@@ -840,6 +840,15 @@ norm, and the 175-call `E_32_512_3_4` is its 3-wide combine. Both are **already 
 class left to reclaim; the remaining norm work is the bitwise fused reduce (M544), and the PLE
 already pays its transform.
 
+**`share_projection_weights` is not a prefill lever.** Read from the reference's own code
+(`~/oNPU/analysis/hostfuse-minicpm3-20261110/files/rockchip.py:195`): a shared layer's call is
+`joint.npu(x)[..., offset:offset+columns]`, i.e. it runs the **joint** GEMM and slices afterwards;
+`prepare()` returns early, so the saving is *packed weight bytes and prepare time* (its
+`prepare_seconds` is ~49 s), not per-call compute. Our cell excludes load/prepare (the bench loads
+first), each layer's GEMM still streams its full weight from DRAM, and the joint form can only make a
+shared layer's call wider. Porting it would not move 513.87; it is refuted before building, the same
+way the blocked-activation port was.
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
