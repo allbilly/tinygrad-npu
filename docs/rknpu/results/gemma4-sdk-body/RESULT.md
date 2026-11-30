@@ -91,6 +91,11 @@ Two conclusions, both measured rather than inferred:
   pool records **572 dispatches** and the phase reads 45.4 ms against 43.9 serial: the four helpers
   share the LPDDR bus, and 94 M elements at 8 B is a ~25 ms floor. `PARALLEL_DEQUANT` stays False.
 
+The prefill attention arms were the cheapest untested lever in that class, and both are now
+measured on this tree with the SDK body: **QK44 is 521.5 ms against 491.0** (in-process, four
+trials per arm, 68.4-73.0 C), so the 4-wide QK dot is rejected. `QK2` was not run after QK44
+lost by 30 ms on the same loop.
+
 The attention gap (57.0 against 11.0) is the single largest number, but the even split of a
 multi-kernel gap makes that reference figure a lower bound; it is not yet a budget.
 
