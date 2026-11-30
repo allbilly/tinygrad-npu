@@ -146,13 +146,17 @@ class Pack:
 
   def __init__(self, gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, pw: int, blocked: bool,
-               separate: bool, token_addr: int):
+               separate: bool, token_addr: int, device: str = "ROCKCHIP"):
     self.gate_raw, self.up_raw = gate_raw, up_raw
     self.a_gate, self.a_up = a_gate, a_up
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
     self.blocked, self.separate = blocked, separate
     self._token_addr = token_addr
+    #: the device the down projection's output must land on. The token is a CPU view (it is only a
+    #: shape and an ordering edge), so `dense.device` would put the down's fp32 output on the host
+    #: and drag the residual stream across the bus.
+    self.device = device
     self._token: Tensor | None = None
     self.fills: list[tuple[int, int]] = []
 

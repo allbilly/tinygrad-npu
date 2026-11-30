@@ -438,7 +438,56 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
-## Gemma4: the FFN pack is in - certified 541.56 ms, and the in-model split
+## Gemma4: two retractions, and the measurement problem they expose
+
+### Retraction 1: the FFN pack never ran in the runs that "proved" it
+
+`replace_linears` installed `model.FFN_TAIL_ACTIVATION` only `if FFN_TAIL_NATIVE:` (`False`), so
+setting `FFN_PACK_NATIVE=True` left the hook as `None`. Counted after the fix: `Pack.fill` **0**
+calls before, **90** after (15 narrow x 2 + 20 wide x 3). Consequences:
+
+* the "pack on vs off" logit comparison that came back bitwise was **two identical runs**;
+* the 39.66 ms attributed to the pack was between two runs of the same configuration.
+
+### Retraction 2: the pack's in-model wiring is not shippable yet
+
+With the hook actually installed (`M530`), and gated per shape:
+
+| shape | in-model logits vs control | verdict |
+| --- | --- | --- |
+| narrow (15 blocks, one 12288-wide plane buffer, gate at [0,6144)) | **bitwise**, 262144/262144, argmax 2094 | exact |
+| wide (20 blocks, two 12288-wide plane buffers) | relative RMS **0.50**, argmax 67402 | broken, gated off |
+
+and the narrow arm still costs **+290 ms** in a 3+3 (845 ms) because the down projection's output
+lands on the **host**: the ordering edge is the payload view, which is a CPU buffer, so `out` is
+allocated on CPU and every block's residual crosses the bus. `from_blob(..., device="ROCKCHIP")`
+mis-binds by an offset (requested `547630723072`, buffer `547630718976`), so it is not the way out.
+
+`FFN_PACK_NATIVE` is therefore **False**, `FFN_PACK_SEPARATE` False, and
+`check_ffn_pack_model.py` has a `PACK_SHAPE=wide` mode that must pass before either can ship.
+
+### The measurement problem: between-run variance is ~7 %, within-run is 0.2 %
+
+Two certified 3+3 runs of the **same** configuration (pack flag inert in both):
+
+| run | trials | median | band |
+| --- | --- | ---: | --- |
+| `gemma4-ffnpack2` | 542.33 / 541.56 / 541.09 | **541.56** | 73.9-76.7 C |
+| `gemma4-ctl-b` | 554.88 / 555.60 / 557.07 | **555.60** | 70.2-73.9 C |
+
+Within a run the spread is 1.2-2.2 ms; between runs of identical code it is **14 ms**, and the
+cooler run is the slower one, so it is not thermal. `gemma4-sdkfixed-pool2` read 581.22 for the same
+code. **Any cross-process delta below ~40 ms in this row is not evidence.** The A/B instrument for
+the pack and for every remaining lever has to be an **in-process ABBA** (`ab_fused_host.py`'s
+method), not two `bench_replay_c` invocations.
+
+### The in-model split still stands (`prefill_split.py`, 297 calls)
+
+submit 238.24, dequantise 104.97, **residual 180.28**, syncs 25.77, quantise 21.84. The residual and
+the dequantise are the only places a 104 ms gap can come from, and the FFN reroute's own ceiling was
+measured at ~34 ms by removing all four of its passes.
+
+## (withdrawn) Gemma4: the FFN pack is in - certified 541.56 ms, and the in-model split
 
 **Adopted and certified.** `ffn_pack_native` now writes the down projection's payload straight from
 the gate/up int32 planes: the gate/up dequantise, the graph's GELU, the multiply and the down

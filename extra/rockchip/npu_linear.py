@@ -58,13 +58,19 @@ FFN_TAIL_NATIVE = False
 #: 1e-8 floor, codes zero); a plain CPU copy of the same values makes it produce a payload that
 #: is still not the shipped quantiser's. Both are recorded in `check_ffn_pack_model.py`, which
 #: FAILS at the model geometry. Off until that gate passes.
-FFN_PACK_NATIVE = True
+FFN_PACK_NATIVE = False
 
 # Ablation only, same contract as SKIP_QZ/SKIP_SYNCS: runs the model with the gate/up dequantise,
 # the GELU, the multiply and the down quantise all removed but with the pack's kernel *also*
 # skipped, so the down submits read a stale payload and every number is garbage. It measures the
 # ceiling the pack could ever win (the reroute), separately from what the pack itself costs.
 PACK_ABLATE = False
+#: The two FFN shapes are gated separately. The narrow blocks (one 12288-wide plane buffer, gate at
+#: [0,6144) and up at [6144,12288)) are **bitwise in model**: with only those packed, the 128-token
+#: fixture's logits are identical to the control (262144/262144, argmax 2094). The wide blocks (two
+#: 12288-wide plane buffers) still differ (relative RMS 0.50, argmax 67240) and are therefore off
+#: until `check_ffn_pack_model.py PACK_SHAPE=wide` names the defect.
+FFN_PACK_SEPARATE = False
 # Re-measured on the SDK-body tree (its first verdict predated it): still a loss, and its SDK plane
 # read is not exact. Prefill 532.7 vs 503.9 ms at 66.5-68.4 C, while the in-call dequantise fell
 # 43.6 -> 15.6 ms - the pack it adds costs more than the fp32 write it removes. `logits_sha256_16`
@@ -2292,15 +2298,17 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0):
     # the prefill A/B a single-variable change.
     if rows < 2 or rows != plans[0].key.m or plans[0].key.m_rows not in (0, rows):
       return None
+    if separate and not FFN_PACK_SEPARATE:
+      return None
     try:
       import ffn_pack_native as FP
     except ImportError:
       from extra.rockchip import ffn_pack_native as FP
     FP.Pack.ablate = PACK_ABLATE
-    pack = FP.Pack(gate_raw, up_raw,
-                   FP.from_addr(gate_a, (rows,), dtypes.float), FP.from_addr(up_a, (rows,), dtypes.float),
-                   gate_w, up_w, rows, half, pw, blocked, separate,
-                   token_addr=plans[0].out.addr)
+    if not isinstance(gate_a, int) or not isinstance(up_a, int):
+      raise TypeError(f"pack scales must be payload addresses, got {type(gate_a)}/{type(up_a)}")
+    pack = FP.Pack(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, pw, blocked, separate,
+                   token_addr=plans[0].out.addr, device=linear.device)
     return pack.token(), pack
   act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw, blocked)
   return act.reshape(*x.shape[:-1], half)
@@ -2423,8 +2431,14 @@ def fuse_linears(model) -> int:
 
 
 def replace_linears(model) -> int:
-    """Swap every nn.Linear reachable from `model` for NPULinear; returns the count."""
-    if FFN_TAIL_NATIVE:
+    """Swap every nn.Linear reachable from `model` for NPULinear; returns the count.
+
+    Also installs the FFN hook. The guard here read `if FFN_TAIL_NATIVE:` only, so turning on
+    `FFN_PACK_NATIVE` left `model.FFN_TAIL_ACTIVATION` at None and the pack was never called - two
+    "pack on/off" runs were the same configuration, and their 40 ms difference was process-level,
+    not the pack (M530).
+    """
+    if FFN_TAIL_NATIVE or FFN_PACK_NATIVE:
       import tinygrad.llm.model as _model
       _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
     return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) else NPULinear(linear))
