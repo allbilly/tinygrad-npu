@@ -170,9 +170,19 @@ reasons {'device PYTHON': 336} · arr_ms 7.73 · exec_ms 12543 · compile_ms 754
 Over 63 decode tokens: **27.0 calls/token run inside C segments, 5.3 calls/token fall to `device PYTHON`**. So the
 captured program exists and carries most of the work; the qk-norm ops are among the ones outside it.
 
-That is the integration target, stated concretely: move the qk-norm reduce+scale pair from the 5.3 Python calls/token
-into the 27.0 C calls/token. At ~5 us per Python dispatch, recovering all of it is ~0.28 ms - the same estimate as
-before, now with the mechanism and the counter that measures it.
+**The 5.3/token are host-device ops, not kernels outside a segment.** `replay_c.py:445` is the only producer of that tag:
+
+```python
+_reason(f"device {kind}")        # line 445
+```
+
+so `device PYTHON` means the op's **device is PYTHON** - the scheduler put it on the host, and `replay_c` inlines only
+C kernels. The 336 are therefore scalar/eps/reshape-class host ops inside the captured linear (5.3 per token), not the
+qk-norm pair sitting outside a segment.
+
+That makes the fix an **algebra/scheduler** change, not a `replay_c` inclusion: remove or fold those host ops so they
+stop costing a Python round-trip per token (e.g. pass `eps` as a kernel argument instead of a tensor op). ~0.28 ms is
+still the prize, and `calls_py` is still the counter that proves recovery.
 
 So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
 ~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
