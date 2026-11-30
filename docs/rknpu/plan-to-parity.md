@@ -438,7 +438,7 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
-## Gemma4: the ABBA instrument, and what it retracts
+## Gemma4: the ABBA instrument (broken, M536)
 
 `ab_fused_host.py` is the in-process ABBA the plan needs. Two fixes made it usable for this row:
 it now installs `replay_c` (the cell's configuration) and it no longer calls `gguf_parse` (it
@@ -450,41 +450,22 @@ DEV=CPU .venv/bin/python extra/rockchip/ab_fused_host.py \
   --ckpt .../Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf --prompt 128 --which dequant --rounds 3
 ```
 
-**Its first measurement retracts a shipped decision.** `PARALLEL_DEQUANT` off vs on, 12 trials
-interleaved ABBA, 71.2-77.6 C:
+**This harness was broken (M536), and its two verdicts are withdrawn.** It built one `TinyJit` and
+swapped the switch between calls. `TinyJit` traces on its second call and replays `self.captured`
+afterwards, so the warm-up captured a single arm and every later trial replayed it. The 0.3 % spread
+was therefore a repeatability measurement of one program, not an A/B. Rebuilt in the current plan
+section: one capture per arm, identity digests, and a `--which none` fairness control.
 
-| arm | median | on/off | paired rounds faster | arm spread |
-| --- | --: | --: | --: | --: |
-| dequantise serial | 566.46 ms | | | |
-| dequantise pooled | 566.19 ms | **0.9995x** | 2/3 | 0.3 % |
+## Dequantise vectorisation: bitwise, timing unverified
 
-So the pool is **neutral**, and the 137 ms I attributed to it (718.13 -> 581.22 across two
-processes) was M531's variance, not the switch. The constant stays True (it is neutral, not a
-regression), but it is not a lever and the cell's 555.60 does not depend on it.
+**The instrument that produced this verdict was invalid (M536): both arms replayed one capture.** The
+bitwise part stands (it is a property of the emitted code, checked against the scalar path at five
+geometries). What is withdrawn is the timing: 0.9998x is not a measurement of the float4 arm. The
+bandwidth argument below is a hypothesis to test with the corrected harness, not a result.
 
-**The instrument's own quality**: 0.3 % spread across 12 trials spanning 6.4 C — it resolves ~2 ms,
-which is what every remaining lever needs.
-
-## The dequantise is not arithmetic-bound: vectorising it is refuted
-
-The plan's second-largest ask was "vectorise the dequantise loads, expect 105 -> 55-70 ms". It is
-implemented (`DQ_VEC` in `npu_linear.py`: one `int4` load per four columns, same unfused multiply
-chain) and it is **bitwise at five geometries** - (128,12288,1536), (128,1536,4096), (128,4096,1536),
-(128,1536,2048) and decode (1,4096,1536), all `max abs diff 0`. Then the ABBA:
-
-| dequantise | median | on/off | paired rounds faster | arm spread |
-| --- | --: | --: | --: | --: |
-| scalar loads | 578.32 ms | | | |
-| float4 loads | 578.20 ms | **0.9998x** | 1/3 | 0.3 % |
-
-So the class is not loop-bound. Its 105 ms moves 832 MB (planes read + fp32 written) in 105 ms,
-i.e. ~8 GB/s against a 33.8 GB/s bus: the cost is per-plane latency on freshly DMA-written buffers,
-not the arithmetic and not raw bandwidth. **A faster dequantise needs fewer, larger passes over the
-planes (or overlap with the next submit, which the blocking ioctl forbids), not a wider loop.**
-`DQ_VEC` ships **off**; the code and the measurement stay.
-
-That is the plan's stopping rule firing: if the dequantise does not move, the reachable total is
-~100 ms against a 118.2 ms requirement.
+The class moves 832 MB (planes read + fp32 written) in 105 ms, i.e. ~8 GB/s against a 33.8 GB/s
+bus, so the cost is plausibly per-plane latency on freshly DMA-written buffers rather than the
+arithmetic. `DQ_VEC` ships **off** until the corrected ABBA says otherwise; the code stays.
 
 ## Where the pack actually has to go: inside the down plan's C function
 
@@ -674,44 +655,122 @@ are then read back twice (GELU, quantise).
 3. Everything below (syncs 9.3, embedding gather 7.5, norm 5-9, quantise 2.8) is unchanged and
    still small against 281 ms; do not start there.
 
-## Gemma4 to 437.36 (the reference measured on this board): the full host programme
+## Gemma4 to 437.36: the current plan
 
-479.08 is the published cell; the reference engine measures **437.36 ms here** (437.36 / 436.81 /
-437.41 at the row's 128-token fixture, temperature 0). Against that, our certified 496.46 is
-**+59.10 ms**, and the split is not what it is against 479.08:
+**Target 437.36 ms; certified 546.16 ms; gap 108.80 ms** (547.41 / 545.84 / 546.16, device 280.8,
+decode 11.384, 74.8-77.6 C, `results/gemma4-sdkoff`). The previous cell was 555.60 ms with the SDK
+body; the 9.44 ms is the measured SDK host penalty (`results/abba-sdk`). The reference's own request
+on this board is 437.36 ms at 379 submits and 238.70 ms of device time.
 
-| class | ours | reference | delta |
+### Blocker: the in-process A/B measured the same program twice
+
+`ab_fused_host.py` swapped a Python constant, cleared `_FUSED_PLANS`/`_FUSED_PROGRAMS`, and then
+called the model's **single** `prefill_jit`. `TinyJit` traces on its second call and replays
+`self.captured` afterwards (`tinygrad/engine/jit.py:127`), so the warm-up loop captured one arm and
+every later trial, "off" included, executed that capture. Its two verdicts are therefore unverified:
+
+| claim | quoted | status |
+| --- | --- | --- |
+| `PARALLEL_DEQUANT` neutral | 0.9995x, 2/3 rounds | **withdrawn**, the off arm never ran (M536) |
+| `DQ_VEC` neutral | 0.9998x, 1/3 rounds | **withdrawn**, same defect (M536) |
+
+The harness must build **one capture per arm**, record an identity digest per capture, and prove
+with two controls that it can distinguish programs before any lever is judged.
+
+### Second question: the reference's TTFT boundary is not settled
+
+`results/ref-gemma4-body/report.json` reports 379 submits / 238.70 ms for a one-output-token
+request and derives 102 / 163.25 by subtracting a decode step, while the full request is
+17,830 submits = 379 + 63 x 277. The two readings describe different boundaries (with and without
+the first generated token's body). Our blocking-ioctl wall and the reference driver's `hw_ms` are
+also different clocks. The 437.36 target is unaffected; the **cause** of the 118.24 ms is not to be
+assumed to be "all host" until the last submit before first-token emission is named.
+
+### Eight-hour execution plan
+
+| elapsed | work | decision at the deadline |
+| --- | --- | --- |
+| 0:00-1:00 | Rebuild `ab_fused_host.py`: one `TinyJit` capture per arm, its own plans and hook configuration, context 512 and the cell's prompt, affinity and replay. Identity = generated-source digests + `Pack.fill` count + skip-quantise output devices. Fix the round dT (it subtracted two fresh sensor reads). | Two controls pass: `--which none` (two independent captures of the same config) agrees within 2 ms, and `--which sdk` (a known different body) shows different digests and a large delta. If either fails, repair the harness before judging a lever. |
+| 1:00-2:00 | Reconcile the reference from `samples-prefill+1.json`, `samples-prefill+2.json` and `labels.json`: name the last submit before first-token emission and the first decode geometry after it; compare our submit duration to the reference's at the same geometry. | Choose the branch: if device matches, work eliminated host passes; if a device or wait gap remains, work the mismatching projection family. No savings from submit counts alone. |
+| 2:00-3:30 | Measure the FFN pack ceiling on the corrected ABBA: current path against a diagnostic bypass of the gate/up dequantise, GELU, multiply and down quantise with shapes and placement intact, counting `Pack.fill`, down quantisers and `E_524288_3`. Then narrow-shape pack with a ROCKCHIP dependency token, checking the down output stays on ROCKCHIP. | If the ceiling is small, stop the pack work. If narrow is bitwise and wins wall, bank it. If a token variant still copies or misorders, stop and put the pack inside the down plan's C function only if the ceiling pays for the port. |
+| 3:30-5:00 | If the pack earned it: fix the wide two-plane shape with a numpy-only harness, comparing gate plane, up plane, scales, activation and exact down-input bytes per 4096-wide tile with distinguishable inputs. Otherwise spend the slot on the largest verified reference discrepancy from 1:00-2:00. | Enable wide only with exact boundary bytes, bitwise model logits, the expected executed calls and a paired wall win. |
+| 5:00-6:30 | Reprofile the best correct combined candidate and test one class: attention QK/PV by ablation at the real context; or the sync invalidation range; or the named device discrepancy. | Pick the largest recoverable wall delta, not the largest instrumented kernel. |
+| 6:30-7:00 | Compare control against all accepted changes in one process, five ABBA rounds if stable; report paired ratios, wins out of ten, both spreads, temperatures, clocks, identities. Re-run the logits gate. | Freeze the candidate here. |
+| 7:00-8:00 | Certify with `bench_replay_c.py` at the recorded argv: 128/63/context 512, 3 warm-ups + 3 measured, all trials, median, device, temperature band. Re-run once if the margin is inside the spread. | Report "on par" when inside the spread, never "ahead". |
+
+### Measured results (harness rebuilt, this session)
+
+**The harness is now valid.** `--which none` builds two independent captures of the same
+configuration: 542.03 vs 543.03 ms, **+1.0 ms**, arm spreads 0.1/0.2 %, 73.9-77.6 C. The positive
+control (`--which sdk`) changes the source digest and moves the wall, so the instrument separates
+programs rather than repeating one.
+
+**The SDK body trades 39.4 ms of device for 49.0 ms of host, and loses 9.7 ms at the wall.**
+
+| arm | wall | device | host | submits |
+| --- | --: | --: | --: | --: |
+| `SDK_PREFILL=False` (standard body) | 537.77 | 277.59 | 260.18 | 297 |
+| `SDK_PREFILL=True` (shipped) | 547.43 | 238.22 | 309.21 | 297 |
+
+So the shipped body is the faster GEMM and the slower prefill. The reference has the SDK device body
+*and* a 198.7 ms host, i.e. it does not pay this read.
+
+**The in-C FFN pack is bitwise and loses ~330 ms.** It is gated BITWISE at the model geometry
+(`check_ffn_pack_model.py`, both K groups, 196608/196608) and in model (262144/262144 logits, argmax
+2094), and it runs with no token, no device bridge and no extra pass (30 pack kernels, down output on
+ROCKCHIP). Its cost:
+
+| arm (all packed) | wall | device | host |
 | --- | --: | --: | --: |
-| device | 232.5 | 238.7 | **-6.2 (we are ahead)** |
-| host | 264.0 | ~198.7 | **+65.3** |
-| wall | 496.46 | 437.36 | +59.10 |
+| gate/up body SDK (blocked planes) | 984.73 | 229.76 | 754.97 |
+| gate/up body standard (row-major planes) | 857.49 | 269.60 | 587.89 |
 
-So 437.36 requires **65.3 ms of host**, not 17.4. That is a different programme: the 479.08 target
-is one step (the FFN pack); 437.36 is the whole host architecture the reference ships.
+Against the unpacked 549-567 baseline that is a loss of 300+. The cause is measured, not guessed:
+the pack computes `gelu(gate)*up` **twice per element** (max scan, then quantise) in a
+single-threaded C loop, over 15 blocks x 128 rows x 6144 columns = 23.6 M `exp2` evaluations. The
+graph's GELU it replaces is already vectorised and four-threaded (17.4 ms). The pack is the right
+lever for the reference because their GELU cost 210.96 ms; here it is the wrong trade.
 
-| host class | ours | reference | recoverable | source |
-| --- | --: | --: | --: | --- |
-| FFN path (dequantise + GELU + swiglu) | ~91 | **61.8** (`rockchip_int8_gelu_pack`) | 29-45 | `ref_host_split.py` |
-| cache syncs | 19.0 | in the copies | 9.3 | `SKIP_SYNCS` bound |
-| in-call quantise | 22.8 | 20.0 | 2.8 | same |
-| packed-embedding gather | 8.3 (1 call) | 0.74 | 7.5 | `E_32_35_8_8_4_4` vs `benchmark.md` |
-| norm class (`E_32_512_3_4` + `r_128_384_4`) | 23.2 | 4.6 + 8.8 | 5-9 | same |
-| attention | ~22 (phase stubs) | ~11-22 | 0-10 | same blocking; not a lever |
-| python / dispatch / unaccounted | ~21 | ~10 | ≤11 | site profile 98 % |
+An earlier 72.9 ms "win" for the pack was **dead-code elimination**: the down plan read the planes by
+baked address, so the scheduler saw the gate/up plans as unused and removed 15 submits / 26 ms of
+device work, and the logits were wrong (M537). The dependency input fixed the elimination and exposed
+the real cost.
 
-Credible total: **54-75 ms**, i.e. 437.36 is reachable only if the FFN pack lands near the
-reference's 61.8 ms *and* three of the four smaller items follow. Steps, in order:
+**`DQ_VEC` is neutral, now measured correctly**: 549.08 (scalar) vs 549.82 (float4), 1.0013x, 0/3
+rounds, host +0.9 ms, device -0.2 ms. The SDK dequantise is not load-width-bound; the blocked lane is
+four contiguous int32 already, and the cost is the 2 KB stride between lanes.
 
-1. **FFN pack** (`ffn_pack_native`, kernel built and gated standalone at RMS 8e-5): payload supplier
-   through the fused plan (`no_qz` key field, external buffer), one `pack()` per down K group,
-   gate by relative-RMS logits <= 0.01, A/B with FFN host <= 73.6 ms (479.08) and <= 62 ms (437.36).
-2. **Syncs**: 9.3 ms is cache maintenance over 346 MB of output planes; needs a non-cacheable plane
-   mapping or a narrower invalidation, not `SKIP_SYNCS`.
-3. **Packed embedding gather**: 8.28 ms in one call against the reference's 0.74 ms lookup.
-4. **Norm class**: 13.7 + 9.5 ms against 4.6 + 8.8; the fused residual+stride-3 form is the floor
-   arithmetic already documented (~35 % = 5 ms).
-5. **Quantise**: 22.8 against 20.0; only after 1-4.
+**What this leaves.** With the SDK body, host 309.2 against the reference's 198.7. The measured
+classes are dequantise ~105 (not load-bound), attention ~57 against 11, norm ~35, syncs ~26,
+quantise ~22. The largest single class gap is attention, not the FFN.
 
-Stopping rule: after each step, certify 3+3 and compare against both targets. 479.08 is reached when
-the wall is <= 479.08; 437.36 additionally needs steps 2-4. Do not merge steps; each changes the
-critical path and each needs its own relative-RMS or bitwise gate.
+### The certified result, and what is left
+
+**`gemma4-sdkoff`: 546.16 ms** (547.41 / 545.84 / 546.16), decode 11.384 tok/s, 297 submits,
+280.8 ms device, 74.8-77.6 C, DDR 2112 / CPU6 2256000 pinned. Shipped change: `SDK_PREFILL=False`,
+which the ABBA measures at -9.7 ms (it removes 49.0 ms of host for 39.4 ms of device).
+
+**Attention is 68.9 ms in model and at the hardware floor.** `NOATTN8` (whole prefill attention
+stubbed) saves 68.9 ms, 3/3 rounds, 0.2/0.7 % spreads. Phase stubs inside the kernel: QK 20.6 ms,
+softmax 6.4 ms, PV 0.7 ms. The kernel's arithmetic is ~4.7 GFLOP (2 x 128^2/2 x 16 heads x 256 dim x
+35 blocks), so 69 ms is **~68 GFLOP/s on four A76 cores**, i.e. compute peak. The reference's 11 ms
+for the same shape would be 427 GFLOP/s and cannot be the same computation; its component profile is
+the known-inflating cohort, so it is not a budget (M482).
+
+**`QK16` is a real 2.3 ms and stays off.** fp16 QK accumulation: 544.50 -> 542.18 ms, 0.9957x, 3/3
+rounds, host -2.87 ms. It is numerics-changing and 2.3 ms is far inside the cell's between-process
+spread (14-40 ms), so it cannot be certified; it is recorded, not shipped.
+
+**The pack remains the only structural FFN idea and it loses** (see above). A single-pass, pooled
+version would at best recover ~25 ms against the ~60 it removes, because the graph's GELU is already
+four-threaded at 17.4 ms. The reference's pack is not evidence for this tree.
+
+### Budget and stopping rule
+
+The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
+projected, still 32.24 short. The missing amount has to come from a named difference between the
+engines or from a lever the invalid harness dismissed; it cannot come from counting the wide-copy
+saving twice. Gate every numerics-preserving change bitwise at the row geometry **and** on the
+actual logits tensor; gate a numerics-changing candidate on relative-RMS logits <= 0.01. A token
+digest is not that gate. Stop and report the remaining class rather than shipping a change whose
+only evidence is an instrumented absolute.

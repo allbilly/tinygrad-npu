@@ -99,7 +99,12 @@ def main() -> int:
     ref = ref.realize().numpy()
 
     pack = FP.Pack(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, ROWS, HALF, pw, key.sdk, SEPARATE,
-                   token_addr=plans[0].out.addr)
+                   token_addr=plans[0].out.addr,
+                   gate_plane_addr=plans[0].out.addr,
+                   up_plane_addr=(plans[1] if SEPARATE else plans[0]).out.addr)
+    # The down plan's ignored fourth input orders it after the gate/up submit (in the model this is
+    # the same edge; here the plans are on CPU, so it is also what keeps the CALL single-device).
+    pack.dep = plans[-1]._device_out
     cand = None
     packs: list = []
     for k0, _dep in GROUPS:

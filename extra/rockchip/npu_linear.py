@@ -452,7 +452,9 @@ _SYNC_REQUEST = _drm_request(0x45, ctypes.sizeof(rk.struct_rknpu_mem_sync))
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 13   # 10 = split task address, 11 = probe output dump, 12 = probe input dump; 9 is skip_quantise
+_PARAMS = 19   # 9 = skip_quantise, 10 = split task address, 11/12 = probe dumps,
+               # 13..18 = in-C FFN pack: gate plane, up plane, gate scales, up scales,
+               # gate weight scales, up weight scales
 
 
 @dataclass(frozen=True)
@@ -520,6 +522,10 @@ class _FusedKey:
     # r_256_4 reduce. Both slots are probe-only today, so the params array stays 13 entries and no
     # allocation moves (M150). With norm=False the emitted source is unchanged byte for byte.
     norm: bool = False
+    # In-C FFN pack: `(rows, half, pw, blocked, separate)` reads the gate/up planes from params
+    # 13..18 and writes this plan's own payload, replacing the activation quantise. Geometry only, so
+    # every block of a shape shares one source; the addresses ride in the plan's parameter block.
+    pack: tuple | None = None
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -999,6 +1005,33 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     rkq_dispatch_t *dfp = (rkq_dispatch_t *)daddr;
     if (dfp(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[13] += 1;
   }}"""
+    fp_src = ""
+    if key.pack is not None:
+      # The FFN pack runs HERE, inside the down plan's C function, instead of as its own CPU kernel.
+      # A CPU kernel that consumes the gate/up plane view cannot exist in this tree: `_raw_view` is an
+      # AFTER over the gate/up plan's ROCKCHIP call, so that call's ROCKCHIP PARAMs sit in the pack
+      # kernel's toposort and `assert_all_same_devices` rejects it. Here the planes arrive as raw
+      # addresses in params, invisible to the scheduler, and the payload write is ordered by the same
+      # function that submits the down GEMM - no token, no extra pass, no device question.
+      import ffn_pack_native as _FP
+      rows_p, half_p, pw_p, blocked_p, separate_p = key.pack
+      fp_src = (_FP.helpers() + _FP.plane_helpers(rows_p, pw_p, blocked_p, separate_p, half_p)
+                + "\n#pragma clang fp contract(on)")
+      qz_prelude = qz_group = ""
+      qz_body = f"""
+  {{
+    float *hdr = scales;
+    const int *gate = (const int *)params[13];
+    const int *up = (const int *)params[14];
+    const float *gs = (const float *)params[15];
+    const float *us = (const float *)params[16];
+    const float *gw = (const float *)params[17];
+    const float *uw = (const float *)params[18];
+    {_FP.loop(rows_p, key.k, key.k_offset)}
+  }}
+  {{
+#pragma clang fp contract(off)
+  }}"""
     dump_block = "" if not key.dump else f"""
   if (params[11]) {{ float *d = (float*)params[11]; for (int i = 0; i < {key.m * key.n}; i++) d[i] = out[i]; }}"""
     # The two cache-maintenance syncs, accumulated into `fused_stats[5]` (`sync_ns`). The dequantise
@@ -1047,7 +1080,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     return f"""#pragma clang fp contract(off)
 {'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if DQ_VEC else ''}
 {'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if DQ_VEC else ''}
-{_QZ_HELPER}{half_helper}
+{_QZ_HELPER}{half_helper}{fp_src}
 typedef unsigned int U32;
 typedef unsigned long long U64;
 extern int ioctl(int,unsigned long,...);
@@ -1114,8 +1147,19 @@ def _fused_program(key: _FusedKey) -> UOp:
                 sink, UOp(Ops.LINEAR, src=(out, inp, params, res)),
                 UOp(Ops.SOURCE, arg=source), UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(source))))
             return prog
-        sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
         renderer = _cpu_renderer()
+        if key.pack is not None:
+            # Fourth input, never read: it carries the gate/up submit's buffer so the scheduler
+            # orders this plan after the planes the pack reads by address (M537). Binding the gate/up
+            # *device* output keeps every PARAM on ROCKCHIP; a CPU plane view would mix devices.
+            dep = UOp.placeholder((1,), dtypes.float, 3)
+            sink = UOp.sink(out, inp, params, dep, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
+            info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3))
+            _FUSED_PROGRAMS[key] = prog = UOp(Ops.PROGRAM, arg=info, src=(
+                sink, UOp(Ops.LINEAR, src=(out, inp, params, dep)),
+                UOp(Ops.SOURCE, arg=source), UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(source))))
+            return prog
+        sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
         info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2))
         _FUSED_PROGRAMS[key] = prog = UOp(Ops.PROGRAM, arg=info, src=(
             sink, UOp(Ops.LINEAR, src=(out, inp, params)),
@@ -1140,7 +1184,8 @@ class _FusedInt8Plan:
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
                  col_tiles: tuple = (), residual: bool = False, norm: bool = False,
-                 k2: int = 0, col_wdma: tuple[int, ...] | None = None):
+                 k2: int = 0, col_wdma: tuple[int, ...] | None = None,
+                 pack: tuple | None = None):
         self.status = ctypes.c_int(0)
         self.norm = norm
         self._raw_tensor = None
@@ -1260,7 +1305,7 @@ class _FusedInt8Plan:
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual,
-            norm=norm, sdk=sdk)
+            norm=norm, sdk=sdk, pack=pack)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -1274,7 +1319,8 @@ class _FusedInt8Plan:
             self.payload.meta.obj_addr, self.out.meta.obj_addr, dev.fd.fd,
             dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0,
             ctypes.addressof(dump_buf) if dump_buf is not None else 0,
-            ctypes.addressof(in_dump_buf) if in_dump_buf is not None else 0), _PARAMS * 8)
+            ctypes.addressof(in_dump_buf) if in_dump_buf is not None else 0,
+            *([0] * 6)), _PARAMS * 8)   # 13..18 are the in-C pack's six addresses
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -1301,7 +1347,7 @@ class _FusedInt8Plan:
         return None
 
     def __call__(self, x: Tensor, residual: Tensor | None = None, skip_qz: bool = False,
-                 out_device: str | None = None) -> Tensor:
+                 out_device: str | None = None, dep: Tensor | None = None) -> Tensor:
         # The ioctl runs at realize time, so a failure is only visible here, on the next call.
         # Failing loud on the next Linear is better than silently returning zeroes.
         if (err := self.status.value) != 0:
@@ -1325,10 +1371,19 @@ class _FusedInt8Plan:
           ctypes.memmove(self.params.buffer._buf + 9*8, ctypes.byref(ctypes.c_uint64(want)), 8)
           self._skip_set = want
         out = Tensor(UOp.alloc(self.shape, dtypes.float, device=out_device or x.device, bind_on_realize=True))
+        if skip_qz: _SKIP_QZ_OUT_DEVICES.add(str(out.device))
         # custom_kernel would rebuild the placeholders (0.16 ms for two buffers) and throw them
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
-        if self.key.residual:
+        if self.key.pack is not None:
+            if dep is None: raise ValueError("this packed plan needs its gate/up dependency tensor")
+            if self.key.residual:
+                if residual is None: raise ValueError("this plan fuses a residual but none was given")
+                call = self.program.call(out.uop, x.uop, self.params, residual.uop)
+            else:
+                # Input slot 3 is the pack's ordering edge (the gate/up output); never read.
+                call = self.program.call(out.uop, x.uop, self.params, dep.uop)
+        elif self.key.residual:
             if residual is None: raise ValueError("this plan fuses a residual but none was given")
             call = self.program.call(out.uop, x.uop, self.params, residual.uop)
         elif self.key.norm:
@@ -1338,7 +1393,9 @@ class _FusedInt8Plan:
         if self.key.raw_out:
             # `raw_out` skips the dequantise, so nothing writes `out`'s fresh allocation -- the NPU's
             # int32 planes stay in the plan's own buffer. Return a view of that buffer (the caller is
-            # logits_native, which reads it as int32), ordered after the submit.
+            # logits_native, which reads it as int32), ordered after the submit. The device handle of
+            # the same output is kept for a packed consumer's dependency edge.
+            self._device_out = Tensor(out.uop.after(call))
             return self._raw_view(call)
         return Tensor(out.uop.after(call))
 
@@ -1361,6 +1418,10 @@ class _FusedInt8Plan:
 _FUSED_PLANS: dict[tuple, _FusedInt8Plan] = {}
 # which activation rows already have their codes in a given payload (see _row_key)
 _QUANTISED: dict[tuple, bool] = {}
+#: Devices of the outputs of externally-filled payload calls (`skip_qz`, i.e. the FFN pack). The
+#: down projection must stay on the model's device; a CPU view used as the ordering token once put
+#: it on the host and cost +290 ms. Instrumentation only.
+_SKIP_QZ_OUT_DEVICES: set[str] = set()
 
 # Scratch is shared per geometry rather than per Linear: a per-plan plane buffer would cost
 # 2.4 MB for every 64-row ffn plan, i.e. ~600 MB for the 4B. Pooled, the whole model needs one
@@ -1506,7 +1567,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 dump_buf=None, in_dump_buf=None, raw_out: bool = False,
                 buffer_slot: int = 0, col_tiles: tuple = (), residual: bool = False,
                 norm: bool = False, k2: int = 0,
-                col_wdma: tuple[int, ...] | None = None) -> _FusedInt8Plan:
+                col_wdma: tuple[int, ...] | None = None,
+                pack=None) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
@@ -1518,10 +1580,11 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
     m_task, m_rows = ((64, m) if (m == 128 and (k > 2048 or FORCE_MROWS64)
                                  and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
+    pack_geom = None if pack is None else (pack.rows, pack.half, pack.pw, pack.blocked, pack.separate)
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, k2,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out, buffer_slot, col_tiles, residual, norm)
+           raw_out, buffer_slot, col_tiles, residual, norm, pack_geom)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -1538,8 +1601,23 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
                                                       residual=residual, norm=norm, k2=k2,
-                                                      col_wdma=col_wdma)
+                                                      col_wdma=col_wdma, pack=pack_geom)
+        if pack is not None:
+            # Addresses the C function reads directly. The weight scales are CPU tensors (only the
+            # codes are moved to the device), and the plane/payload addresses are the same pooled
+            # buffers the gate/up plans already own.
+            buf = plan.params.buffer._buf
+            base = buf if isinstance(buf, int) else ctypes.addressof(buf)
+            ctypes.memmove(base + 13 * 8, struct.pack(
+                "<6Q", pack.gate_plane_addr, pack.up_plane_addr, pack.a_gate, pack.a_up,
+                _cpu_addr(pack.gate_w), _cpu_addr(pack.up_w)), 48)
     return plan
+
+
+def _cpu_addr(t: Tensor) -> int:
+    """CPU virtual address of a realized tensor's buffer (scales live on the host)."""
+    buf = t.uop.buffer._buf
+    return buf if isinstance(buf, int) else ctypes.addressof(buf)
 
 
 # Per-output-width core split, for in-model A/B only (cores=3 is the shipped value everywhere).
@@ -1554,8 +1632,11 @@ PREFILL_TILE_W = 12288
 # the exact geometry and 1.702 ms against 2.403 ms per projection, alternating on identical buffers
 # in one process (extra/rockchip/check_sdk_body.py): 0.7085x = 38.6 ms over 55 calls. It needs the
 # blocked lhs quantiser and the DPU's (n/4, m, 4) output index, both emitted only when this is True.
-# OFF until the in-model A/B and 3+3 land; the shipped path is untouched while False.
-SDK_PREFILL = True
+# Measured with the corrected in-process ABBA (2026-12, 2 rounds, 74.8-78.5 C): the SDK body buys
+# 39.4 ms of device and pays 49.0 ms of host, so it LOSES 9.7 ms at the wall (537.77 standard vs
+# 547.43 SDK). Both chains are bitwise-gated (`check_sdk_linear.py`), so the standard body ships and
+# the 9.7 ms is banked. Re-enabling needs the host penalty removed, not the GEMM measured.
+SDK_PREFILL = False
 CORES_OVERRIDE: dict[int, int] = {}
 # A/B: the ssm_alpha+ssm_beta fusion is suspected of breaking numerics (logits are zero in the
 # fused stack while stock Linears give real logits). Set False to grade the unfused path.
@@ -1690,21 +1771,21 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
     if w_scale.shape[0] < column_offset + n:
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
     if pack is not None:
-        # The payload IS the activation here, so the plan's geometry comes from the tile (row stride
-        # `k`, no K window) rather than from `dense`, whose values are never read: the pack has just
-        # written this tile's codes and scales into the plan's own payload buffer.
-        dev = _device(device)
-        plan = _fused_plan(dev, m, n, k, k, cores, column_offset, k, row_offset, 0, weight, w_scale,
+        # In-C pack: the down plan's own C function reads the gate/up planes from params 13..18,
+        # writes this plan's payload, then submits. `dense` is the block's real activation (the FFN
+        # input), so the plan's output stays on the model's device and the pack adds no pass and no
+        # token. `row_stride` is `dense.shape[1]` only to size the input placeholder, which the pack
+        # variant never reads; the geometry that matters (k, k_offset) comes from the weight tile.
+        plan = _fused_plan(_device(device), m, n, k, dense.shape[1], cores, column_offset,
+                           dense.shape[1], row_offset, k_offset, weight, w_scale,
                            False, dump_buf=dump_buf, raw_out=raw_out, private=private,
                            buffer_slot=buffer_slot, col_tiles=col_tiles, col_wdma=col_wdma,
-                           residual=residual is not None and not raw_out)
+                           residual=residual is not None and not raw_out, pack=pack)
         if plan_out is not None:
             plan_out.append(plan)
-        # `sync_mem(TO_DEVICE)` in the C function uploads exactly these bytes, and the token the pack
-        # returns orders this submit after it. `out` still lands on the model's device, which the
-        # token (a CPU view of the payload) is not.
-        tok = pack.fill(plan.payload.addr, k, k_offset)
-        return plan(tok, residual, skip_qz=True, out_device=dense.device)
+        pack.fills.append((k_offset, k))
+        type(pack).emitted += 1
+        return plan(dense, residual, dep=pack.dep)
     depth_in = max(0, min(k, dense.shape[1] - k_offset))
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
                        row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
@@ -2339,9 +2420,19 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0):
     FP.Pack.ablate = PACK_ABLATE
     if not isinstance(gate_a, int) or not isinstance(up_a, int):
       raise TypeError(f"pack scales must be payload addresses, got {type(gate_a)}/{type(up_a)}")
-    pack = FP.Pack(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, pw, blocked, separate,
-                   token_addr=plans[0].out.addr, device=linear.device)
-    return pack.token(), pack
+    # The pack kernel's CALL must be all-CPU (its planes and payload are CPU views), so the two
+    # weight-scale tensors are copied to the host here. They are 4 bytes x width - 24 KB per block -
+    # and the copy is part of the measured arm; the in-C pack removes it with the token.
+    pack = FP.Pack(gate_raw, up_raw, gate_a, up_a, gate_w, up_w,
+                   rows, half, pw, blocked, separate,
+                   token_addr=plans[0].out.addr, device=linear.device,
+                   gate_plane_addr=plans[0].out.addr,
+                   up_plane_addr=(plans[1] if separate else plans[0]).out.addr)
+    # The down plan takes the gate/up plan's ROCKCHIP output as an ignored fourth input: the pack
+    # reads the planes through baked addresses, so without that edge the gate/up plans are dead code
+    # and are eliminated (measured 15 fewer submits, -26 ms of device time and wrong logits - M537).
+    pack.dep = plans[-1]._device_out
+    return x, pack
   act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw, blocked)
   return act.reshape(*x.shape[:-1], half)
 
@@ -2470,9 +2561,12 @@ def replace_linears(model) -> int:
     "pack on/off" runs were the same configuration, and their 40 ms difference was process-level,
     not the pack (M530).
     """
-    if FFN_TAIL_NATIVE or FFN_PACK_NATIVE:
-      import tinygrad.llm.model as _model
-      _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
+    # Installed unconditionally: `ffn_gateup_activation` returns None unless FFN_TAIL_NATIVE or
+    # FFN_PACK_NATIVE is set *at emission time*, so the hook is inert by default, and a switch
+    # flipped between two captures changes the graph. Installing it behind a flag made every
+    # "pack on" arm captured after preparation a no-op (M530).
+    import tinygrad.llm.model as _model
+    _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
     return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) else NPULinear(linear))
 
 

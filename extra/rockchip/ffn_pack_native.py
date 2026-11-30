@@ -52,9 +52,12 @@ def _name(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separ
           f"{'_sep' if separate else ''}{'_blk' if blocked else '_row'}")
 
 
-def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
-          a_gate: int, a_up: int) -> str:
-  header = (rows * 4 + 63) // 64 * 64
+def helpers() -> str:
+  """Types and arithmetic shared verbatim by the standalone kernel and the in-C pack."""
+  return f"{_TYPES}\n{_DEQ}\n{_ACT}\n{_DQ}"
+
+
+def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) -> str:
   # The part base is `(col/pw)*pw*rows` int32 for BOTH layouts: the SDK body is handed a BYTE dst
   # (`out_dma + offset*m*4`) for a (n/4, m, 4) part of `width*m` int32, which is `offset*m` int32 -
   # `check_sdk_body.py` reads it exactly that way. A `*4` here (and in the dequantise, M522) makes
@@ -62,33 +65,23 @@ def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separ
   inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
            if blocked else f"(long)row * {pw} + (col % {pw})")
   ucol = 0 if separate else half
-  name = _name(rows, dep, k0, half, pw, blocked, separate)
   return f"""
-{_TYPES}
-{_DEQ}
-{_ACT}
-{_DQ}
 static inline const int *pk_plane(const int *base, int row, int col) {{
   return base + (long)(col / {pw}) * {pw} * {rows} + {inner};
 }}
 #define PK_G(col) pk_dq4(pk_plane(gate, row, (col)), ga, gw + (col))
 #define PK_U(col) pk_dq4(pk_plane(up, row, (col) + {ucol}), ua, uw + (col) + {ucol})
-void {name}(void **args) {{
-  unsigned char *base = (unsigned char *)args[0];   /* ONE payload buffer: header then codes */
-  float *hdr = (float *)base;
-  signed char *codes = (signed char *)(base + {header});
-  const int *gate = (const int *)args[1];
-  const int *up = (const int *)args[2];
-  const float *gw = (const float *)args[3];
-  const float *uw = (const float *)args[4];
-  /* Per-row activation scales: baked as addresses, not tensor arguments. A `from_addr` view of the
-     plan's payload header arrives in this kernel as a zeroed pointer (measured: every code 0, the
-     header lands on its 1e-8 floor), while the same view reads correctly from numpy. `_raw_view`
-     warns about exactly that, and `ffn_tail_native` avoids it the same way. The payload buffer is
-     pooled per (rows, k), so every block of a geometry shares one address and one compiled source. */
-  const float *gs = (const float *){a_gate}ULL;
-  const float *us = (const float *){a_up}ULL;
-  for (int row = 0; row < {rows}; row++) {{
+"""
+
+
+def loop(rows: int, dep: int, k0: int) -> str:
+  """The pack loop over C locals `hdr`, `codes`, `gate`, `up`, `gs`, `us`, `gw`, `uw`.
+
+  Emitted verbatim in both places: the standalone kernel (`_body`) and the down plan's C function
+  (`npu_linear._fused_source`, which had no legal standalone form because a CPU kernel consuming a
+  ROCKCHIP plane view fails `assert_all_same_devices`).
+  """
+  return f"""for (int row = 0; row < {rows}; row++) {{
     float ga = gs[row], ua = us[row];
     float mx = 0.0f;
     for (int c = 0; c < {dep}; c += 4) {{
@@ -106,7 +99,32 @@ void {name}(void **args) {{
         codes[(long)row * {dep} + c + j] = (signed char)q;
       }}
     }}
-  }}
+  }}"""
+
+
+def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
+          a_gate: int, a_up: int) -> str:
+  header = (rows * 4 + 63) // 64 * 64
+  name = _name(rows, dep, k0, half, pw, blocked, separate)
+  return f"""
+{helpers()}
+{plane_helpers(rows, pw, blocked, separate, half)}
+void {name}(void **args) {{
+  unsigned char *base = (unsigned char *)args[0];   /* ONE payload buffer: header then codes */
+  float *hdr = (float *)base;
+  signed char *codes = (signed char *)(base + {header});
+  const int *gate = (const int *)args[1];
+  const int *up = (const int *)args[2];
+  const float *gw = (const float *)args[3];
+  const float *uw = (const float *)args[4];
+  /* Per-row activation scales: baked as addresses, not tensor arguments. A `from_addr` view of the
+     plan's payload header arrives in this kernel as a zeroed pointer (measured: every code 0, the
+     header lands on its 1e-8 floor), while the same view reads correctly from numpy. `_raw_view`
+     warns about exactly that, and `ffn_tail_native` avoids it the same way. The payload buffer is
+     pooled per (rows, k), so every block of a geometry shares one address and one compiled source. */
+  const float *gs = (const float *){a_gate}ULL;
+  const float *us = (const float *){a_up}ULL;
+  {loop(rows, dep, k0)}
 }}"""
 
 
@@ -146,8 +164,11 @@ class Pack:
 
   def __init__(self, gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, pw: int, blocked: bool,
-               separate: bool, token_addr: int, device: str = "ROCKCHIP"):
+               separate: bool, token_addr: int, device: str = "ROCKCHIP",
+               gate_plane_addr: int = 0, up_plane_addr: int = 0):
     self.gate_raw, self.up_raw = gate_raw, up_raw
+    #: CPU addresses of the two int32 plane buffers, for the in-C pack (`params[13]`/`[14]`).
+    self.gate_plane_addr, self.up_plane_addr = gate_plane_addr, up_plane_addr
     self.a_gate, self.a_up = a_gate, a_up
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
@@ -158,6 +179,8 @@ class Pack:
     #: and drag the residual stream across the bus.
     self.device = device
     self._token: Tensor | None = None
+    #: the gate/up plan's ROCKCHIP output, bound as the down plan's ordering dependency
+    self.dep: Tensor | None = None
     self.fills: list[tuple[int, int]] = []
 
   def token(self) -> Tensor:
@@ -167,6 +190,9 @@ class Pack:
 
   #: timing ablation, set by npu_linear from its own switch: skip the kernel, return the token
   ablate = False
+  #: kernels emitted (not executed: `fill` builds the graph), so an A/B can prove the mechanism
+  #: ran in one arm and not the other. Emitted, not per-trial, because capture traces once.
+  emitted = 0
 
   def fill(self, dst: int, dep: int, k0: int) -> Tensor:
     """Write one `dep`-deep group at activation column `k0` into the payload at `dst`.
@@ -179,6 +205,7 @@ class Pack:
     if Pack.ablate:
       self.fills.append((k0, dep))
       return self.token()
+    Pack.emitted += 1
     header = (self.rows * 4 + 63) // 64 * 64
     out = from_addr(dst, (header + self.rows * dep,), dtypes.uint8)
     packed = out.custom_kernel(
