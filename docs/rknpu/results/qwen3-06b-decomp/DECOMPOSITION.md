@@ -157,6 +157,23 @@ same failure mode as the swiglu pool arm (M462). The change was reverted; the pp
 So this fusion is only viable if the kernel is reached from inside the captured step (the replay/segment path), not
 from Python per layer. That is the same structural requirement as everything else that has worked on this board.
 
+### The capture is real, and this is its accounting
+
+The bench's own `[replay_c]` line (not `host_split`, which is a different harness and reports `segs 0`):
+
+```
+linear 3 · built 3 · segments 87 · calls_c 1699 · calls_py 336
+reasons {'device PYTHON': 336} · arr_ms 7.73 · exec_ms 12543 · compile_ms 754
+[thread_split] seen 37 · rewritten 5
+```
+
+Over 63 decode tokens: **27.0 calls/token run inside C segments, 5.3 calls/token fall to `device PYTHON`**. So the
+captured program exists and carries most of the work; the qk-norm ops are among the ones outside it.
+
+That is the integration target, stated concretely: move the qk-norm reduce+scale pair from the 5.3 Python calls/token
+into the 27.0 C calls/token. At ~5 us per Python dispatch, recovering all of it is ~0.28 ms - the same estimate as
+before, now with the mechanism and the counter that measures it.
+
 So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
 ~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
 other half is `E_256_4`/`r_256_4` (+20 launches), which are the same ops qwen2 already runs.
