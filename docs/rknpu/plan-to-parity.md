@@ -465,6 +465,27 @@ regression), but it is not a lever and the cell's 555.60 does not depend on it.
 **The instrument's own quality**: 0.3 % spread across 12 trials spanning 6.4 C — it resolves ~2 ms,
 which is what every remaining lever needs.
 
+## The dequantise is not arithmetic-bound: vectorising it is refuted
+
+The plan's second-largest ask was "vectorise the dequantise loads, expect 105 -> 55-70 ms". It is
+implemented (`DQ_VEC` in `npu_linear.py`: one `int4` load per four columns, same unfused multiply
+chain) and it is **bitwise at five geometries** - (128,12288,1536), (128,1536,4096), (128,4096,1536),
+(128,1536,2048) and decode (1,4096,1536), all `max abs diff 0`. Then the ABBA:
+
+| dequantise | median | on/off | paired rounds faster | arm spread |
+| --- | --: | --: | --: | --: |
+| scalar loads | 578.32 ms | | | |
+| float4 loads | 578.20 ms | **0.9998x** | 1/3 | 0.3 % |
+
+So the class is not loop-bound. Its 105 ms moves 832 MB (planes read + fp32 written) in 105 ms,
+i.e. ~8 GB/s against a 33.8 GB/s bus: the cost is per-plane latency on freshly DMA-written buffers,
+not the arithmetic and not raw bandwidth. **A faster dequantise needs fewer, larger passes over the
+planes (or overlap with the next submit, which the blocking ioctl forbids), not a wider loop.**
+`DQ_VEC` ships **off**; the code and the measurement stay.
+
+That is the plan's stopping rule firing: if the dequantise does not move, the reachable total is
+~100 ms against a 118.2 ms requirement.
+
 ## Where the pack actually has to go: inside the down plan's C function
 
 The separate-kernel design is blocked, and the blockers are now measured, not suspected:

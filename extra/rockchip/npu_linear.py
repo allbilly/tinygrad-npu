@@ -759,6 +759,14 @@ SDK_PREFILL_PACK = False
 # the row's dequantise competitive at all.
 PARALLEL_DEQUANT = True
 DQ_MIN_ELEMS = 32768
+#: Four-wide dequantise loads. Bitwise at five geometries (128x12288x1536, 128x1536x4096,
+#: 128x4096x1536, 128x1536x2048, decode 1x4096x1536 - scalar vs float4, `max abs diff 0`), and
+#: **neutral** in the in-process ABBA: 578.32 ms scalar vs 578.20 float4, **0.9998x, 1/3 paired
+#: rounds, 0.3 % arm spread** (12 trials, 71.2-77.6 C). So the 105 ms dequantise is not
+#: arithmetic-bound and wider loads are a dead end; it runs at ~8 GB/s against a 33.8 GB/s bus and
+#: the remaining cost is per-plane latency, not the loop. OFF: bitwise and free, but it buys nothing
+#: and adds two typedefs to every generated source.
+DQ_VEC = False
 
 
 def _pool_addr():
@@ -911,7 +919,29 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # into a (n/4, m, 4) part whose size is `width*m` int32. `check_sdk_body.py` verifies exactly
       # that (`new_raw[start*M : start*M + M*width]`), and with the `*4` the third part read past
       # the 6.29 MB plane buffer entirely.
-      planes_serial = "".join(f"""
+      if DQ_VEC:
+        # Four columns per iteration. The lane is four contiguous int32 in BOTH layouts (`j..j+3`
+        # row-major, `(j/4)*m*4 + row*4` for the SDK plane), so the load is one int4 and the
+        # arithmetic is the scalar chain element-wise: convert, `*a`, `*w`. `fp contract(off)` at
+        # the top of the file keeps it from fusing the two multiplies, which is what makes this
+        # bitwise rather than "within rounding". `width` is always a multiple of 32.
+        _idx = f"((j>>2)*{key.m} + row)*4" if key.sdk else "j"
+        _res = (f" + *(const F4 *)(r + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j)"
+                if key.residual else "")
+        planes_serial = "".join(f"""
+  for (int g = 0; g < {regions}; g++) {{
+  for (int row = 0; row < {key.m}; row++) {{
+    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
+    float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset};
+    const float *w = w_scale + {wcol + offset};
+    float a = scales[g*{key.m}+row];
+    for (int j = 0; j < {width}; j += 4) {{
+      F4 v = __builtin_convertvector(*(const I4 *)(src + {_idx}), F4);
+      *(F4 *)(dst + j) = (v * (F4)a) * *(const F4 *)(w + j){_res};
+    }}
+  }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+      else:
+        planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
     const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
@@ -1015,6 +1045,8 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     stats[2] += {key.tasks};
   }}"""
     return f"""#pragma clang fp contract(off)
+{'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if DQ_VEC else ''}
+{'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if DQ_VEC else ''}
 {_QZ_HELPER}{half_helper}
 typedef unsigned int U32;
 typedef unsigned long long U64;

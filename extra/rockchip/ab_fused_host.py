@@ -63,8 +63,9 @@ def main() -> int:
   ap.add_argument("--rounds", type=int, default=3)
   ap.add_argument("--prompt", type=int, default=128)
   ap.add_argument("--gen", type=int, default=1)
-  ap.add_argument("--which", choices=("quant", "dequant"), default="quant",
-                  help="which pool to toggle; the arms print as off/on for that constant")
+  ap.add_argument("--which", choices=("quant", "dequant", "dqvec"), default="quant",
+                  help="which switch to toggle; the arms print as off/on for that constant. "
+                       "`dqvec` is the four-wide dequantise load (bitwise at 5 geometries).")
   ap.add_argument("--ckpt", default=CKPT)
   args = ap.parse_args()
 
@@ -97,6 +98,8 @@ def main() -> int:
     NL._FUSED_PLANS.clear()
     if args.which == "quant":
       NL.PARALLEL_QUANT = parallel
+    elif args.which == "dqvec":
+      NL.DQ_VEC = parallel
     else:
       NL.PARALLEL_DEQUANT = parallel
     t = temp_c()
