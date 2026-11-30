@@ -81,9 +81,23 @@ Searched both stores for the 17 decode-path files, by content hash and by path:
 | `~/tinygrad` commits dated after the publication that "preserve … source snapshot" | 3 (Nov 13) — snapshot is *later*, 0 of 32 pins match |
 | recoverable from any git ref, binary-hashed | **15 of 32**; the other **17** are the decode path |
 
-So the source that produced 27.04 exists nowhere: not in the current tree, not in git (any ref, including the Nov 13
-freeze snapshots), not in the codex sessions, not in the opencode store. The published decode number cannot be
-reproduced, and it cannot be reconstructed either.
+**Corrected (M468).** "Exists nowhere" was too strong: that audit had searched only `~/tinygrad` and `~/oNPU` git plus the
+session stores. Searching **all** archive trees on disk (`~/tg-*`, `~/*tinygrad*`, `staged/*runtime*`) recovers **16 of
+the 32** changed pins, from `tg-per2-ARCHIVED` and `tinygrad-release-rk3588-20261115` — including
+`rockchip_embedding.py`, `rockchip_int8.py`, `rockchip_cpu.py` and `gemma3n.py`.
+
+The 16 that remain absent everywhere are the ones that decide a decode number:
+
+```
+rockchip_decode.py   rockchip_replay.py   rockchip.py   rockchip_shared_pool.py
+rockchip_recurrent.{py,c}   rockchip_gelu_ffn.py   rockchip_prepare_pool.py   model.py
+runtime/support/rockchip_int8.py
+onpu/worker.py   onpu/runtime.py   onpu/app.py   onpu/rockchip_options.py
+extra/rockchip/benchmark_inference.py
+```
+
+So two thirds of the pinned backend is recoverable, but the **decode loop and the worker that drove it are not**, which
+is why 27.04 cannot be reproduced or reconstructed here.
 
 ## Our per-kernel decomposition
 
