@@ -100,6 +100,29 @@ What the two rows actually differ in:
 | site sum | 20.771 | 24.194 |
 | step - site sum | **0.086** | **0.588** |
 
+### Which launches, exactly
+
+| site | qwen3-06b | qwen2-05b | what it is |
+| --- | --: | --: | --- |
+| `r_16_32_4` | 28 | 0 | qk-norm reduce, q (16 heads x 32 float4 = head_dim 128) |
+| `E_16_64_2` | 28 | 0 | qk-norm scale, q |
+| `r_8_32_4` | 28 | 0 | qk-norm reduce, k (8 KV heads) |
+| `E_8_64_2_2` | 28 | 0 | qk-norm scale, k |
+| `E_256_4` | 86 | 74 (as `E_224_4`) | misc elementwise |
+| `r_256_4` | 57 | 49 (as `r_224_4`) | misc reduce |
+| `E_14_32_2`, `E_2_32_2_2`, `E` | 0 | 72 | qwen2's own norm ops |
+
+**The extra launches are Qwen3's qk-norm**: 112 of the 255 (4 x 28), two kernels per projection per layer, and qwen2
+has none. Net +60 after qwen2's own 72.
+
+A candidate fusion was checked and **excluded**: `model.NORM_IN_QUANT` is eligible at `dim=1024` and already has an
+in-process parity + A/B harness (`ab_norm_quant.py`), but its gate is `hasattr(self, "attn_qkv") and x.shape[1] == 1`
+- it folds the **pre-attention** norm into the quantise, not qk-norm. It cannot remove these launches.
+
+So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
+~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
+other half is `E_256_4`/`r_256_4` (+20 launches), which are the same ops qwen2 already runs.
+
 The glue is the same in both. The residual tracks the **count of tiny elementwise kernels** (255 vs 195): 60 extra
 launches at ~5 us of Python dispatch each is the ~0.5 ms. That is the lever - fewer elementwise launches - not replay
 capture, and not a kernel body.
