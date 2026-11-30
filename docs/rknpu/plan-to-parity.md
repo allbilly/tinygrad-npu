@@ -109,32 +109,25 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   8 tokens is **#566**, and its only difference from the 4-token run is the `TOK` it was built with.
   That is observation, not inference: the previous three attributions this session (the `sc[t][j]`
   OOB, the 8-token attention call) were each withdrawn by an experiment.
-- [x] **CORRECTION: `rockchip_linear_8_1792_1280` is the last call that COMPLETED, not the faulting
-  one.** `DEBUG=2` prints a kernel only *after* it runs - every line carries `tm <x>ms` - so the
-  fault is in the call that never printed, the one after it. The name is still useful (it brackets
-  the fault to the next call), but "the faulting call is 8_1792_1280" was wrong and is withdrawn.
-  A pre-execution hook needs `tinygrad/runtime/ops_cpu.py`'s `Program.__call__` (the base
-  `Program.__call__` at `device.py:322` is a stub and `Compiled` has no `run`), which can print the
-  program name before invoking it.
-- [x] **`rockchip_linear_8_1792_1280`, our own fused INT8 call, was the last line printed.** `DEBUG=2` at
-  prompt 8 with line-buffered output (`results/dsocr-dbg8/dbg.log`) ends on
-  `*** CPU 927 rockchip_linear_8_1792_1280 ... 132.41ms`, and the call before it
-  (`rockchip_linear_8_1280_1280`) completed. Attention is excluded twice over: not by the bisect
-  inference, but by the printed sequence and by `NOATTN8 = True` still faulting.
-- [x] **And the geometry is not the cause.** `packed_matmul_int8_fused` at exactly (8, 1792, 1280)
-  with synthetic weights runs clean in isolation: `CASE 8x1792x1280` -> `ok (8, 1792)`, exit 0. So the
-  fault needs **model state**, not that shape: a corruption from an earlier call that only lands on
-  this one, or a buffer alias/lifetime issue in the model's own buffers.
-- [ ] **Next: bisect the model, not the kernel.** Dump `x`, the packed weight and the plan's buffers at
-  that call in-model, or stub the few kernels immediately before it and see whether the fault moves.
-  Do not re-test the geometry alone; it is already clean.
-- [ ] **Name kernel #566 - two dead ends recorded so the next attempt is short.** `ExecContext`
-  carries **no program field** (`dir` = cache, input_uops, jit, timeout, update_stats, var_vals,
-  wait), so the `exec_kernel` hook cannot name a call. `DEBUG=2` does print names, but its counter
-  counts copies too (1382 printed kernels against 1141 `exec_kernel` calls), so its line number is
-  not the same index. Two ways to close it: hook `tinygrad.device.Compiled.run` (it receives the
-  `Program`, whose `.name` is the kernel name), or filter the DEBUG log to CPU compute lines only
-  before counting. Then #566's name and geometry reproduce in isolation at TOK=8 before any edit.
+- [x] **The faulting call is named PRE-execution: `r_8_896_6_40_32`, a generated reduce kernel.**
+  Hooked `tinygrad/runtime/ops_cpu.py:16` `CPUProgram.__call__` and printed the program name before
+  each run (`results/dsocr-pre8b/pre.log`); prompt 8 dies inside:
+
+  ```
+  P0564 rockchip_linear_8_1280_2048
+  P0565 r_8_896_6_40_32          <- last print; SIGSEGV inside this call
+  ```
+
+  Notes that make this trustworthy where the earlier three attributions were not: the print happens
+  *before* execution, so the last line is the faulting call rather than the last finished one; and
+  attention (excluded by `NOATTN8 = True` still faulting) and the (8,1792,1280) linear (clean in
+  isolation) are both excluded independently.
+- [ ] **Next: read `r_8_896_6_40_32`'s emitted source and its in-model inputs.** It is a 2-D reduce
+  over an 8-row buffer - 8 is `TOK`, so the kernel is rebuilt per prompt length and only the 8-row
+  build faults. Capture the generated C for that kernel (the tree keeps captured sources under
+  `docs/rknpu/results/*-src*/`), then either reproduce it in isolation with `m=8, n=896` or bisect
+  its in-model input (the `rockchip_linear_8_1280_2048` output before it) for a shape/stride the
+  reducer assumes and 896 does not satisfy.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
