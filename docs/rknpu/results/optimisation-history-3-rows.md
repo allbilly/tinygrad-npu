@@ -337,3 +337,22 @@ whose weights are currently per-call).
 
 This also explains why our own component profile looks *better* than the reference's diagnostic one (GELU 17.41 vs 210.96,
 attention 57.07 vs 132.94) and still loses overall: they have replaced surrounding machinery we have not.
+
+### Where each gemma4 mechanism's implementation history lives
+
+Searching both stores by the registry's own names:
+
+| mechanism | codex sessions | opencode rows (`session_part` + `session_message`) |
+| --- | --: | --: |
+| `share_projection_weights` / `--share-projection-weights` | **0** | **2182** |
+| `ONPU_FFN_PACKED_UPLOAD` | 25 | **824** |
+| `sdk_gelu_prefill` / `--fused-gelu-sdk-prefill` | **0** | **409** |
+| `wide_tile_pack` / `ONPU_CPU_PREFILL_WIDE_TILE` | 4 | **91** |
+
+The two mechanisms with no codex trace are the two with the largest opencode counts. So the earlier "the history has no diffs"
+conclusion was a store-selection error, not a fact: codex holds the tinyllama/epoch work, **opencode holds the gemma4
+placement work**.
+
+To extract: query `session_part.data LIKE '%share_projection_weights%'` and pull the tool-call payloads (they contain the
+patches and the code), then implement `wide_tile_pack` + `share_projection_weights` first - both act on the 55-call
+`linear_128_12288_1536` family that is 175.76 ms of our 539.5.
