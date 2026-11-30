@@ -134,3 +134,25 @@ the 60.4 ms gap - and it is a *selection* change (which prefill path the 55 proj
 **The fourth entry is a warning about our own result.** The reference tested K/V reuse across query heads at gemma4's score
 scale and rejected it as slower in isolation, while our `nh == 4` hoist measured 1.23x and bitwise. The same idea has
 opposite verdicts on the two implementations, which is the argument for measuring per row rather than porting verdicts.
+
+## deepseekocr: the grouped-INT8 trade, and why it was rejected (from the record)
+
+The lever for the expert matmuls (98.8% of native prefill, 87.2% of decode) is a grouped INT8 path, and the record has a
+complete verdict for that shape on MiniCPM3's MLA:
+
+| variant | TTFT ms | prefill proxy | decode | gate |
+| --- | --: | --: | --: | --- |
+| matched CPU-MLA control | 12049.75 | 10.62 | 3.97 | reference |
+| **grouped INT8 candidate** | **6450.59** | **19.84** | **4.81** | **failed; rejected for promotion** |
+
+> 1.87x faster in prefill and 1.21x faster in decode ... but fails two unchanged local limits: relative RMS logit error
+> **0.16412 against a 0.01 limit**, and mean probability total variation **0.06455 against a 0.02 limit**. The sampled
+> perplexity ratio is 0.96179 and passes its 1.02 limit; **this does not override the failed limits**. Argmax agreement
+> 96.875%.
+
+Two things follow for dsocr:
+
+1. The **speedup is real and large** (1.87x prefill) - the lever exists.
+2. The **gate is the hard part**, and it is not the PPL ratio we have been using: a *passing* PPL ratio (0.96179) did not
+   rescue a failed relative-RMS logit limit. So dsocr's expert work must be gated on logits (relative RMS <= 0.01), not on
+   PPL alone - a stricter bar than the qk-norm fusion needed.
