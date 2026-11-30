@@ -815,6 +815,22 @@ zero-copy fp16 view of a chunked/quantized Gemma4 embedding table, so the view i
 generated id is 0 and the decode rate falls to 10.54 tok/s. Read `generated_ids` before believing
 any cell (M541).
 
+### The q/k/v norm fusion is blocked on a bitwise reduction
+
+Gemma4's per-head norms do not use `rmsnorm_native` (`nn.RMSNorm.__call__` is the graph's two-kernel
+form), and the existing fused kernel cannot take them over as-is:
+
+* `attn_q_norm.weight` and `attn_k_norm.weight` are **f32**, while `rmsnorm_native.supported`
+  requires **half**; casting the weight changes the multiply.
+* `v_norm` is created with `elementwise_affine=False`, so it has **no weight** at all.
+* Most importantly, the fused kernel is **not bitwise** at these row counts. Its own self-test prints
+  `rows 128 n 1024: bitwise False max rel 4.35e-07`, and a direct check at the q shape (2048 rows x
+  256) differs in 343,438 of 524,288 elements. The graph's reduce order at rows > 1 is not the
+  scalar `s += v0^2+...` order the kernel emits.
+
+So the fusion first needs an f32/weightless variant **and** a reduction order that matches the
+graph's at (rows, 256); then a bitwise logits gate. No part of this shipped this turn.
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
