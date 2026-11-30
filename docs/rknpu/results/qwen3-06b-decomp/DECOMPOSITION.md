@@ -119,6 +119,19 @@ A candidate fusion was checked and **excluded**: `model.NORM_IN_QUANT` is eligib
 in-process parity + A/B harness (`ab_norm_quant.py`), but its gate is `hasattr(self, "attn_qkv") and x.shape[1] == 1`
 - it folds the **pre-attention** norm into the quantise, not qk-norm. It cannot remove these launches.
 
+The kernel for this already exists and is **unwired**: `extra/rockchip/rmsnorm_native.py` does exactly the
+reduce+scale fusion ("the graph emits this as two kernels per call ... one kernel does both, with the graph's own
+arithmetic, in its own order, to stay bitwise"). Its own self-test, run now:
+
+```
+rows 1   n 1024: bitwise True
+rows 128 n 1024: bitwise False   max rel 4.35e-07
+```
+
+The qk-norm shape is `(1, 16 heads, 1, 128)` -> **rows 16, n 128**: neither case in the self-test, and the kernel's
+own multi-row case is not bitwise. So it must not be wired until it is validated at `(rows=16, n=128)`, and the
+multi-row reduction order is fixed or the gate restricted to `rows == 1` shapes it has actually passed.
+
 So the edit is narrow: **one kernel per qk-norm instead of two** (reduce + scale fused, 112 -> 56 launches), worth
 ~56 x 5 us = **0.28 ms**, bitwise if the same fp32 reduce order is kept. That covers half the 0.588 ms residual; the
 other half is `E_256_4`/`r_256_4` (+20 launches), which are the same ops qwen2 already runs.
