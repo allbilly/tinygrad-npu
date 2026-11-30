@@ -115,3 +115,22 @@ So the history supplies the **shape** of the work (experts dominate DeepSeekOCR;
 but it must not be used as a budget for the published cells - its totals contradict them. The only valid budget is a
 measurement of our own tree against our own certified cell, which is why `prefill_sites.py` (GELU 17.41) and the `noattn8`
 ablation (51.88 ms) supersede the reference's 210.96 / 132.94 for this purpose.
+
+## gemma4: the reference's decision log (accepted and rejected levers)
+
+| lever | measured | verdict |
+| --- | --- | --- |
+| packed embedding lookup | 128-row CPU **12.38 -> 0.74 ms**, TTFT **-13.08%** | accepted |
+| public row preparation | TTFT **-7.47% / -11.25%** in two pairs | accepted |
+| **SDK prefill selection, 55 projections** | TTFT **1075.97 -> 997.53 ms (-7.29%)** | accepted |
+| explicit-scale GQA (K/V reused across query heads) | isolated 128-row **slower** (2.027 ms) | rejected |
+| broader FFN fusion | 1.88% slower in-model | rejected |
+| GPU INT8 head (245760x1536) | 31.56 ms vs NPU ~13 ms | rejected |
+
+**The third entry maps onto our largest site.** `prefill_sites` on our tree shows exactly **55 calls** of
+`rockchip_linear_128_12288_1536` at **175.76 ms (33.4% of prefill)**. A 7.29% TTFT gain on 539.5 ms is **~39 ms** - most of
+the 60.4 ms gap - and it is a *selection* change (which prefill path the 55 projections take), not a new kernel.
+
+**The fourth entry is a warning about our own result.** The reference tested K/V reuse across query heads at gemma4's score
+scale and rejected it as slower in isolation, while our `nh == 4` hoist measured 1.23x and bitwise. The same idea has
+opposite verdicts on the two implementations, which is the argument for measuring per row rather than porting verdicts.
