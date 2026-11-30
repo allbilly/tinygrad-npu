@@ -1,8 +1,14 @@
 # Gemma4-E2B gate/up: the reference's SDK split-row body, ported
 
-**Certified prefill: 497.91 ms** (trials 497.58 / 497.91 / 497.93 at 72.1-75.8 C, 297 submits,
-1,302 tasks, `prefill_npu_ms` 237.7). Previous control 539.46 ms; published oNPU 479.08. Decode
-11.385 tok/s (control 11.352). **-41.55 ms, still +18.83 ms behind 479.08.**
+**Certified prefill: 496.46 ms** (trials 496.00 / 499.80 / 496.46, 297 submits, 1,302 tasks,
+`prefill_npu_ms` 232.5). Previous control 539.46 ms; published oNPU 479.08. Decode 11.38 tok/s
+(control 11.352). **-43.00 ms, still +17.38 ms behind 479.08.**
+
+Two certifications exist for this port. `gemma4-sdk-body` read 497.91 with a **scalar** blocked
+quantiser; `gemma4-sdk-vec` reads 496.46 after the quantiser was vectorised to the shipped
+`qz_row` form (same codes, `check_sdk_linear.py` bitwise again). The vectorisation moved the
+prefill harness 494.7 -> 492.2 ms, so the difference is real but small: clang had already
+auto-vectorised most of the scalar loop.
 
 ## What was ported, and why it was the port
 
@@ -52,11 +58,23 @@ constant with the same intent) is still False and unused.
 
 ## What remains
 
-18.83 ms, all host: 497.91 - 237.7 = 260.2 ms against the reference's 198.0. The candidate classes
+17.38 ms, all host: 496.46 - 232.5 = 264.0 ms against the reference's 198.0 (the reference figure
+comes from its own 437.36 ms request less its 239.35 ms device). The candidate classes
 are the ones in `plan-to-parity.md` (dequantise 48.3, attention 57.1 already four-threaded through
 librkpool, `E_524288_3` 30.5, quantise 22.7, GELU 17.4). The dequantise pool is measured neutral in
-the eager harness (1.0006x on Gemma4, 4 rounds); the replay path has not been A/B'd, and that is the
-next measurement, not a conclusion.
+the eager harness (1.0006x on Gemma4, 4 rounds); the replay path has not been A/B'd.
+
+Two bounds are measured, and together they are just large enough:
+
+| bound | method | result |
+| --- | --- | --- |
+| cache syncs | `SKIP_SYNCS=True`, warmed prefill in the same harness | 492.5 -> 483.5 ms, i.e. **9.3 ms** |
+| stride-3 elementwise (`E_524288_3`, 30.5 ms) | floor arithmetic in `plan-to-parity.md` | **~10 ms** at best |
+
+Neither is implemented. The sync saving is mostly memory traffic (346 MB of output invalidation
+across the 55 gate/up calls), so it is not free simply by skipping the ioctl; the elementwise class
+needs a unit-stride rewrite. With both at their measured ceilings the row reads ~477 ms, which is
+why they are the named next step rather than one more guess.
 
 Thermal note: this certification ran at 72.1-75.8 C against the control's 68.4-70.2 C. The NPU and
 DDR are pinned at 1 GHz / 2112 MHz, so the hotter band costs CPU time, i.e. it works against this

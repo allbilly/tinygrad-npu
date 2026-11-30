@@ -171,10 +171,13 @@ harness 546.9 -> 494.7. Gates: 216/216 register words equal to the reference's g
 bitwise on a real `NPULinear`; then 3+3. `SDK_PREFILL = True`; details in
 `results/gemma4-sdk-body/RESULT.md`.
 
-**Remaining: 18.83 ms (+3.9%), all host.** 497.91 - 237.7 = 260.2 ms against the reference's
-198.0. No host class has a measured lever of that size yet: attention is already four-threaded
-through librkpool, the dequantise pool is neutral in the eager harness, and the norm class is
-bounded at ~5 ms.
+**Remaining: 17.38 ms (+3.6%), all host.** `gemma4-sdk-vec` certified 496.46 ms (496.00 / 499.80 /
+496.46) with `prefill_npu_ms` 232.5 against the reference's 239.35, so the device is closed and
+496.46 - 232.5 = 264.0 ms of host stands against the reference's 198.0. Two bounds are measured and
+neither is implemented: cache syncs **9.3 ms** (`SKIP_SYNCS` 492.5 -> 483.5 in the same harness)
+and the stride-3 `E_524288_3` class **~10 ms** at its floor. The sync saving is mostly 346 MB of
+output invalidation, not ioctl overhead, so skipping the call is not a fix; attention is already
+four-threaded through librkpool and the dequantise pool is neutral.
 
 **Step 2 candidates, for the record:**
 - device: adopt the reference's `_sdk` body for the 55 gate/up calls. Ours spends 136.5 ms there

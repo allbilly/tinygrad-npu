@@ -574,16 +574,54 @@ static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *s
    round-to-nearest-even and +-127 clamp, so the codes and scales are bit-identical; only the
    byte order differs. `qz_row` is per-row and cannot express this, which is why the SDK packing
    needed `r`/`rows` parameters (M488). */
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
                         int r, int rows) {
   float largest = 0.0f;
+#if defined(__aarch64__)
+  /* Same max scan as `qz_row`, including its NaN handling: the scalar compare ignores a NaN,
+     `vmaxq_f32` would propagate it and a NaN scale zeroes every code. */
+  float32x4_t vmax = vdupq_n_f32(0.0f);
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  int i = 0;
+  for (; i + 4 <= depth; i += 4) {
+    float32x4_t a = vabsq_f32(vld1q_f32(xr + i));
+    a = vbslq_f32(vmvnq_u32(vceqq_f32(a, a)), zero, a);
+    vmax = vmaxq_f32(vmax, a);
+  }
+  largest = vmaxvq_f32(vmax);
+  for (; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
+#else
   for (int i = 0; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
+#endif
   float scale = largest / 127.0f;
   if (scale < 1e-8f) scale = 1e-8f;
   *scale_out = scale;
-  float inv = 1.0f / scale;
+  const float inv = 1.0f / scale;
   for (int c = 0; c < k; c += 16) {
     signed char *b = o + ((long)(c / 16) * rows + r) * 16;
+#if defined(__aarch64__)
+    const float32x4_t vinv = vdupq_n_f32(inv);
+    const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+    int j = 0;
+    for (; j + 4 <= 16 && c + j + 4 <= depth; j += 4) {
+      int32x4_t q = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + c + j), vinv));
+      q = vminq_s32(vmaxq_s32(q, lo), hi);
+      int16x4_t n = vmovn_s32(q);
+      int8x8_t bb = vmovn_s16(vcombine_s16(n, n));
+      int32_t packed = vget_lane_s32(vreinterpret_s32_s8(bb), 0);
+      __builtin_memcpy(b + j, &packed, 4);
+    }
+    for (; j < 16; j++) {
+      int ii = c + j;
+      float q = ii < depth ? __builtin_nearbyintf(xr[ii] * inv) : 0.0f;
+      if (q > 127.0f) q = 127.0f;
+      if (q < -127.0f) q = -127.0f;
+      b[j] = (signed char)q;
+    }
+#else
     for (int j = 0; j < 16; j++) {
       int i = c + j;
       float q = i < depth ? __builtin_nearbyintf(xr[i] * inv) : 0.0f;
@@ -591,6 +629,7 @@ static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float
       if (q < -127.0f) q = -127.0f;
       b[j] = (signed char)q;
     }
+#endif
   }
 }
 
