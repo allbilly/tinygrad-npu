@@ -182,3 +182,19 @@ our trailing decode rows (tinyllama -1.1%, and the 0.6 ms host residual on qwen3
 
 This does not make 27.04 reproducible - the files are still gone - but it names the lever the published engine used, which
 is what the history was needed for.
+
+### How the 27.04 cell was actually produced (from the session record)
+
+```
+| TinyLLAMA | 1.1B | W8A8 / INT8 projections + FP32 helpers | 128 | 64 | 243.93 / 235.18 | 24.43 / 27.04 |
+Prefill proxy: 524.74 / 544.27 tok/s, with 13/20 requests above reference; decode ...
+Selected medians lead; qualification/consistency remain open
+```
+
+So the cell is a **selected median over 20 requests**, with the record itself stating that qualification and consistency
+"remain open". It is not a tight repeated measurement, which is a third independent reason the -1.1% should not be read as a
+hard deficit (the other two: the epoch's decode loop is unrecoverable, and the current reference itself reads 25.54).
+
+The optimisation method is a **placement list**, not a kernel trick: static first-chunk capture, packed embedding, native
+scalar generation, exact activation scaling, shared FFN upload, decode event waits. We have the packed embedding and none of
+the other five (`M478`).
