@@ -437,3 +437,45 @@ domain, so the barrier cannot return before A finished.
    0.40 ms the cell needs (27.0-27.4 tok/s); hiding most of it is ~29 tok/s. If step 1 fails, the row
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
+
+## Gemma4 to 437.36 (the reference measured on this board): the full host programme
+
+479.08 is the published cell; the reference engine measures **437.36 ms here** (437.36 / 436.81 /
+437.41 at the row's 128-token fixture, temperature 0). Against that, our certified 496.46 is
+**+59.10 ms**, and the split is not what it is against 479.08:
+
+| class | ours | reference | delta |
+| --- | --: | --: | --: |
+| device | 232.5 | 238.7 | **-6.2 (we are ahead)** |
+| host | 264.0 | ~198.7 | **+65.3** |
+| wall | 496.46 | 437.36 | +59.10 |
+
+So 437.36 requires **65.3 ms of host**, not 17.4. That is a different programme: the 479.08 target
+is one step (the FFN pack); 437.36 is the whole host architecture the reference ships.
+
+| host class | ours | reference | recoverable | source |
+| --- | --: | --: | --: | --- |
+| FFN path (dequantise + GELU + swiglu) | ~91 | **61.8** (`rockchip_int8_gelu_pack`) | 29-45 | `ref_host_split.py` |
+| cache syncs | 19.0 | in the copies | 9.3 | `SKIP_SYNCS` bound |
+| in-call quantise | 22.8 | 20.0 | 2.8 | same |
+| packed-embedding gather | 8.3 (1 call) | 0.74 | 7.5 | `E_32_35_8_8_4_4` vs `benchmark.md` |
+| norm class (`E_32_512_3_4` + `r_128_384_4`) | 23.2 | 4.6 + 8.8 | 5-9 | same |
+| attention | ~22 (phase stubs) | ~11-22 | 0-10 | same blocking; not a lever |
+| python / dispatch / unaccounted | ~21 | ~10 | ≤11 | site profile 98 % |
+
+Credible total: **54-75 ms**, i.e. 437.36 is reachable only if the FFN pack lands near the
+reference's 61.8 ms *and* three of the four smaller items follow. Steps, in order:
+
+1. **FFN pack** (`ffn_pack_native`, kernel built and gated standalone at RMS 8e-5): payload supplier
+   through the fused plan (`no_qz` key field, external buffer), one `pack()` per down K group,
+   gate by relative-RMS logits <= 0.01, A/B with FFN host <= 73.6 ms (479.08) and <= 62 ms (437.36).
+2. **Syncs**: 9.3 ms is cache maintenance over 346 MB of output planes; needs a non-cacheable plane
+   mapping or a narrower invalidation, not `SKIP_SYNCS`.
+3. **Packed embedding gather**: 8.28 ms in one call against the reference's 0.74 ms lookup.
+4. **Norm class**: 13.7 + 9.5 ms against 4.6 + 8.8; the fused residual+stride-3 form is the floor
+   arithmetic already documented (~35 % = 5 ms).
+5. **Quantise**: 22.8 against 20.0; only after 1-4.
+
+Stopping rule: after each step, certify 3+3 and compare against both targets. 479.08 is reached when
+the wall is <= 479.08; 437.36 additionally needs steps 2-4. Do not merge steps; each changes the
+critical path and each needs its own relative-RMS or bitwise gate.
