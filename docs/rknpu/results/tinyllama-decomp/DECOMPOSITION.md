@@ -5,19 +5,43 @@
 Published cell: **235.18 ms TTFT / 27.04 tok/s decode**. Ours: 26.40 tok/s (step 37.879 ms), certified in
 `results/cert-mrowsoff-tinyllama`, trials `[26.404, 26.270, 26.407]`.
 
-The reference does **not** reach it on this board. `results/ref-tinyllama/report-3warm.json` is a reference run on
-the same backend with pinned clocks recorded (`DDR 2112000000`, `npu 1000000000`, `cpu6 2256000`) and reads
-**median_decode_tps 24.998**, with first token 310 ms. That is 7.5% below the published 27.04.
+The reference does **not** reach it on this board, and the reason is now pinned.
 
-That artifact is the CLI/bench route, and for qwen2-05b the CLI route was the wrong one: it read 22.65 against a
-cell of 48.78 that the **API** route reproduced at 48.863 with the submit count exact. So this is not yet evidence
-that the cell is unreachable — it is evidence that the route matters. `results/ref-tinyllama/api-repro/repro_api.py`
-is the API-route reproduction (same protocol as qwen2's: 3 warm-ups + 10 measured, 128 in / 64 out, temp 0, port
-8093, fixture `tinyllama-generic-api-v1/tiny-128.json`, sha `a4c9bb1d`). Its result decides the cell.
+**The cell's backend epoch no longer exists.** The published cohort
+(`docs/benchmark-tinyllama-generic-runtime-20261031.json` -> `cohorts[1]`) points at
+`tinyllama-generic-api-v2/results/tiny-api.json`, which pins its backend source file by file in
+`source_before` and asserts `source_before == source_after`. Its settings are explicit:
 
-Note the asymmetry already measured: our 26.40 is **5.6% ahead of the reference's own 25.0** on this board, and 2.4%
-behind the published 27.04. If the API route also lands near 25, then tinyllama's published cell is a publication
-artifact and the honest target is the reproduced reference, not 27.04.
+```
+profile tinyllama-1.1b-context512   scalar: true   decode_wait: true   embedding: true
+backend_slug candidate              backend_stage tinyllama-generic-runtime-v1
+R = /home/orangepi/tinygrad         fixture tiny-128.json (sha of input_ids 9f35ffebbd73)
+```
+
+Its launcher (`staged/tinyllama-generic-api-v2/probe.py`) is the same command and the same load call this tree uses,
+and it **asserts** `scalar_decode_loop.ready` plus `decode_host_event_wait == true` — the scalar decode loop and
+decode-event waits are what the cell measures, and the CLI route at 25.0 never had them.
+
+Against that pin set today:
+
+| check | result |
+| --- | --- |
+| pinned backend files | 311 |
+| changed since the publication | **32** |
+| recoverable from `~/tinygrad` git history (any ref) | **15** |
+| **not found anywhere in history** | **17** |
+
+The 17 that are gone are the decode path itself: `rockchip.py`, `rockchip_decode.py`, `rockchip_embedding.py`,
+`rockchip_gelu_ffn.py`, `rockchip_prepare_pool.py`, `rockchip_recurrent.c`, `rockchip_recurrent.py`,
+`rockchip_replay.py`, `rockchip_shared_pool.py`, `model.py`, and seven more.
+
+So tinyllama's published 27.04 is **not reproducible from this tree**, and not because of temperature or protocol:
+the backend it was measured on was never committed and 17 of its changed files have no recorded content. The
+current-epoch reference reads 25.0. Our 26.40 is 5.6% ahead of that and 2.4% behind a number produced on a tree
+that no longer exists.
+
+This is the same class of finding the project already records for other cohorts ("source epochs are partly gone,
+26-33 pins per cohort differ"): here it is 32, and the missing half is the decode loop.
 
 ## Our per-kernel decomposition
 
