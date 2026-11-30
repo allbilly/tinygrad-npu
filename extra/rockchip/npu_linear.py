@@ -455,6 +455,8 @@ class _FusedKey:
     subcores: tuple[int, ...]
     tasks: int
     m_rows: int = 0
+    # SDK split-row body: blocked lhs, 6-task chain, DPU (n/4, m, 4) output (SDK_PREFILL).
+    sdk: bool = False
     # FFN tail: stop after the int32 planes so one pack kernel can consume gate and up
     # together. Default False keeps every existing published number on the same path.
     raw_out: bool = False
@@ -567,6 +569,31 @@ static void qz_row_n(const float *xr, int depth, int k, signed char *o, float *s
   }
   for (int i = depth; i < k; i++) o[i] = 0;
 }
+/* Blocked twin of `qz_row` for the SDK body: element (r, c) lands at
+   `((c/16)*rows + r)*16 + c%16` instead of `r*k + c`. Same max scan, same 1/scale, same
+   round-to-nearest-even and +-127 clamp, so the codes and scales are bit-identical; only the
+   byte order differs. `qz_row` is per-row and cannot express this, which is why the SDK packing
+   needed `r`/`rows` parameters (M488). */
+static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
+                        int r, int rows) {
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int c = 0; c < k; c += 16) {
+    signed char *b = o + ((long)(c / 16) * rows + r) * 16;
+    for (int j = 0; j < 16; j++) {
+      int i = c + j;
+      float q = i < depth ? __builtin_nearbyintf(xr[i] * inv) : 0.0f;
+      if (q > 127.0f) q = 127.0f;
+      if (q < -127.0f) q = -127.0f;
+      b[j] = (signed char)q;
+    }
+  }
+}
+
 #if defined(__aarch64__)
 #include <arm_neon.h>
 static void qz_row(const float *xr, int depth, int k, signed char *o, float *scale_out) {
@@ -653,11 +680,13 @@ QZ_MIN_ELEMS = 32768
 # (k/16, rows, 16) prefill activation packing (reference SDK layout). Default OFF: the off path
 # emits exactly the shipped qz_row_n call, so the generated source is unchanged.
 SDK_PREFILL_PACK = False
-# DISABLED, and measured neutral rather than harmful. An early comparison read 62.46 -> 67.85 ms of
-# dequantise and 1,220.68 -> 1,233.23 ms of wall, but it was not interleaved, so it priced thermal
-# drift. The in-process ABBA (`ab_fused_host.py --which dequant`, 3 rounds, Gemma4 prefill) reads
-# **1.0017x (926.10 off vs 927.68 on), on faster in 1 of 3 paired rounds, 0.9% spread** - i.e. no
-# effect. The pool stays off because it buys nothing; the loop is not a target either way.
+# DISABLED, measured neutral on TWO models now. The in-process ABBA on Qwen3.5-4B prefill
+# (`ab_fused_host.py --which dequant`, 3 rounds, 1,416 ms prefill, 75.8-81.3 C) reads 0.9998x,
+# 2/3 paired rounds. On **Gemma4-E2B prefill** (4 rounds, 70.2-73.9 C) it reads **1.0006x,
+# 1/4 rounds faster, 1.1% on-arm spread**. The earlier comment here attributed the Qwen3.5 run to
+# Gemma4; it was never a Gemma4 measurement (M520). A second in-model Gemma4 A/B through
+# `replay_c` is the only configuration not yet tried, and the eager harness overstates host work
+# (872.7 ms prefill against the replay's 546.9), so this is not a verdict on the shipped path.
 # What would pay is fusing the dequantise into the consumer (dequantise + activation in one pass).
 PARALLEL_DEQUANT = False
 DQ_MIN_ELEMS = 32768
@@ -709,7 +738,16 @@ def _fused_source(key: _FusedKey) -> str:
     dump_x = "" if key.norm else f"""
     if (params[12]) {{ float *d = (float*)params[12];
       for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}"""
-    quantize = f"""
+    if key.sdk:
+      # The SDK body reads the blocked lhs; `qz_row_pack` writes exactly that order with the same
+      # codes and scales as `qz_row`, so only the byte order changes.
+      quantize = f"""
+  for (int row = 0; row < {key.m}; row++) {{
+    const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, codes, scales + row, row, {key.m});
+  }}"""
+    else:
+      quantize = f"""
   for (int row = 0; row < {key.m_rows or key.m}; row++) {{
     const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     signed char *o = codes + (long)row*{key.payload_stride or key.k};
@@ -801,10 +839,10 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
-    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m * 4 if key.sdk else (dst_col + offset) * key.m};
     float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset};
     float a = scales[g*{key.m}+row];
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * w_scale[{wcol + offset} + j]{(f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[{"(((j>>2)*%d + row)*4 + (j&3))" % key.m if key.sdk else "j"}] * a * w_scale[{wcol + offset} + j]{(f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
   }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
     dpool = _pool_addr() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
@@ -1061,6 +1099,13 @@ class _FusedInt8Plan:
                           weight_dma + column_offset * k, self.out.dma + m * n * 4)))
           parts = parts[0]
           col_parts = ()
+        elif SDK_PREFILL and (m, n, k) == (128, 12288, 1536) and not split_k and not k2 and m_rows == 0:
+          from tinygrad.runtime.ops_rockchip import int8_sdk_task_plan
+          cmd, task, tasks, core_mask, subcores, parts = int8_sdk_task_plan(
+              dev, m, n, k, self.out.dma + plane_offset,
+              self.payload.dma + header + payload_offset, weight_dma + column_offset * k)
+          sdk = True
+          col_parts = ()
         else:
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
@@ -1069,6 +1114,7 @@ class _FusedInt8Plan:
         # Second chain for the shared-scale split: same geometry, its own weight half, the payload
         # window at +split_k, and the next plane slot. Its address rides in params[10].
         cmd_b = task_b = None
+        sdk = False
         if split_k:
           cmd_b, task_b, tasks_b, mask_b, subcores_b, parts_b = int8_task_plan(
               dev, m, n, split_k, cores, self.out.dma + plane_offset + m * n * 4,
@@ -1093,7 +1139,7 @@ class _FusedInt8Plan:
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual,
-            norm=norm)
+            norm=norm, sdk=sdk)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -1374,6 +1420,12 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
 # TFLOP/s for the gemma4 gate/up geometry; it was neutral in model before the GELU and Q-tiling
 # changes, so it is re-testable rather than settled.
 PREFILL_TILE_W = 12288
+# SDK split-row body for Gemma4's 55 gate/up projections (128x12288x1536). The body is bitwise at
+# the exact geometry and 1.702 ms against 2.403 ms per projection, alternating on identical buffers
+# in one process (extra/rockchip/check_sdk_body.py): 0.7085x = 38.6 ms over 55 calls. It needs the
+# blocked lhs quantiser and the DPU's (n/4, m, 4) output index, both emitted only when this is True.
+# OFF until the in-model A/B and 3+3 land; the shipped path is untouched while False.
+SDK_PREFILL = True
 CORES_OVERRIDE: dict[int, int] = {}
 # A/B: the ssm_alpha+ssm_beta fusion is suspected of breaking numerics (logits are zero in the
 # fused stack while stock Linears give real logits). Set False to grade the unfused path.

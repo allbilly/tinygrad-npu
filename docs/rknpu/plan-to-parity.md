@@ -116,6 +116,30 @@ The old reading in this document - "the reference's device cannot be timed, so t
 unreachable" - was wrong on both halves: the body is measurable through a libc `ioctl` shim (below),
 and it is 114 ms faster.
 
+### Our prefill device time per family, at the row's geometry (before the SDK port)
+
+`extra/rockchip/prefill_gemma.py` reads `npu_linear._SHAPE_IDS` slots from the fused C function's own
+`fused_stats`, on the row's 128-token fixture (`results/ref-gemma4-body/input_ids.json`). Two trials,
+total 278.03 / 278.21 ms, which reconciles with the certified `prefill_npu_ms` 277.7:
+
+| family (n, k) | calls | device ms | ms/call |
+| --- | --: | --: | --: |
+| 12288, 1536 | 55 | **136.53** | 2.482 |
+| 1536, 4096 | 82 | **80.09** | 0.977 |
+| 1536, 2048 | 43 | 19.74 | 0.459 |
+| 1536, 512 | 35 | 10.15 | 0.290 |
+| 24384, 1536 (head) | 10 | 11.97 | 1.197 |
+| 2048, 1536 | 16 | 4.99 | 0.312 |
+| 2560, 1536 | 12 | 4.46 | 0.372 |
+| 5120, 1536 | 3 | 1.96 | 0.654 |
+
+The reference's native-replay labels (`results/ref-gemma4-body/labels.json`, `NativeReplay.labels`
+for its prefill graph) give its families for comparison: **the counts are the same** - 55 gate/up,
+43 at 1536x2048, 35 at 1536x512, 35 at 256x1536, 16 at 2048x1536, 12 at 2560x1536, 10 head, 4, 3 -
+**except two entries**: its gate/up calls are `rockchip_int8_128_12288_1536_sdk` (the vendor SDK body,
+6 tasks each) and it submits 164 calls of `64_1536_4096` where we submit 82. So the port is not a
+different graph; it is **two bodies for two families**.
+
 Host classes, unchanged, from `results/gemma4-prefill-sites/run.log` (wall 534.9, 98% attributed):
 
 | class | ms | measured rate | verdict |
@@ -138,7 +162,29 @@ port the geometry that produces them: the labels probe
 (`extra/rockchip/ref_gemma_probe/labels_sitecustomize/`) records `NativeReplay.labels`, i.e. every
 INT8 projection's `{m}_{n}_{k}` in call order.
 
-**Step 2, the port.** Land the geometry as one change, gated bitwise at the shipped shapes, then a
+**Step 2: LANDED. 497.91 ms certified** (`results/gemma4-sdk-body`, trials 497.58 / 497.91 /
+497.93 at 72.1-75.8 C, 0.07% spread, 297 submits, 1,302 tasks, device 237.7 ms). The port is the
+reference's SDK split-row body for the 55 gate/up projections: device **136.53 -> 93.97 ms**, total
+prefill device **278.0 -> 236.5** against the reference's 239.35, and the prefill wall in the same
+harness 546.9 -> 494.7. Gates: 216/216 register words equal to the reference's generator;
+`check_sdk_body.py` bitwise at `128x12288x1536` (and 2.403 -> 1.702 ms); `check_sdk_linear.py`
+bitwise on a real `NPULinear`; then 3+3. `SDK_PREFILL = True`; details in
+`results/gemma4-sdk-body/RESULT.md`.
+
+**Remaining: 18.83 ms (+3.9%), all host.** 497.91 - 237.7 = 260.2 ms against the reference's
+198.0. No host class has a measured lever of that size yet: attention is already four-threaded
+through librkpool, the dequantise pool is neutral in the eager harness, and the norm class is
+bounded at ~5 ms.
+
+**Step 2 candidates, for the record:**
+- device: adopt the reference's `_sdk` body for the 55 gate/up calls. Ours spends 136.5 ms there
+  (2.48 ms/call); their split-row body (`rows=84/44`, 6 tasks, CBUF `0x84`/`0x93`) is the same
+  arithmetic on the same weights, so it is bitwise-testable at the exact geometry.
+- host: ours is 261.8 ms against their 198.0, and the dequantise pool is now measured **neutral on
+  gemma4 prefill as well** (`ab_fused_host.py --which dequant`, 4 rounds, 1.0006x, 1/4 rounds), so
+  the host target is one of the other classes, not that pool (M520).
+
+ Land the geometry as one change, gated bitwise at the shipped shapes, then a
 prefill A/B, then 3+3. The candidate must reproduce the reference's **submits-per-projection** (its
 102 for the same 35 blocks), because that ratio, not the kernel body, is where 114 ms sit. The one
 mechanism already identified in their source and absent from ours - the native lhs packing

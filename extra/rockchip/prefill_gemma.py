@@ -24,7 +24,6 @@ RC.install()
 from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
-from tinygrad.llm.tokenizer import SimpleTokenizer
 from tinygrad.uop.ops import UOp
 import npu_linear as NL
 from tinygrad import Device
@@ -34,8 +33,11 @@ PROMPT = pathlib.Path(__file__).resolve().parents[2] / "docs/rknpu/results/ref-g
 TEMP = pathlib.Path("/sys/class/thermal/thermal_zone0/temp")
 TRIALS = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 
-kv, _ = gguf_parse(CKPT)
-ids = SimpleTokenizer.from_gguf_kv(kv).encode(PROMPT.read_text())
+import json
+# The row's own 128 input ids (the fixture the reference cell used). Re-tokenising text is
+# not needed and this tree's GGUF lacks tokenizer.ggml.pre, so ids come from the fixture (M519).
+IDS = pathlib.Path(__file__).resolve().parents[2] / "docs/rknpu/results/ref-gemma4-body/input_ids.json"
+ids = json.loads(IDS.read_text())
 assert len(ids) == 128, len(ids)
 model, _ = Transformer.from_gguf(CKPT, max_context=512)
 NL.fuse_linears(model)

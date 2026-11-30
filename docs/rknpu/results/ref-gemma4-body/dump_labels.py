@@ -41,7 +41,7 @@ def main() -> int:
            "PYTHONPATH": f"{PROBE}:{R}:{A}",
            "ONPU_PROFILE": "ROCKCHIP", "ONPU_NPU_PREFILL": "auto", "ONPU_NPU_DECODE": "on",
            "ONPU_VISION_GPU": "0", "DEV": "CPU", "HALF": "1", "REALIZE": "1", "DEBUG": "0",
-           "LABELS_OUT": str(LABELS), "PROBE_LOG": "1"}
+           "LABELS_OUT": str(LABELS), "PROBE_LOG": "1", "ONPU_REPLAY_PROFILE": "1"}
     LABELS.unlink(missing_ok=True)
     for stale in HERE.glob("labels.json.*"):
         stale.unlink()
@@ -90,15 +90,22 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        merged = {"replays": [], "exec_kernels": {}}
+        merged = {"replays": [], "exec_kernels": {}, "profile": {}}
         for path in sorted(HERE.glob("labels.json.*")):
             part = json.loads(path.read_text())
             merged["replays"] += part.get("replays", [])
             for k, v in part.get("exec_kernels", {}).items():
                 merged["exec_kernels"][k] = merged["exec_kernels"].get(k, 0) + v
+            for k, v in part.get("profile", {}).items():
+                slot = merged["profile"].setdefault(k, [0, 0])
+                slot[0] += v[0]
+                slot[1] += v[1]
         LABELS.write_text(json.dumps(merged, indent=1))
         d = merged
-        print(f"replays {len(d['replays'])}, exec kernels {len(d['exec_kernels'])}")
+        print(f"replays {len(d['replays'])}, exec kernels {len(d['exec_kernels'])}, profile labels {len(d['profile'])}")
+        top = sorted(d["profile"].items(), key=lambda kv: -kv[1][1])[:14]
+        for label, (n, ns) in top:
+            print(f"   {n:6}  {ns/1e6:9.2f} ms  {label}")
         for i, rep in enumerate(d["replays"][:4]):
             print(f"--- replay {i}: calls {rep['calls']} submits {rep['submits']} labels {len(rep['labels'])}")
             for label in rep["labels"][:12]:

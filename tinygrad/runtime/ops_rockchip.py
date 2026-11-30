@@ -254,6 +254,82 @@ def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
   return cmd, task, tasks, (1<<active_cores)-1, subcores
 
 
+TASK_LOG: list | None = None   # probe only: record (m, n, k, tasks) per plan
+
+# Ordered SDK reset/configuration writes, ported verbatim from the reference's
+# tinygrad/runtime/support/rockchip_int8.py (oRKLLM register reference). The SDK split-row body
+# exists because a 128-row, 4096-wide INT8 task at k=1536 runs the CNA's native 16-channel input
+# block with a different CBUF allocation: the reference measures it as its `rockchip_int8_128_
+# 12288_1536_sdk` family (55 prefill calls on Gemma4), where this tree submits the plain body.
+# The arithmetic is the same INT8 GEMM, so a correct port is bitwise at the same geometry.
+_SDK_SPLIT_REGISTERS = (
+  (0x201,0x1040),(0x201,0x1104),(0x201,0x1100),(0x201,0x100c),(0x1001,0x4004),(0x201,0x100c),
+  (0x201,0x1010),(0x201,0x1014),(0x201,0x1020),(0x201,0x1024),(0x201,0x1028),(0x201,0x102c),
+  (0x201,0x1030),(0x201,0x1034),(0x201,0x1038),(0x201,0x1040),(0x201,0x1044),(0x201,0x104c),
+  (0x201,0x1050),(0x201,0x1054),(0x201,0x1058),(0x201,0x105c),(0x201,0x1060),(0x201,0x1064),
+  (0x201,0x1068),(0x201,0x1070),(0x201,0x1074),(0x201,0x1078),(0x201,0x107c),(0x201,0x1080),
+  (0x201,0x1084),(0x201,0x1088),(0x201,0x1100),(0x201,0x1104),(0x201,0x1110),(0x201,0x1140),
+  (0x201,0x1144),(0x201,0x1148),(0x201,0x114c),(0x201,0x1150),(0x201,0x1154),(0x201,0x1158),
+  (0x201,0x115c),(0x201,0x1160),(0x201,0x1164),(0x201,0x1168),(0x201,0x116c),(0x201,0x1170),
+  (0x201,0x1174),(0x201,0x1178),(0x201,0x117c),(0x201,0x1180),(0x201,0x1184),(0x801,0x3010),
+  (0x801,0x3014),(0x801,0x3018),(0x801,0x301c),(0x801,0x3030),(0x1001,0x400c),(0x1001,0x4010),
+  (0x1001,0x4014),(0x1001,0x4020),(0x1001,0x4024),(0x1001,0x4030),(0x1001,0x4034),(0x1001,0x4038),
+  (0x1001,0x403c),(0x1001,0x4040),(0x1001,0x4044),(0x1001,0x4048),(0x1001,0x404c),(0x1001,0x4050),
+  (0x1001,0x4054),(0x1001,0x4058),(0x1001,0x405c),(0x1001,0x4060),(0x1001,0x4064),(0x1001,0x4068),
+  (0x1001,0x406c),(0x1001,0x4070),(0x1001,0x4074),(0x1001,0x4078),(0x1001,0x407c),(0x1001,0x4080),
+  (0x1001,0x4084),(0x1001,0x4088),(0x1001,0x4090),(0x1001,0x4094),(0x1001,0x4098),(0x1001,0x409c),
+  (0x1001,0x40a0),(0x1001,0x40a4),(0x1001,0x40a8),(0x1001,0x40ac),(0x1001,0x40c0),(0x1001,0x40c4),
+  (0x1001,0x4100),(0x1001,0x4104),(0x1001,0x4108),(0x1001,0x410c),(0x1001,0x4110),(0x1001,0x4114),
+  (0x1001,0x4118),(0x1001,0x411c),(0x1001,0x4120),(0x1001,0x4124),(0x1001,0x4128),(0x1001,0x412c),
+)
+
+
+def int8_sdk_bodies(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int) -> tuple[tuple[int, ...], ...]:
+  """SDK split-row INT8 bodies: `m` rows in two tasks (84 then 44 at k=1536), native lhs layout.
+
+  `lhs` must be in the SDK 16-channel block layout, element (r,c) at
+  `(c//16*m + r)*16 + c%16` bytes, and `dst` in the DPU's native (n/4, m, 4) int32 layout.
+  Each returned body is one task; the caller chains them. Ported from the reference; `rows*k`
+  drives the CBUF allocation, which is what differs from `_int8_matmul_body`.
+  """
+  widths = (4096, 1888, 1856) if k == 1536 else (4096, 1024, 352, 320)
+  if m != 128 or k not in (1536, 2048) or n not in widths or stride != n:
+    raise ValueError(f"Unqualified split SDK INT8 geometry {(m, n, k)} stride={stride}")
+  result = []
+  for offset, rows in ((84, 44), (0, 84)) if k == 1536 else ((64, 64), (0, 64)):
+    words = _int8_matmul_body(rows, n, k, lhs + offset*16, rhs, dst + offset*16, stride)
+    # `_cmd` packs reg in the LOW 16 bits and the value in bits 16..47. Decoding it the other
+    # way round produced 31 wrong registers of 108 and wedged the NPU (M521).
+    values = {(w >> 48, w & 0xffff): (w >> 16) & 0xffffffff for w in words}
+    banks = ceildiv(rows*k, 32768)
+    values.update({(0x201,0x1040): ((12-banks) << 4) | banks, (0x201,0x1010): 32,
+                   (0x201,0x1020): (rows << 16) | 1, (0x201,0x1028): rows,
+                   (0x201,0x1044): rows*k//64, (0x201,0x107c): m, (0x201,0x1080): m-rows,
+                   (0x201,0x1084): (rows << 16) | 1, (0x801,0x3014): rows-1,
+                   (0x1001,0x4024): m*16, (0x1001,0x4030): rows-1, (0x1001,0x4034): 0,
+                   (0x1001,0x4038): 0, (0x1001,0x405c): rows-1, (0x1001,0x40c0): m*128})
+    result.append(tuple(_cmd(t, r, values.get((t, r), 0)) for t, r in _SDK_SPLIT_REGISTERS))
+  return tuple(result)
+
+
+def int8_sdk_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, out_dma:int, lhs_dma:int, rhs_dma:int,
+                       ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int, tuple[tuple[int, int], ...],
+                                  tuple[tuple[int, int], ...]]:
+  """Six-task chain for the SDK split-row body: 3 column parts x (84 + 44 rows) at k=1536.
+
+  Only the qualified Gemma4 gate/up geometry is accepted. The output planes are the DPU's native
+  (n/4, m, 4) int32 layout per part, at `out_dma + offset*m*4`, and the caller's dequantise must
+  read that layout (`npu_linear` emits the matching index only for `key.sdk`).
+  """
+  if (m, n, k) != (128, 12288, 1536):
+    raise ValueError(f"Unqualified SDK prefill chain {(m, n, k)}")
+  parts = ((0, 4096), (4096, 4096), (8192, 4096))
+  bodies = tuple(body for offset, width in parts
+                 for body in int8_sdk_bodies(m, width, k, lhs_dma, rhs_dma + offset*k, out_dma + offset*m*4, width))
+  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev, bodies, 3)
+  return cmd, task, tasks, core_mask, subcores, parts
+
+
 def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma:int, lhs_dma:int,
                    rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None
                    ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
@@ -268,6 +344,7 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
   bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
   cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,len(parts))
+  if TASK_LOG is not None: TASK_LOG.append((m, n, k, tasks, tuple(parts)))
   return cmd, task, tasks, core_mask, subcores, parts
 
 
