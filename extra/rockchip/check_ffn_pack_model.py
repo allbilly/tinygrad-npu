@@ -23,6 +23,7 @@ from __future__ import annotations
 import pathlib
 import sys
 
+import ctypes
 import os
 
 import numpy as np
@@ -80,8 +81,9 @@ def main() -> int:
     gsv = FP.from_addr(plans[0].payload.addr, (ROWS,), dtypes.float)
     # Diagnosis knob, not a fix: a plain CPU copy of the SAME values makes the kernel produce
     # non-zero scales, so the characters come from the `from_addr` view's binding, not the body.
-    if os.environ.get("PACK_PLAIN"):
+    if os.environ.get("PACK_PLAIN_PLANES"):
       gate_raw = Tensor(gate_raw.numpy().copy())
+    if os.environ.get("PACK_PLAIN_SCALES"):
       gsv = Tensor(gsv.numpy().copy())
     pack = FP.Pack(gate_raw, gate_raw,
                    gsv, gsv,

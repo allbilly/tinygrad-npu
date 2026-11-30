@@ -438,7 +438,7 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
-## Gemma4: the certified cell was invalid - corrected baseline 718.13 ms
+## Gemma4: the certified cell was invalid - corrected baseline 581.22 ms
 
 **Read this before any delta below.** Three defects in the SDK-body adoption made every m>1 fused
 Linear numerically wrong, and the 496.46 ms cell was measured on them (`mistake.md` M522-M525,
