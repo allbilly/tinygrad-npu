@@ -91,19 +91,18 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   already clamps the group to one KV head (`a`/`b` bounded by `h0 + H_/KVH_`), so `nh <= H_/KVH_ =
   MAXG` holds for every call, the special arms are all gated on `MAXG >= nh`, and the compile
   warning is a dead branch. The `sc[t][j]` overflow I recorded on the previous turns does not exist.
-- [x] **The crash is the 8-token prefill path, bisected in three runs** (`results/dsocr-tok{8,16}/`):
-
-  | prompt | path | result |
-  | --- | --- | --- |
-  | 4 | `attn_headgroup` only (`i + 7 < TOK` is false) | completes, exit 0 |
-  | 8 | first `attn_headgroup8` call | **SIGSEGV** |
-  | 16 | two 8-token blocks | **SIGSEGV** |
-
-  So the fault is inside `attn_headgroup8` (or the `for (int i = 0; i < TOK; i += 8)` blocking that
-  only it uses), not in head-group arithmetic. Next: `gdb` that function's frame at prompt 8, or
-  bisect it the same way the tree already does for arms (`RK_SKIPQK8`, `RK_QK44`, `RK_F16`) to find
-  which block writes out of bounds for this geometry. Its arrays are `sc[MAXG][8][CAP]` and, under
-  `RK_QK16`, `qh[MAXG][8][CAP]` indexed by `d < D_` - the one index not bounded by `CAP`.
+- [x] **The 8-token attention call is NOT the fault, refuted in one run.** With
+  `attn_native.NOATTN8 = True` (the attribution stub that skips `attn_headgroup8` outright) prompt 8
+  **still segfaults**: exit 139, `NOATTN8 forced True` in `results/dsocr-noattn8/run.log`. So
+  `attn_headgroup8` is not the faulting call, and the earlier inference "the boundary is the 8-token
+  block, therefore it is that function" was wrong - the only thing the bisect actually established is
+  that the fault is **TOK-dependent** (4 completes, 8 and 16 do not).
+- [ ] **Localise it by kernel name, the instrument that worked for this row before.** The tree's
+  `realize.exec_kernel` hook prints every call in order (`plan-to-parity.md` section 9); with
+  `NOATTN8` off, run prompt 8 and take the **last kernel printed before SIGSEGV** against prompt 4's
+  sequence. The difference set is the fault's neighbourhood: any kernel whose geometry is built
+  per-`TOK` is a candidate, not just attention. That is the next step, and it needs the hook, not
+  another arm guess.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
