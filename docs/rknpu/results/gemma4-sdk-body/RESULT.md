@@ -183,3 +183,27 @@ Bitwise at columns 0/4096/8192 (`max|diff| 0`) and **neutral**, so the line reus
 captured and 44 ms is closer to this kernel's real floor than the raw-traffic estimate implied. The
 tiling was reverted rather than kept as dead complexity. With that, every host item above is
 measured and none reaches 17.38 ms.
+
+## The reference's CPU attention is the same algorithm as ours
+
+`~/tinygrad/tinygrad/llm/kernels/rockchip_cpu.py::_attention_rows` is the source of the
+`rockchip_cpu_attention` label. Read in full, its blocking is what `attn_headgroup8` already does:
+`block` queries share one converted `half4` key load per key (`a{i}=a{i}+q{i}[c]*key`), one
+`float4` accumulator per query, then a shared-V PV pass with a `channel_tile` of 1/2/4 and
+token-major stores. Its only extra is `block=16` against our 8, which halves the key loads but not
+the FMA count, and our QK phase is 21 ms of FMAs at the four-core NEON ceiling.
+
+So the 11.0 ms attributed to that label is the same lower-bound artefact as the 57 ms site figure:
+a shared-gap split, not a target. **A rewritten attention kernel cannot deliver 17.38 ms**, which
+is what a port of this file would be.
+
+## Where a genuinely different algorithm does exist
+
+`~/tinygrad/tinygrad/llm/kernels/rockchip_gelu_ffn.py` (643 lines) is the source of
+`rockchip_int8_gelu_pack` (61.8 ms fused for all 35 blocks). It dequantises, applies the gated
+activation **and** quantises the down-projection input to int8 in one pass, then shares one packed
+upload across the down projection's K groups (`shared_input`, `payload_offset=begin`). Our FFN pays
+three passes - in-call dequantise ~40 ms of the 43.7, GELU 17.3, swiglu `E_524288_3` 30.4 - about
+91 ms, and our own `ffn_tail_native.py` is a 205-line subset whose pack alone costs 73 ms.
+
+That 643-line pipeline is the remaining 17.38 ms, and it is a port, not a switch.
