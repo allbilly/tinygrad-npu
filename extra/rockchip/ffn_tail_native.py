@@ -94,17 +94,25 @@ def _pool_addr() -> int | None:
     return None
 
 
-def _body(rows: int, half: int, separate: bool, pw: int, addr: int | None, a_gate: int, a_up: int) -> str:
+def _body(rows: int, half: int, separate: bool, pw: int, addr: int | None, a_gate: int, a_up: int,
+          blocked: bool = False) -> str:
   nparts = (2 * half if not separate else half) // pw
   ucol = "0" if separate else str(half)
   gb = "gate_raw"
   ub = "up_raw"
+  # Two plane layouts reach this helper. The shipped body writes a part-blocked, row-major plane
+  # (`part*pw*rows + row*pw + col%pw`). The SDK split-row body writes the DPU's native
+  # `(n/4, rows, 4)` surface, whose part base is the same but whose within-part index is
+  # `(col%pw)/4*rows*4 + row*4 + col%4`. Reading one as the other mixes rows (max |diff| 10.4 was
+  # measured on the row-major mistake); `blocked` selects the SDK form.
+  inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
+           if blocked else f"(long)row * {pw} + (col % {pw})")
   rowf = f"""
 /* The plane buffer is part-blocked by core: the dequantise reads `raw + part*pw*rows + row*pw + j`,
    with `parts=((0,pw),(pw,pw),...)` for one call covering the whole tile. Addressing it as one
    row-major (rows, n) block mixes the parts (measured: max |diff| 10.4 against the control). */
 static inline const int *ft_plane(const int *base, int row, int col) {{
-  return base + (long)(col / {pw}) * {pw} * {rows} + (long)row * {pw} + (col % {pw});
+  return base + (long)(col / {pw}) * {pw} * {rows} + {inner};
 }}
 static inline void ft_row(int row, float *out, const int *gate_raw, const int *up_raw,
                           const float *gate_scales, const float *up_scales,
@@ -119,6 +127,8 @@ static inline void ft_row(int row, float *out, const int *gate_raw, const int *u
   }}
 }}
 """
+  inner = ("(long)(col % " + str(pw) + ") / 4 * " + str(rows) + " * 4 + (long)row * 4 + (col % 4)"
+           if blocked else "(long)row * " + str(pw) + " + (col % " + str(pw) + ")")
   name = _name(rows, half, separate)
   dec = """
   float *out = *(float **)args;
@@ -170,9 +180,10 @@ def _name(rows: int, half: int, separate: bool) -> str:
 
 
 def _build(out: UOp, gate_raw: UOp, up_raw: UOp, gate_w: UOp, up_w: UOp,
-           rows: int, half: int, separate: bool, pw: int, a_gate: int, a_up: int) -> UOp:
+           rows: int, half: int, separate: bool, pw: int, a_gate: int, a_up: int,
+           blocked: bool = False) -> UOp:
   name = _name(rows, half, separate)
-  body = _body(rows, half, separate, pw, _pool_addr() if rows >= THREADS else None, a_gate, a_up)
+  body = _body(rows, half, separate, pw, _pool_addr() if rows >= THREADS else None, a_gate, a_up, blocked)
   sink = UOp.sink(out, gate_raw, up_raw, gate_w, up_w, arg=KernelInfo(name))
   renderer = _renderer()
   info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0,), ins=(1, 2, 3, 4))
@@ -192,7 +203,7 @@ def supported(gate_raw: Tensor, up_raw: Tensor, rows: int, half: int, separate: 
 
 def activation(gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, separate: bool,
-               pw: int = 4096) -> Tensor:
+               pw: int = 4096, blocked: bool = False) -> Tensor:
     """`up * gelu_tanh(gate)` from the int32 planes, `(rows, half)` fp32."""
     if not supported(gate_raw, up_raw, rows, half, separate):
         raise ValueError(f"ffn_tail_native needs CPU int32 planes, got dev {gate_raw.device!r}/{up_raw.device!r} "
@@ -201,5 +212,5 @@ def activation(gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
     out = Tensor.empty(rows * half, device="CPU", dtype=dtypes.float)
     return out.custom_kernel(
         gate_raw, up_raw, gate_w, up_w,
-        fxn=lambda o, g, u, gw, uw: _build(o, g, u, gw, uw, rows, half, separate, pw, a_gate, a_up))[0] \
+        fxn=lambda o, g, u, gw, uw: _build(o, g, u, gw, uw, rows, half, separate, pw, a_gate, a_up, blocked))[0] \
         .reshape(rows, half)

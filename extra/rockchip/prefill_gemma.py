@@ -46,7 +46,10 @@ NL.prepare_linears(model)
 tp = Tensor([0.0])
 prompt = Tensor(ids, dtype="int32").reshape(1, 128)
 pos = UOp.variable("start_pos", 0, 150).bind(0)
-model(prompt, (pos,), tp).realize()          # capture + first run
+import hashlib
+_out = model(prompt, (pos,), tp).realize()   # capture + first run
+# Logits digest: the only gate that can tell a correct tail layout from a plausible one.
+print("logits_sha256_16", hashlib.sha256(_out.numpy()[-1].tobytes()).hexdigest()[:16], flush=True)
 
 hw = Device["ROCKCHIP:0"].hw
 names = {slot: f"n={n},k={k}" for (n, k), slot in NL._SHAPE_IDS.items() if slot >= 15}

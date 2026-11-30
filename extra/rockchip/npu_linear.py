@@ -48,6 +48,11 @@ HEAD_FUSED_ARGMAX = True
 #: (`extra/rockchip/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
 #: separate activation kernel. Bit-identical by composition; gate on `logits_sha256`.
 FFN_TAIL_NATIVE = False
+# Re-measured on the SDK-body tree (its first verdict predated it): still a loss, and its SDK plane
+# read is not exact. Prefill 532.7 vs 503.9 ms at 66.5-68.4 C, while the in-call dequantise fell
+# 43.6 -> 15.6 ms - the pack it adds costs more than the fp32 write it removes. `logits_sha256_16`
+# was b5edb7d72c08614b against the control's f3f19fe5f828f827, so `blocked` in ffn_tail_native's
+# ft_plane (the DPU (n/4,m,4) index) is NOT yet exact either. Do not enable without fixing that.
 #: Row-split the m=128 prefill tile into 64+64 even when k <= 2048. The task-height axis, not the
 #: column width (PREFILL_TILE_W=6144 was measured 21% worse). Experiment for gemma4-e2b's
 #: 12288x1536 shape, which runs at 1.9 TFLOP/s against a 6 TOPS recipe.
@@ -2200,7 +2205,9 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0) -> Tensor | None:
     gate_a = up_a = plans[0].payload.addr
     gate_w = up_w = entries[0][4]
   pw = plans[0].key.parts[0][1] if getattr(plans[0].key, "parts", None) else 4096
-  act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw)
+  # The SDK split-row body writes the DPU's (n/4, rows, 4) surface; the tail must read that order.
+  blocked = getattr(plans[0].key, "sdk", False)
+  act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw, blocked)
   return act.reshape(*x.shape[:-1], half)
 
 
