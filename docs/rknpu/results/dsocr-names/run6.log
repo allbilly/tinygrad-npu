@@ -1,0 +1,14 @@
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+fused 13 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 12.1s, 71 linears, prompt tokenizer
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+1 warning generated.
+AT1 a_addr=546749931520 hex=0x7f4cd5e000 p0buf=546743783424 w0buf=546933383168
+  warmup 1/1 prefill 11.1s 71 submits 0.0s in npu
+{"event": "first_token", "index": 0, "first_token_ms": 11136.038019991247}
+AT2 a_addr=546749931520 hex=0x7f4cd5e000 p0buf=546743783424 w0buf=546933383168
