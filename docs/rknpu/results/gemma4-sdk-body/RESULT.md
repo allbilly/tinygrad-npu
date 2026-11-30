@@ -231,3 +231,56 @@ against the control - and the tail's +28 ms wall rejection stands independently 
 
 The same applies to any future attempt to fold the activation into the dequantise: it is a numerics
 change, not a layout change, and the plan should stop demanding bitwise logits for it.
+
+## CORRECTION: the 496.46 ms cell was measured on numerically broken prefill
+
+Three defects in the adopted path made every m>1 fused Linear wrong. None of them was visible to
+any gate in the tree, and the certified number above is therefore a *timing* of the wrong model.
+The SDK body itself is sound - it is bitwise against the standard body once these are fixed.
+
+| # | defect | evidence |
+| --- | --- | --- |
+| 1 | `sdk = False` after the branch chain reset the flag the SDK arm had just set. 55 gate/up plans ran the 6-task blocked-layout chain and the row-major dequantise. | With `SDK_PREFILL=0` vs `1`, the last-token logits differed by **relative RMS 4.28** (max abs 39.4; argmax 236764 vs 110844). A rounding change is 1e-7. |
+| 2 | `planes_serial` (the serial dequantise, i.e. the shipped path while `PARALLEL_DEQUANT=False`) had no `+ (long)row*width`, so every m>1 Linear dequantised **row 0 into all rows**. | `(128,1536,4096)`: fused vs numpy `relative RMS 1.40`; decode at m=1 stayed correct (row 0), which is why the row's decode numbers looked right. |
+| 3 | `rockchip_linear_qz` (the pooled quantise helper, engaged by default) ignored `key.sdk` and always emitted `qz_row`, so the SDK body received a row-major lhs where it expects the blocked form. | The blocked read in the SDK dequantise then read a row-major buffer: at the same geometry, the SDK arm differed from the standard arm by relative RMS 1.43. |
+
+### The gates, after the fix
+
+| gate | result |
+| --- | --- |
+| `check_sdk_linear.py`, rebuilt as a real A/B (clears `_FUSED_PLANS` per arm, keeps both arms' packed weights alive, asserts the keys are `(False, 3)` and `(True, 6)`) | **BITWISE**, `max abs diff 0`, `n_differ 0` |
+| `check_sdk_body.py` (standalone bodies, unchanged) | **BITWISE** at 128x12288x1536, 0.70x device time |
+| model logits, `SDK_PREFILL` off vs on, two processes, `LOGITS_OUT=True` | **bitwise identical**, 262144 of 262144 values, argmax 2094 in both |
+
+### What the previous gates could not see, and why
+
+* `check_sdk_linear.py` reported BITWISE because its second arm reused the first arm's cached plan:
+  the arms' weights were created in sequence and the second landed on the first's freed addresses,
+  while the plan cache key carried no SDK flag. A "bitwise" that compares a configuration with
+  itself is not a gate (M523).
+* `logits_sha256_16` is the **argmax token**, not logits: `GREEDY_SAMPLING` returns
+  `head_argmax`/`_sample_logits`, so the digest is 4-8 bytes of one integer. It cannot see a 1e-7
+  rounding change and it did not see a relative-RMS-4.28 error either, because nothing compared it
+  against anything.
+* The prefill timing protocol cannot see numerics at all. A wrong prefill still measures.
+
+### Consequence for the numbers in this document
+
+* device time (232.5 ms) and the SDK body's 0.70x advantage: **still valid**, they are the same
+  work on the same planes, and the body is bitwise against the standard chain.
+* the 496.46 ms cell and every host class derived from it: **invalid as a certified cell**. The
+  corrected tree is re-certified twice, and the second one is the new control:
+
+| run | TTFT trials | median | device | notes |
+| --- | --- | --: | --: | --- |
+| `results/gemma4-sdkfixed/` | 718.08 / 718.13 / 718.88 | 718.13 | 239.7 | serial dequantise (the shipped default) |
+| `results/gemma4-sdkfixed-pool/` | 507.10 / 506.03 / 507.27 | **507.10** | 237.0 | `PARALLEL_DEQUANT=True`, bitwise at 4 geometries |
+
+**Why the pooled run is 211 ms faster, and why that is not a new optimisation:** the serial
+dequantise was *broken*, not fast. With the row term restored it streams `128 x n` int32 per plan
+and costs 276.0 ms of the prefill's host half; the four-way pool over the same loops is bitwise and
+takes the wall to 507.10. The earlier "PARALLEL_DEQUANT is neutral / bandwidth-bound" verdict was
+measured against that broken serial arm (M524) and is retracted in `npu_linear.py`.
+
+Against the reference measured on this board (437.36 ms, device 238.7, host ~198.7) the corrected
+cell is **+69.7 ms, all host** (270.1 vs ~198.7). The SDK body itself is at parity: 237.0 vs 238.7.

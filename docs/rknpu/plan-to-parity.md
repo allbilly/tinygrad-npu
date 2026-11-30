@@ -438,6 +438,56 @@ domain, so the barrier cannot return before A finished.
    closes at +3.7% over the control backend and 27.04 is not reachable on this kernel - which is a
    result, not a pause.
 
+## Gemma4: the certified cell was invalid - corrected baseline 718.13 ms
+
+**Read this before any delta below.** Three defects in the SDK-body adoption made every m>1 fused
+Linear numerically wrong, and the 496.46 ms cell was measured on them (`mistake.md` M522-M525,
+`results/gemma4-sdk-body/RESULT.md` "CORRECTION"):
+
+1. a `sdk = False` after the branch chain reset the flag, so 55 gate/up plans read a blocked plane
+   with the row-major index - model logits moved by **relative RMS 4.28**;
+2. the serial dequantise had lost its `+ row*width` term, so every prefill Linear dequantised **row
+   0 into all rows** - relative RMS 1.40 at (128,1536,4096), while decode (m=1) stayed correct;
+3. the pooled quantise helper ignored the SDK layout and fed the blocked body a row-major lhs.
+
+After the fixes the SDK chain is bitwise against the standard chain (`check_sdk_linear.py`, keys
+`(False,3)` vs `(True,6)`, `max abs diff 0`) and the model's logits are bitwise with
+`SDK_PREFILL` off (`probe_sdk_logits.py`, 262144/262144, argmax 2094).
+
+| metric | corrected (`gemma4-sdkfixed-pool`, certified) | the invalid 496.46 cell | reference (this board) |
+| --- | --: | --: | --: |
+| TTFT trials | 507.10 / 506.03 / 507.27 | 496.00 / 499.80 / 496.46 | 437.36 / 436.81 / 437.41 |
+| device | 237.0 | 232.5 | 238.7 |
+| host | 270.1 | 264.0 | ~198.7 |
+| temperature | 73.9-76.7 C | 73.0-75.8 C | 73.9 C start |
+| decode | 11.41 tok/s | 11.378 | 11.48 |
+
+The same tree with the **serial** dequantise is 718.13 ms (`gemma4-sdkfixed`), i.e. the pool is
+worth 211 ms and is bitwise; that run is the evidence for why the earlier "PARALLEL_DEQUANT is
+neutral" verdict had to be retracted.
+
+**The gap is 69.7 ms, all host.** The broken dequantise read the same 4096-int
+block for all 128 rows (cache-resident, ~1/128 of the traffic); the correct one streams
+`128 x n` int32 per plan. Measured phase split on the corrected tree (`prefill_gemma.py`, 2 trials):
+device 235.6 ms, **dequantise 276.0 ms**, quantise 22.3 ms. That is the whole regression and the
+whole opportunity: the reference's equivalent pass (`rockchip_int8_gelu_pack`) is 61.8 ms for the
+same 35 blocks, because it reads the planes once and writes int8 codes instead of 6 MB of fp32 that
+are then read back twice (GELU, quantise).
+
+### Levers, in the order the corrected split says to take them
+
+1. **Pooled dequantise** (`PARALLEL_DEQUANT`). It is bitwise against the serial form at
+   (128,12288,1536), (128,4096,1536), (128,2048,1536) and decode (1,1536,4096) - verified, and it
+   was the *serial* form that was wrong, so the earlier "neutral, bandwidth-bound" verdict was
+   taken against a broken arm with cached reads. A 3+3 with it on is `gemma4-sdkfixed-pool`.
+2. **The FFN pack** (`ffn_pack_native`), now worth far more than before: it deletes the gate/up
+   dequantise (86.5 M elements), the GELU, the multiply and the down quantise in one pass. Its
+   standalone body is gated; its in-model wiring is **open** - `check_ffn_pack_model.py` FAILS
+   because the per-row scales read through a `from_addr` view arrive as zeroed pointers in the
+   kernel (M526). Fix that binding (cache the view per plan, as `_raw_view` does) before measuring.
+3. Everything below (syncs 9.3, embedding gather 7.5, norm 5-9, quantise 2.8) is unchanged and
+   still small against 281 ms; do not start there.
+
 ## Gemma4 to 437.36 (the reference measured on this board): the full host programme
 
 479.08 is the published cell; the reference engine measures **437.36 ms here** (437.36 / 436.81 /

@@ -48,6 +48,17 @@ HEAD_FUSED_ARGMAX = True
 #: (`extra/rockchip/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
 #: separate activation kernel. Bit-identical by composition; gate on `logits_sha256`.
 FFN_TAIL_NATIVE = False
+#: Fuse that activation with the down projection's quantise: `ffn_pack_native` writes the down
+#: payload straight from the gate/up planes, which deletes the gate/up dequantise, the graph's
+#: GELU, the multiply and the down quantise - four host passes over the fused activation. Its
+#: rounding differs from the graph's two-kernel form by <= 1 ULP, so the gate is relative-RMS
+#: logits (<= 0.01), never a digest.
+#: Ported and gated standalone, but the in-model wiring is OPEN: with the per-row scales read
+#: through a `from_addr` view the pack's kernel receives zeroed pointers (header lands on the
+#: 1e-8 floor, codes zero); a plain CPU copy of the same values makes it produce a payload that
+#: is still not the shipped quantiser's. Both are recorded in `check_ffn_pack_model.py`, which
+#: FAILS at the model geometry. Off until that gate passes.
+FFN_PACK_NATIVE = False
 # Re-measured on the SDK-body tree (its first verdict predated it): still a loss, and its SDK plane
 # read is not exact. Prefill 532.7 vs 503.9 ms at 66.5-68.4 C, while the in-call dequantise fell
 # 43.6 -> 15.6 ms - the pack it adds costs more than the fp32 write it removes. `logits_sha256_16`
@@ -724,18 +735,17 @@ QZ_MIN_ELEMS = 32768
 # (k/16, rows, 16) prefill activation packing (reference SDK layout). Default OFF: the off path
 # emits exactly the shipped qz_row_n call, so the generated source is unchanged.
 SDK_PREFILL_PACK = False
-# DISABLED. Measured neutral on two models, and on the certified Gemma4 tree it is engaged but
-# bandwidth-bound: with PARALLEL_DEQUANT=True the pool records 572 dequantise dispatches (stats[13])
-# and the phase reads 45.4 ms against 43.9 serial - the four helpers share the LPDDR bus, so 94 M
-# elements x 8 B is a ~25 ms floor, not a thread shortage. Do not re-open it as a host lever. The in-process ABBA on Qwen3.5-4B prefill
-# (`ab_fused_host.py --which dequant`, 3 rounds, 1,416 ms prefill, 75.8-81.3 C) reads 0.9998x,
-# 2/3 paired rounds. On **Gemma4-E2B prefill** (4 rounds, 70.2-73.9 C) it reads **1.0006x,
-# 1/4 rounds faster, 1.1% on-arm spread**. The earlier comment here attributed the Qwen3.5 run to
-# Gemma4; it was never a Gemma4 measurement (M520). A second in-model Gemma4 A/B through
-# `replay_c` is the only configuration not yet tried, and the eager harness overstates host work
-# (872.7 ms prefill against the replay's 546.9), so this is not a verdict on the shipped path.
-# What would pay is fusing the dequantise into the consumer (dequantise + activation in one pass).
-PARALLEL_DEQUANT = False
+# ENABLED. The four-way pool is bitwise against the serial form at every geometry that matters -
+# (128,12288,1536), (128,4096,1536), (128,2048,1536) and decode (1,1536,4096), max abs diff 0 - and
+# it is worth 211 ms of the gemma4 prefill: 718.13 ms serial vs 507.10 ms pooled (3+3, 72-77 C,
+# `docs/rknpu/results/gemma4-sdkfixed{,-pool}/`).
+#
+# The previous verdict here ("neutral, bandwidth-bound, 572 dispatches, 45.4 vs 43.9 ms") is
+# RETRACTED: it was measured while the serial arm was missing its `+ row*width` term, so that arm
+# read one 4096-int block for all 128 rows and looked cheap for the wrong reason (M524). With the
+# read restored the serial form is 276.0 ms of the prefill's host half and the pool is what makes
+# the row's dequantise competitive at all.
+PARALLEL_DEQUANT = True
 DQ_MIN_ELEMS = 32768
 
 
@@ -847,7 +857,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
   for (int row = lo; row < hi; row++) {{
     const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
-    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);
+    {f"qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, qc, qs + row, row, {key.m});" if key.sdk else f"{qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);"}
     if (qp[12]) {{ float *d = (float*)qp[12];
       for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
   }}
@@ -883,10 +893,16 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # One tile means `((0, column_offset, parts),)`, i.e. the original formula exactly. With
       # merged tiles every loop keeps `key.n` (the merged width) as its row stride, and the tile's
       # own parts select the plane block and the weight-scale column.
+      #
+      # The part base is `offset*key.m` int32 for the SDK plane, not `offset*m*4`: the body's dst
+      # argument is a BYTE address and it is given `out_dma + offset*m*4`, i.e. `offset*m` int32
+      # into a (n/4, m, 4) part whose size is `width*m` int32. `check_sdk_body.py` verifies exactly
+      # that (`new_raw[start*M : start*M + M*width]`), and with the `*4` the third part read past
+      # the 6.29 MB plane buffer entirely.
       planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
-    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m * 4 if key.sdk else (dst_col + offset) * key.m};
+    const int *src = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
     float *dst = out + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset};
     float a = scales[g*{key.m}+row];
     for (int j = 0; j < {width}; j++) dst[j] = (float)src[{"(((j>>2)*%d + row)*4 + (j&3))" % key.m if key.sdk else "j"}] * a * w_scale[{wcol + offset} + j]{(f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
@@ -1080,6 +1096,8 @@ class _FusedInt8Plan:
         self.status = ctypes.c_int(0)
         self.norm = norm
         self._raw_tensor = None
+        # current value of params[9] (1 = the payload arrived pre-quantised)
+        self._skip_set = 0
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
         rows_total = m_rows or m
         n_merged = max((dst + w for dst, _wc, w in col_tiles), default=n) if col_tiles else n
@@ -1100,6 +1118,9 @@ class _FusedInt8Plan:
         else:
             self.payload = _payload_buffer(dev, rows_total, stride)
             self.out = _plane_buffer(dev, rows_total, n_merged, plane_slots, buffer_slot)
+        # Set by the SDK branch below and never reset afterwards: `key.sdk` is what selects the
+        # blocked dequantise index for the SDK body's (n/4, m, 4) plane.
+        sdk = False
         if col_tiles:
           # One submit for every (row half, column tile): `int8_task_plan_multi` bakes each source's
           # own lhs/rhs/dst into the register program, and its docstring states the contract this
@@ -1160,8 +1181,13 @@ class _FusedInt8Plan:
           col_parts = ()
         # Second chain for the shared-scale split: same geometry, its own weight half, the payload
         # window at +split_k, and the next plane slot. Its address rides in params[10].
+        #
+        # `sdk` must NOT be reset here. It was, and the reset made every 6-task SDK chain emit the
+        # row-major dequantise over a blocked plane: the model's last-token logits moved by a
+        # relative RMS of 4.28 against the same path with SDK_PREFILL off (a rounding change is
+        # 1e-7). Nothing caught it because `check_sdk_linear.py` reused the cached plan between its
+        # two arms - the plan key carried no SDK flag - so its "bitwise" compared SDK with itself.
         cmd_b = task_b = None
-        sdk = False
         if split_k:
           cmd_b, task_b, tasks_b, mask_b, subcores_b, parts_b = int8_task_plan(
               dev, m, n, split_k, cores, self.out.dma + plane_offset + m * n * 4,
@@ -1226,7 +1252,8 @@ class _FusedInt8Plan:
       except Exception:
         return None
 
-    def __call__(self, x: Tensor, residual: Tensor | None = None) -> Tensor:
+    def __call__(self, x: Tensor, residual: Tensor | None = None, skip_qz: bool = False,
+                 out_device: str | None = None) -> Tensor:
         # The ioctl runs at realize time, so a failure is only visible here, on the next call.
         # Failing loud on the next Linear is better than silently returning zeroes.
         if (err := self.status.value) != 0:
@@ -1239,9 +1266,17 @@ class _FusedInt8Plan:
         if k is not None:
           skip = 1 if _QUANTISED.get(k) is not None else 0
           _QUANTISED[k] = True
-          ctypes.memmove(ctypes.addressof(ctypes.c_uint64.from_buffer(self.params.buffer._buf)) + 9*8,
-                         ctypes.byref(ctypes.c_uint64(skip)), 8)
-        out = Tensor(UOp.alloc(self.shape, dtypes.float, device=x.device, bind_on_realize=True))
+        # `skip_qz` is the externally-filled payload (ffn_pack_native): the codes and their scales
+        # are already in this plan's buffer, so the quantise must not overwrite them. params[9] is
+        # the same slot PAYLOAD_REUSE uses and the emitted branch is `if (params[9] == 0)`.
+        want = 1 if (skip or skip_qz) else 0
+        if want != self._skip_set:
+          # `_buf` is the parameter block's address (`prepare` memmoves the whole block into it),
+          # so slot 9 is at +72. The previous expression called `from_buffer` on that address,
+          # which no arm reached because PAYLOAD_REUSE is off.
+          ctypes.memmove(self.params.buffer._buf + 9*8, ctypes.byref(ctypes.c_uint64(want)), 8)
+          self._skip_set = want
+        out = Tensor(UOp.alloc(self.shape, dtypes.float, device=out_device or x.device, bind_on_realize=True))
         # custom_kernel would rebuild the placeholders (0.16 ms for two buffers) and throw them
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
@@ -1579,13 +1614,19 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
                              cores: int = 3, dump_buf=None, raw_out: bool = False,
                              plan_out: list | None = None, private: bool = False,
                              buffer_slot: int = 0, residual: Tensor | None = None,
-                             col_tiles: tuple = (), col_wdma: tuple[int, ...] | None = None) -> Tensor:
+                             col_tiles: tuple = (), col_wdma: tuple[int, ...] | None = None,
+                             pack=None) -> Tensor:
     """One INT8 matmul as a single C call: quantize, NPU submit, dequantize.
 
     `dense` is the whole (rows, depth) activation and `row_offset`/`k_offset`/`m` select the
     tile, so a ragged K tile never has to be materialised as a strided host copy. Bit-exact
     with `packed_matmul_int8`: same per-row max and 1e-8 floor, same `__builtin_nearbyintf`
     codes, same unfused `(float)src * a * w_scale` chain.
+
+    `pack`, when given, is an `ffn_pack_native.Pack` for exactly this call's K group: it writes the
+    int8 codes and their per-row scales into this plan's own payload (a CPU mapping of the NPU
+    buffer, so the sync in the C function uploads it), and the quantise is skipped. `dense` then
+    only supplies the geometry - the pack's token views the gate/up plane buffer and is never read.
 
     The activation's own dtype is part of the plan: fp32 and fp16 each get a kernel that dereferences
     that type, so an fp16 buffer is never read as `float *` (mistake.md M99). An fp16 activation is
@@ -1598,9 +1639,25 @@ def packed_matmul_int8_fused(dense: Tensor, weight: Tensor, w_scale: Tensor, col
     in_half = dense.dtype is dtypes.half
     k = weight.shape[1] * 32
     n = round_up(columns, 32)
-    depth_in = max(0, min(k, dense.shape[1] - k_offset))
     if w_scale.shape[0] < column_offset + n:
         raise ValueError(f"w_scale has {w_scale.shape[0]} entries but the call needs {column_offset + n}")
+    if pack is not None:
+        # The payload IS the activation here, so the plan's geometry comes from the tile (row stride
+        # `k`, no K window) rather than from `dense`, whose values are never read: the pack has just
+        # written this tile's codes and scales into the plan's own payload buffer.
+        dev = _device(device)
+        plan = _fused_plan(dev, m, n, k, k, cores, column_offset, k, row_offset, 0, weight, w_scale,
+                           False, dump_buf=dump_buf, raw_out=raw_out, private=private,
+                           buffer_slot=buffer_slot, col_tiles=col_tiles, col_wdma=col_wdma,
+                           residual=residual is not None and not raw_out)
+        if plan_out is not None:
+            plan_out.append(plan)
+        # `sync_mem(TO_DEVICE)` in the C function uploads exactly these bytes, and the token the pack
+        # returns orders this submit after it. `out` still lands on the model's device, which the
+        # token (a CPU view of the payload) is not.
+        tok = pack.fill(plan.payload.addr, k, k_offset)
+        return plan(tok, residual, skip_qz=True, out_device=dense.device)
+    depth_in = max(0, min(k, dense.shape[1] - k_offset))
     plan = _fused_plan(_device(device), m, n, k, depth_in, cores, column_offset, dense.shape[1],
                        row_offset, k_offset, weight, w_scale, in_half, dump_buf=dump_buf, raw_out=raw_out,
                        private=private, buffer_slot=buffer_slot, col_tiles=col_tiles, col_wdma=col_wdma,
@@ -1662,6 +1719,8 @@ class NPULinear:
     accepts_residual = True
     #: `__call__(x, split_at=w)` returns the two halves when `w` falls on a column-tile boundary.
     accepts_split = True
+    #: `__call__(x, pack=p)` takes a pre-quantised payload (`ffn_pack_native.Pack`) per K tile.
+    accepts_pack = True
     """Drop-in nn.Linear replacement; weights packed once, rows, columns and K tiled."""
 
     def __init__(self, linear: nn.Linear):
@@ -1857,12 +1916,14 @@ class NPULinear:
 
 
     def __call__(self, x: Tensor, residual: Tensor | None = None, split_at: int | None = None,
-                 norm: tuple | None = None) -> Tensor:
+                 norm: tuple | None = None, pack=None) -> Tensor:
         shape = x.shape
         # One contiguous (rows, depth) view for the whole call: the fused INT8 path bakes the
         # row and K offsets into the kernel instead of materialising a strided tile.
         dense = x.reshape(-1, shape[-1]).contiguous()
         rows = dense.shape[0]
+        if pack is not None and (rows < 2 or split_at is not None):
+            raise ValueError("a packed payload needs the plain per-entry path at m > 1")
         # Prefill uses the consumer-aligned grid; decode keeps the TILE grid, measured 1.5% faster
         # (17.593 against 17.321 tok/s on Qwen2.5). Both grids are packed.
         # The grid is the packed-entry key, so it must be one of the two the packer used -- not a
@@ -2066,7 +2127,7 @@ class NPULinear:
                                                            part.shape[0], row_offset=r0, k_offset=pk,
                                                            column_offset=col,
                                                            cores=CORES_OVERRIDE.get(w2, 3),
-                                                           dump_buf=_dump, residual=_res)
+                                                           dump_buf=_dump, residual=_res, pack=pack)
                           if _dump is not None:
                             LAYER1_DUMP.append((self.layer_index, part.shape[0], w2, _dump))
                             if ALL_LAYER_DUMP:
@@ -2153,18 +2214,25 @@ def _cat_linears(parts: list) -> nn.Linear:
     return fused
 
 
-def ffn_gateup_activation(linear, x: Tensor, half: int = 0) -> Tensor | None:
-  """`up * gelu(gate)` for a fused gate/up, computed straight from its int32 planes, or None.
+def ffn_gateup_activation(linear, x: Tensor, half: int = 0):
+  """The FFN's gated activation, computed straight from the gate/up int32 planes, or None.
 
-  The fused call's dequantise writes `(rows, half)` fp32 for each half and the graph then runs a
-  separate activation over them. This path stops at the planes and lets one kernel dequantise and
-  activate in a single pass, which removes the fp32 write and its re-read.
+  Two modes, and they return different things:
+
+  * `FFN_PACK_NATIVE` returns `(token, pack)` - `ffn_pack_native.Pack`, which the down projection
+    fills its own int8 payload from, group by group, replacing the gate/up dequantise, the graph's
+    GELU/multiply and the down quantise with one pass. `token` is a `(rows, half)` view of the
+    block's plane buffer: geometry for the down call, never read.
+  * `FFN_TAIL_NATIVE` returns the fp32 `up * gelu(gate)` tensor, which the graph then quantises
+    again in the down projection. Measured +36 ms in model against the shipped path (it also
+    drops the SDK body, because it submits each half as its own (128, 6144, 1536) plan), so it
+    ships off and is kept as the arithmetically-exact reference for the pack.
 
   Claimed only for the geometry where the planes are one row block with no K split and the two
   halves are either two calls tiled at the gate width (gemma4's 20 wide blocks) or one call of
   `2*half` (its 15 narrow ones). Everything else returns None and keeps the existing path.
   """
-  if not FFN_TAIL_NATIVE or linear.bias is not None:
+  if not (FFN_TAIL_NATIVE or FFN_PACK_NATIVE) or linear.bias is not None:
     return None
   try:
     import ffn_tail_native as FT
@@ -2205,8 +2273,22 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0) -> Tensor | None:
     gate_a = up_a = plans[0].payload.addr
     gate_w = up_w = entries[0][4]
   pw = plans[0].key.parts[0][1] if getattr(plans[0].key, "parts", None) else 4096
-  # The SDK split-row body writes the DPU's (n/4, rows, 4) surface; the tail must read that order.
+  # The SDK split-row body writes the DPU's (n/4, rows, 4) surface; the reader must use that order.
   blocked = getattr(plans[0].key, "sdk", False)
+  if FFN_PACK_NATIVE:
+    # The packed payload write must land in the payload the DOWN plan reads, so this mode needs the
+    # planes and the activation to agree on the row count, with no K split in between.
+    if rows != plans[0].key.m or plans[0].key.m_rows not in (0, rows):
+      return None
+    try:
+      import ffn_pack_native as FP
+    except ImportError:
+      from extra.rockchip import ffn_pack_native as FP
+    pack = FP.Pack(gate_raw, up_raw,
+                   FP.from_addr(gate_a, (rows,), dtypes.float), FP.from_addr(up_a, (rows,), dtypes.float),
+                   gate_w, up_w, rows, half, pw, blocked, separate,
+                   token_addr=plans[0].out.addr)
+    return pack.token(), pack
   act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw, blocked)
   return act.reshape(*x.shape[:-1], half)
 

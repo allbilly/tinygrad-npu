@@ -540,13 +540,17 @@ class FFNBlock:
 
   def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None,
                     norm:tuple|None=None) -> Tensor:
-    def _down(t:Tensor) -> Tensor:
+    def _down(t:Tensor, pack=None) -> Tensor:
       # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
       # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
       # only when the plan advertises it; every other case adds explicitly.
+      #
+      # `pack` is `ffn_pack_native.Pack`: the down projection then fills its own int8 payload from
+      # the gate/up planes instead of quantising `t`, so there is nothing to add to a residual
+      # before the submit - the dequantise still adds it, or the caller does.
       if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
-        return self.ffn_down(t, residual=residual)
-      out = self.ffn_down(t)
+        return self.ffn_down(t, residual=residual, pack=pack)
+      out = self.ffn_down(t, pack=pack)
       return out if residual is None else out + residual
     if hasattr(self, 'ffn_gate_exps'):
       h = (self.ffn_routed_down(x) if self.config.expert_latent_dim else x).unsqueeze(2)  # (B, T, 1, D) - add expert dim for broadcasting
@@ -679,11 +683,16 @@ class FFNBlock:
         out = out + shexp
       return out
     if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None:
-      # Dequantise the gate/up INT8 planes and apply the gated activation in one kernel: the fp32
-      # halves this skips are `128 x 24576` fp32 per block (extra/rockchip/ffn_tail_native.py).
-      # Bit-identical by composition; None means the geometry is not claimed.
+      # Take the gated activation straight from the gate/up INT8 planes instead of the fp32 halves
+      # (`128 x 24576` fp32 per block). A tuple is `(token, pack)`: the down projection fills its
+      # own payload from those planes (`ffn_pack_native`), and the token is only its geometry. None
+      # means the geometry is not claimed.
       tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width)
       if tail is not None:
+        if isinstance(tail, tuple):
+          assert getattr(self.ffn_down, "accepts_pack", False), \
+            "the FFN's packed activation needs a down projection that accepts one"
+          return _down(tail[0], pack=tail[1])
         return _down(tail)
     if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False):
       # The fused gate/up is tiled at the gate width, so its two halves are already separate pieces:
