@@ -145,3 +145,25 @@ new kernel, not a flag. The remaining host budget is now bounded by measured ite
 9.3 ms (`SKIP_SYNCS`), the packed-embedding gather 8.28 ms in one call (`E_32_35_8_8_4_4`, the
 reference's packed lookup is 0.74 ms), and the FFN pack, which costs more than the 44 ms of
 dequantise it replaces (+36 ms measured).
+
+## The attention class is not 57 ms: phase stubs say QK 21 ms, PV 1.4 ms
+
+The 57.07 ms in `gemma4-prefill-sites/run.log` is the sum of 35 `rockchip_attn_128_512` entries over a
+profiled prefill, and it was being used as the attention budget. Stubbing the phases of
+`attn_headgroup8` (`extra/rockchip/ab_attn_phase.py`, garbage results, wall only) reads:
+
+| arm | prefill median (3 trials) |
+| --- | --: |
+| none (control) | 499.9 ms |
+| PV stubbed | 498.5 ms (**PV ~1.4 ms**) |
+| QK stubbed | 478.8 ms (**QK ~21 ms**) |
+
+So the class is ~22 ms of work in this harness, not 57, and the reference's 11.0 ms is the same
+lower-bound artefact (a shared-gap split), not a target. A 30% attention win was never available:
+the kernel is at ~82 GFLOPS across four A76 cores, at their fp32 NEON ceiling.
+
+**Nothing in the host budget can now reach 17.38 ms by itself.** The one remaining structural item
+with a measured floor is the in-call dequantise: 44 ms against ~25 ms of unavoidable traffic
+(94 M elements, int32 in + fp32 out). Its blocked-layout read visits 16 B of every 2 KB per row and
+re-touches the same cache lines four times, so a 4-row × 64-column tiling is the next change - it is
+bitwise by construction, but it edits the shared fused-source generator and needs the full gate.
