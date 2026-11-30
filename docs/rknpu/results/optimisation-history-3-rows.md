@@ -214,3 +214,24 @@ Porting it therefore reduces to: in `npu_linear`'s prefill quantise (`qz_row_n`)
 `(rows, padded)`, and point the prefill task's lhs descriptor at that layout. It is a packing change in one kernel plus the
 descriptor, not a new matmul, and it is bitwise in the sense that the integer payload and scales are unchanged - only their
 order in memory differs, so the gate is "same bytes, permuted" plus a logits check on the shipped model.
+
+### What the port actually touches (read our quantiser)
+
+`npu_linear.py:511` `qz_row_n(const float *xr, int depth, int k, signed char *o, float *scale_out, ...)` is
+**per-row**: it writes `o[i]` for one row and emits a single scalar scale, and prefill calls it once per row (128 times at
+m=128). The SDK index `((c+j)/16*rows + r)*16 + (c+j)%16` interleaves across rows, so it cannot be produced inside the
+current function.
+
+Three changes, all local:
+
+| piece | change |
+| --- | --- |
+| `qz_row_n` signature | add `int r, int rows` (or bake `rows` at codegen; `r` per call) |
+| store | `o[i] = q` -> `o[((i/16)*rows + r)*16 + i%16] = q` |
+| prefill lhs descriptor | `(rows, padded)` -> `(k/16, rows, 16)` |
+
+The scales are untouched (one per row either way). Gate: the payload must be the **same multiset of bytes, permuted**, so
+compare the sorted byte arrays on a fixed activation, then a logits check on the shipped model, then the certified 3+3.
+
+Note the cost of getting this wrong is a wedged NPU submit, not a slow row - the lhs descriptor and the packing must change
+together, which is why this is not a one-line edit.
