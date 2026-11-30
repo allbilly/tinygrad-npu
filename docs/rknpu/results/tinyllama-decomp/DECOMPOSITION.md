@@ -153,3 +153,32 @@ by the same argument as `nh == 2` / `nh == 4` (each head keeps its own ascending
 
 Prerequisite, not yet done: an in-model ablation (`run_host_arm.py noattnd`, bracketed base → noattnd → base) to
 confirm 1.487 transfers, since qwen3-06b's site value (1.431) understated its ablated cost (1.56-1.95).
+
+## What the reference's own optimisation history says (dug from the session/artifact record)
+
+The published cohort's prose names the mechanisms it used, and its `entry` asserts them:
+
+```
+static first-chunk capture · packed embedding · native scalar generation
+exact activation scaling · shared FFN upload · decode event waits
+entry: scalar true · decode_wait true · embedding true · profile tinyllama-1.1b-context512
+```
+
+Checked against this tree (`grep` over `tinygrad/` and `extra/rockchip/`):
+
+| mechanism | in our RK3588 path? |
+| --- | --- |
+| packed / q8 embedding | **yes** (`embedding_native.py`) |
+| scalar decode loop | no - only probes read the reference's flag |
+| **decode event waits** (`decode_host_event_wait`) | **no** - only CUDA/OpenCL autogen |
+| **async IRQ wake** | **no** |
+| static first-chunk capture | **no** |
+| shared FFN upload | **no** |
+
+That is the answer to "how did the reference reach 27.04", and it is actionable rather than historical: every submit in
+this tree is a **blocking ioctl** (`submit_seconds`), so host work cannot overlap device execution. The reference's
+`decode_host_event_wait` + `async_irq_wake` do exactly that. It is the one named mechanism with a plausible bearing on
+our trailing decode rows (tinyllama -1.1%, and the 0.6 ms host residual on qwen3-06b), and it is unimplemented here.
+
+This does not make 27.04 reproducible - the files are still gone - but it names the lever the published engine used, which
+is what the history was needed for.
