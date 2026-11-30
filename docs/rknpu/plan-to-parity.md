@@ -79,13 +79,12 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   included: (128,4096,1536) 1566.8 us vs our 759, (128,12288,1536) 7204.1 vs 2529, and its rate
   falls with width (1.03 -> 0.67 TFLOP/s). Ours also matches the m=64 ceiling (2.11 TFLOP/s), so
   ~2.1 TFLOP/s is the array, not a tiling choice. No body on this board is 14-21% faster.
-- [ ] **Gemma4's published prefill now implies a different computation, not a faster kernel.** With
-  our host (261.56 ms) the cell needs the device at 217.5 ms against our 277.90, i.e. **~22% less
-  device work**. The one candidate that fits the observed shape (decode at parity, prefill behind) is
-  the elastic FFN width: the checkpoint carries `feed_forward_length` per block (15 x 6144,
-  20 x 12288), and running the narrow width where the model allows it would cut prefill FLOPs while
-  leaving decode's weight stream - and so its tok/s - unchanged. Testing it means reading the
-  reference's effective per-block width from its own placement, not optimising a kernel.
+- [x] **"Less device work" is also closed: the weight bytes are identical** (2293235712 both sides),
+  so the reference runs the same per-block FFN widths and the same prefill FLOPs. With the vendor
+  body measured slower, only one body remains untimed: **the reference's own int8 emitter**
+  (`~/tinygrad/tinygrad/llm/kernels/rockchip_int8.py`, `RockchipInt8Linear`). Ours is 1.91-2.25
+  TFLOP/s; a 22% device difference needs theirs at ~2.3-2.5 on the same 2.29 GB of weights. Time
+  their entry point at (128, 4096, 1536) before any further gemma4 kernel work.
 - [ ] **DeepSeekOCR-3B: re-open with a current-path check.** Its row has no verified measurement:
   see `results/dsocr-recheck/` for whether the recorded launcher still completes on this tree, then
   `gdb` the fault PC (the existing `results/dsocr-gdb/gdb.log` stops at an unresolved address in

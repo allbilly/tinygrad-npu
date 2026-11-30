@@ -29,9 +29,23 @@ Ours also matches the recipe's own ceiling: m=64 with 3 cores reads 2.11 TFLOP/s
 ~2.0 of it a vectorised divide, attention 56.74 at 46% of fp32 peak): the plausible host headroom is
 ~20 ms. The best case this tree can reach is therefore ~518 ms, 39 ms above the published cell.
 
-So gemma4's published prefill implies **~22% less device work than this recipe performs**, not a
-faster body. The elastic FFN width is the one candidate that fits: the checkpoint carries
-`feed_forward_length` per block (15 x 6144, 20 x 12288), and a recipe that runs the narrow width
-where the model allows it would cut prefill FLOPs while leaving decode bandwidth (and therefore
-decode tok/s) unchanged - which is exactly the observed shape, decode at parity and prefill behind.
-That is a hypothesis about a different computation, not about our kernels, and it is not yet tested.
+So gemma4's published prefill implies **~22% less device work**, not a faster body. The obvious
+candidate for "less work" is the elastic FFN width, and it is **refuted by the weight bytes**:
+
+| | bytes |
+| --- | --: |
+| ours (`cert-mrowsoff-gemma4b/report.json`, `npu_weight_bytes`) | 2 293 235 712 |
+| the reference's placement dump (`packed_weight_bytes`) | 2 293 235 712 |
+
+Identical, so the reference runs the same per-block FFN widths and the same prefill FLOPs as we do.
+Both of gemma4's explanations are now closed: not a faster vendor body (measured, 2.06-2.85x slower)
+and not a smaller computation (same weights).
+
+## The one body never timed
+
+The reference does not use the vendor API - it uses its own port, the ancestor of this tree's. So the
+remaining possibility is that **their int8 emitter is faster than ours** at m=128: theirs is
+`~/tinygrad/tinygrad/llm/kernels/rockchip_int8.py` (`RockchipInt8Linear`,
+`RockchipInt8FeedForward`), and the same 2.29 GB of weights means the FLOP count matches, so a 22%
+difference can only be the register recipe's MAC rate. Our body is 1.91-2.25 TFLOP/s; theirs would
+need ~2.3-2.5. That is the next measurement, and it needs their tree's own entry point, not ours.
