@@ -765,6 +765,11 @@ spread (14-40 ms), so it cannot be certified; it is recorded, not shipped.
 version would at best recover ~25 ms against the ~60 it removes, because the graph's GELU is already
 four-threaded at 17.4 ms. The reference's pack is not evidence for this tree.
 
+**`--embd` is a trap for this row.** It reads 534 ms (a 12 ms prefill win) but the hoisted lookup is a
+zero-copy fp16 view of a chunked/quantized Gemma4 embedding table, so the view is zeros: every
+generated id is 0 and the decode rate falls to 10.54 tok/s. Read `generated_ids` before believing
+any cell (M541).
+
 ### Budget and stopping rule
 
 The old phase projections (pack 34, sync 20, attention 20, norm 12) total **86 ms**, i.e. 469.60
