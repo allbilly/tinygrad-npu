@@ -102,14 +102,15 @@ def loop(rows: int, dep: int, k0: int) -> str:
   }}"""
 
 
-def loop_onepass(rows: int, dep: int, k0: int) -> str:
+def loop_onepass(rows: int, dep: int, k0: int, lo: str = "0", hi: str | None = None) -> str:
   """The pack loop with the activation computed ONCE into a row-local buffer.
 
   The shipped `loop` calls `ft_act4` twice per element (max scan, then quantise). Storing the four
   lanes in a `float act[dep]` stack array keeps the same fp32 values and the same multiply chain, so
   the codes are bitwise against `loop`; it halves the exp2 work and the plane reads.
   """
-  return f"""for (int row = 0; row < {rows}; row++) {{
+  hi = hi if hi is not None else str(rows)
+  return f"""for (int row = {lo}; row < {hi}; row++) {{
     float ga = gs[row], ua = us[row];
     float act[{dep}];
     float mx = 0.0f;

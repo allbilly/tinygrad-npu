@@ -866,10 +866,12 @@ of twice (bitwise: the same `ft_act4` values, the same multiply chain):
 | two-pass activation | 858.38 ms | 618.86 | — |
 | **single-pass activation** | **713.95 ms** | 474.84 | **2/2**, spreads 0.3/0.0 % |
 
--144 ms of pack cost, but the one-pass pack is still ~195 ms over the no-pack 519 baseline. Pooling
-the pack four ways would divide that ~195 by four (~49) while the pack removes ~60 ms of
-dequantise/GELU/quantise, i.e. a projected net of roughly -10 ms for a further port. The pack stays
-off; the line is closed on measurement, not on the earlier estimate.
+-144 ms of pack cost, but the one-pass pack is still ~195 ms over the no-pack 519 baseline. The
+four-way pooled dispatch is now also measured: **711.37 -> 567.82 ms, 0.7982x, 2/2, host -143.5 ms**,
+spreads 0.4/0.1 %, device unchanged. It removes another 143 ms of pack cost and the arm is *still*
+~50 ms slower than the no-pack cell, so the pack does not pay even as single-pass + 4 threads. The
+line is closed on measurement at all three stages (two-pass serial +330, one-pass serial +195,
+one-pass pooled +50).
 
 ### Budget and stopping rule
 

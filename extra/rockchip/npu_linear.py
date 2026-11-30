@@ -790,6 +790,9 @@ DQ_BLOCKED_OUT = False
 #: FFN pack: compute `gelu(gate)*up` once per element into a row-local buffer instead of twice (max
 #: scan and quantise). Same fp32 values, bitwise; halves the exp2 work and the plane reads.
 PACK_ONEPASS = True
+#: Dispatch the pack loop over four pool threads. Rows are disjoint and each row's arithmetic is
+#: unchanged, so it is bitwise; the serial single-pass pack is compute-bound, so the pool divides it.
+PACK_POOL = False
 
 
 def _pool_addr():
@@ -1082,7 +1085,10 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       fp_src = (_FP.helpers() + _FP.plane_helpers(rows_p, pw_p, blocked_p, separate_p, half_p)
                 + "\n#pragma clang fp contract(on)")
       qz_prelude = qz_group = ""
-      qz_body = f"""
+      _pkpool = _pool_addr() if PACK_POOL else None
+      _inline = _FP.loop_onepass(rows_p, key.k, key.k_offset) if PACK_ONEPASS else _FP.loop(rows_p, key.k, key.k_offset)
+      if _pkpool is None:
+        qz_body = f"""
   {{
     float *hdr = scales;
     const int *gate = (const int *)params[13];
@@ -1091,11 +1097,55 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
     const float *us = (const float *)params[16];
     const float *gw = (const float *)params[17];
     const float *uw = (const float *)params[18];
-    {_FP.loop_onepass(rows_p, key.k, key.k_offset) if PACK_ONEPASS else _FP.loop(rows_p, key.k, key.k_offset)}
+    {_inline}
   }}
   {{
 #pragma clang fp contract(off)
   }}"""
+      else:
+        qz_prelude = """
+static void rockchip_linear_pk(void **ctx,int unused,int group);"""
+        qz_group = f"""
+static void rockchip_linear_pk(void **ctx,int unused,int group) {{
+  (void)unused;
+  float *hdr = (float *)ctx[0];
+  signed char *codes = (signed char *)ctx[1];
+  const int *gate = (const int *)ctx[2];
+  const int *up = (const int *)ctx[3];
+  const float *gs = (const float *)ctx[4];
+  const float *us = (const float *)ctx[5];
+  const float *gw = (const float *)ctx[6];
+  const float *uw = (const float *)ctx[7];
+  int lo = {rows_p}*group/4, hi = {rows_p}*(group+1)/4;
+  {_FP.loop_onepass(rows_p, key.k, key.k_offset, lo="lo", hi="hi")}
+}}"""
+        qz_body = f"""
+  {{
+    void *pkctx[8];
+    pkctx[0] = (void *)scales; pkctx[1] = (void *)codes;
+    pkctx[2] = (void *)params[13]; pkctx[3] = (void *)params[14];
+    pkctx[4] = (void *)params[15]; pkctx[5] = (void *)params[16];
+    pkctx[6] = (void *)params[17]; pkctx[7] = (void *)params[18];
+    volatile unsigned long pt[2];
+    pt[0] = {_pkpool}ULL >> 32; pt[1] = {_pkpool}ULL & 0xFFFFFFFFUL;
+    rkq_dispatch_t *pfp = (rkq_dispatch_t *)((pt[0] << 32) | pt[1]);
+    if (pfp(rockchip_linear_pk,pkctx,4) != 0) {{
+    float *hdr = scales;
+    const int *gate = (const int *)params[13];
+    const int *up = (const int *)params[14];
+    const float *gs = (const float *)params[15];
+    const float *us = (const float *)params[16];
+    const float *gw = (const float *)params[17];
+    const float *uw = (const float *)params[18];
+    {_inline}
+    }}
+  }}
+  {{
+#pragma clang fp contract(off)
+  }}"""
+      # the pool dispatch needs its typedefs; `fp_src` carries them only when qz_prelude is used
+      if _pkpool is not None:
+        fp_src += "\ntypedef void rkq_fn_t(void **,int,int);\ntypedef int rkq_dispatch_t(rkq_fn_t *,void **,int);"
     dump_block = "" if not key.dump else f"""
   if (params[11]) {{ float *d = (float*)params[11]; for (int i = 0; i < {key.m * key.n}; i++) d[i] = out[i]; }}"""
     # The two cache-maintenance syncs, accumulated into `fused_stats[5]` (`sync_ns`). The dequantise

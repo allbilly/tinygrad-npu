@@ -118,6 +118,9 @@ def setter(which: str):
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = on, False
         elif which == "packablate":
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, on
+        elif which == "packp":
+            NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, False
+            NL.PACK_POOL = on
         elif which == "pack1":
             NL.FFN_PACK_NATIVE, NL.PACK_ABLATE = True, False
             NL.PACK_ONEPASS = on
@@ -228,7 +231,7 @@ def main() -> int:
     ap.add_argument("--prompt", type=int, default=128)
     ap.add_argument("--context", type=int, default=512)
     ap.add_argument("--which", choices=("none", "quant", "dequant", "dqvec", "sdk", "pack", "packablate",
-                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2", "rmsnative", "pack1"),
+                                        "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2", "rmsnative", "pack1", "packp"),
                     default="none",
                     help="switch to toggle. `none` builds two identical captures as the fairness control.")
     ap.add_argument("--ckpt", default=CKPT)
@@ -285,6 +288,11 @@ def main() -> int:
         if off.identity["pack_kernels"] <= 0 or on.identity["pack_kernels"] != 0:
             raise SystemExit(f"ablation did not replace the pack: off={off.identity['pack_kernels']} "
                              f"on={on.identity['pack_kernels']}")
+    elif args.which in ("pack1", "packp"):
+        if off.identity["pack_kernels"] <= 0 or on.identity["pack_kernels"] <= 0:
+            raise SystemExit(f"{args.which} did not run the pack in both arms")
+        if off.identity["source_digest"] == on.identity["source_digest"]:
+            raise SystemExit(f"{args.which} did not change the emitted source")
     elif args.which == "pack1":
         if off.identity["pack_kernels"] <= 0 or on.identity["pack_kernels"] <= 0:
             raise SystemExit("pack1 did not run the pack in both arms")
