@@ -29,7 +29,7 @@ REF = {
   "qwen3-06b":        ( 199.09, 32.91,  184.83, 40.48),
   "qwen2-05b":        ( 145.90, 41.58,  141.62, 48.78),
   "tinyllama":        ( 243.93, 24.43,  235.18, 27.04),
-  "gemma4-e2b":       ( 507.10, 11.41,  479.08, 11.37),
+  "gemma4-e2b":       ( 581.22, 11.41,  479.08, 11.37),
   "deepseekocr-3b":   ( 701.21, 31.60,  617.63, 37.24),
 }
 
@@ -45,7 +45,7 @@ SRC = {
   "qwen3-06b": "qwen3-06b-rmsbaked-cert",
   "qwen2-05b": "qwen2-05b-attnhoist3-replay",
   "tinyllama": "tinyllama-attn-arms",      # 27.1539 at 73.0-74.8 C; V_HOIST + SOFTMAX_VEC, bitwise (M518)
-  "gemma4-e2b": "gemma4-sdkfixed-pool",
+  "gemma4-e2b": "gemma4-sdkfixed-pool2",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
 }

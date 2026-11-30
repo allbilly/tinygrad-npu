@@ -913,11 +913,15 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       dq_prelude = dq_group = ""
       planes = "" if (key.raw_out or SKIP_DQ) else planes_serial
     else:
+      # The pool reads the same two layouts as the serial loop: the SDK body's (n/4, m, 4) part,
+      # or a part-blocked row-major one. It carried only the row-major form, so with the pool on an
+      # SDK plan read a blocked plane row-major - the same defect as `sdk = False` (M522), one
+      # branch over. `check_sdk_linear.py` is the gate and it fails without this.
       dq_rows = "".join(f"""
     {{{{
-    const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+    const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
     float *dst = dout + (long)t*{key.n} + {dst_col + offset};
-    for (int j = 0; j < {width}; j++) dst[j] = (float)src[j] * a * dw[{wcol + offset} + j]{(f" + rs[(long)(t)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
+    for (int j = 0; j < {width}; j++) dst[j] = (float)src[{"(((j>>2)*%d + row)*4 + (j&3))" % key.m if key.sdk else "j"}] * a * dw[{wcol + offset} + j]{(f" + rs[(long)(t)*{key.n} + {dst_col + offset} + j]" if key.residual else "")};
     }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
       # Work split: `total = regions*m` rows, one helper each. A column split for decode (where
       # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is

@@ -273,14 +273,20 @@ The SDK body itself is sound - it is bitwise against the standard body once thes
 
 | run | TTFT trials | median | device | notes |
 | --- | --- | --: | --: | --- |
-| `results/gemma4-sdkfixed/` | 718.08 / 718.13 / 718.88 | 718.13 | 239.7 | serial dequantise (the shipped default) |
-| `results/gemma4-sdkfixed-pool/` | 507.10 / 506.03 / 507.27 | **507.10** | 237.0 | `PARALLEL_DEQUANT=True`, bitwise at 4 geometries |
+| `results/gemma4-sdkfixed/` | 718.08 / 718.13 / 718.88 | 718.13 | 239.7 | serial dequantise |
+| `results/gemma4-sdkfixed-pool/` | 507.10 / 506.03 / 507.27 | *withdrawn* | 237.0 | pooled, but its dequantise had **no SDK branch**: row-major read of a blocked plane |
+| `results/gemma4-sdkfixed-pool2/` | 580.06 / 581.22 / 581.24 | **581.22** | 238.0 | pooled with the blocked read, bitwise at 4 geometries |
 
-**Why the pooled run is 211 ms faster, and why that is not a new optimisation:** the serial
-dequantise was *broken*, not fast. With the row term restored it streams `128 x n` int32 per plan
-and costs 276.0 ms of the prefill's host half; the four-way pool over the same loops is bitwise and
-takes the wall to 507.10. The earlier "PARALLEL_DEQUANT is neutral / bandwidth-bound" verdict was
-measured against that broken serial arm (M524) and is retracted in `npu_linear.py`.
+**Why the pooled run is 137 ms faster than serial, and why that is not a new optimisation:** the
+serial dequantise was *broken*, not fast. With the row term restored it streams `128 x n` int32 per
+plan and costs 276.0 ms of the prefill's host half; the four-way pool over the same loops is
+bitwise and takes the wall from 718.13 to 581.22. The earlier "PARALLEL_DEQUANT is neutral /
+bandwidth-bound" verdict was measured against that broken serial arm (M524) and is retracted in
+`npu_linear.py`.
+
+The withdrawn 507.10 is the cost of reading the SDK plane **row-major** instead of blocked: 74 ms.
+That is the price of the SDK layout's stride (`(j/4)*m*4 + row*4 + j%4`) in this scalar loop, and
+it is the first place a wider or restructured dequantise could win.
 
 Against the reference measured on this board (437.36 ms, device 238.7, host ~198.7) the corrected
-cell is **+69.7 ms, all host** (270.1 vs ~198.7). The SDK body itself is at parity: 237.0 vs 238.7.
+cell is **+143.9 ms, all host** (343.2 vs ~198.7). The SDK body itself is at parity: 238.0 vs 238.7.

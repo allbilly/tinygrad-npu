@@ -454,19 +454,24 @@ After the fixes the SDK chain is bitwise against the standard chain (`check_sdk_
 `(False,3)` vs `(True,6)`, `max abs diff 0`) and the model's logits are bitwise with
 `SDK_PREFILL` off (`probe_sdk_logits.py`, 262144/262144, argmax 2094).
 
-| metric | corrected (`gemma4-sdkfixed-pool`, certified) | the invalid 496.46 cell | reference (this board) |
+| metric | corrected (`gemma4-sdkfixed-pool2`, certified) | the invalid 496.46 cell | reference (this board) |
 | --- | --: | --: | --: |
-| TTFT trials | 507.10 / 506.03 / 507.27 | 496.00 / 499.80 / 496.46 | 437.36 / 436.81 / 437.41 |
-| device | 237.0 | 232.5 | 238.7 |
-| host | 270.1 | 264.0 | ~198.7 |
+| TTFT trials | 580.06 / 581.22 / 581.24 | 496.00 / 499.80 / 496.46 | 437.36 / 436.81 / 437.41 |
+| device | 238.0 | 232.5 | 238.7 |
+| host | 343.2 | 264.0 | ~198.7 |
 | temperature | 73.9-76.7 C | 73.0-75.8 C | 73.9 C start |
 | decode | 11.41 tok/s | 11.378 | 11.48 |
 
-The same tree with the **serial** dequantise is 718.13 ms (`gemma4-sdkfixed`), i.e. the pool is
-worth 211 ms and is bitwise; that run is the evidence for why the earlier "PARALLEL_DEQUANT is
-neutral" verdict had to be retracted.
+Same tree, **serial** dequantise: 718.13 ms (`gemma4-sdkfixed`). Pool is worth 137 ms and is
+bitwise at four geometries.
 
-**The gap is 69.7 ms, all host.** The broken dequantise read the same 4096-int
+A third run, `gemma4-sdkfixed-pool`, read 507.10 ms and is **withdrawn**: its pooled dequantise had
+no SDK branch, so 55 gate/up plans read a blocked plane row-major - the same defect as
+`sdk = False`, one branch over. The corrected blocked read (581.22) is 74 ms slower than that
+row-major read, which is the cost of the SDK layout's stride (`(j/4)*m*4 + row*4 + j%4`).
+
+**The gap is 143.9 ms, all host** (343.2 vs ~198.7), and the biggest single item in it is the
+dequantise: 104 M elements, now reading a strided blocked plane. The broken dequantise read the same 4096-int
 block for all 128 rows (cache-resident, ~1/128 of the traffic); the correct one streams
 `128 x n` int32 per plan. Measured phase split on the corrected tree (`prefill_gemma.py`, 2 trials):
 device 235.6 ms, **dequantise 276.0 ms**, quantise 22.3 ms. That is the whole regression and the
