@@ -471,9 +471,8 @@ qwen2-05b, per decode token, every class measured:
 | unaccounted (census/bench device reading) | 0.12 | - |
 | **step** | **20.47** | certified 48.84 tok/s; oNPU 20.47 (48.78 published, 48.86 reproduced) |
 
-That table used to claim attention was "~0.1 ms, ablated in model (M397)". The census measures it at **0.784 ms**
-and an in-model ablation agrees — the 0.1 figure was wrong, and it is what made the row look unreachable by host
-work. It was the second-largest host item, not a rounding term.
+Attention is **0.784 ms** in the census and an in-model ablation agrees: it is the second-largest host item,
+not a rounding term. The same check applies to qwen3-06b and tinyllama before either is called closed.
 
 4-bit weights would halve the first row and are not available: neither this tree nor the reference's int8 module
 contains any 4-bit path, and `REG_DPU_DATA_FORMAT` has no second datatype word to copy (`mistake.md` M412). The
