@@ -96,8 +96,17 @@ onpu/worker.py   onpu/runtime.py   onpu/app.py   onpu/rockchip_options.py
 extra/rockchip/benchmark_inference.py
 ```
 
-So two thirds of the pinned backend is recoverable, but the **decode loop and the worker that drove it are not**, which
-is why 27.04 cannot be reproduced or reconstructed here.
+So two thirds of the pinned backend is recoverable from the trees, but the files themselves are not present anywhere on
+disk in their pinned form.
+
+**The code history, however, is recoverable (M470).** The codex session patches are *double-escaped* in the JSONL - a
+literal `\n` survives `json.loads` - which is why every plain-text search found nothing. After normalising, the store
+holds **20 full-file `*** Add File` blocks** for these filenames. None matches the pin on its own, because each file was
+edited afterwards: the pinned state is the Add File content plus every subsequent `*** Update File` hunk in date order
+up to 2026-10-31.
+
+That is a mechanical reconstruction, not a guess, and it is the route to reproducing 27.04: replay the patch chain,
+hash each candidate against `source_before`, and stop when the sha matches.
 
 ## Our per-kernel decomposition
 
