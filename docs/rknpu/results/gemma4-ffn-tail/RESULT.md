@@ -22,33 +22,43 @@ two buffers tiled at the gate width (the 20 blocks at 24576).
 
 ## Measured cost, in-model
 
-`prefill_sites.py`, same build, 128-token prefill:
+`prefill_sites.py`, same build, same script, one arm at a time (the earlier comparison was invalid:
+`prefill_sites.py` writes a fixed JSON path, so the second run overwrote the "control"):
 
-| arm | tail kernels | activation kernels | GEMM class | wall |
-| --- | --: | --: | --: | --: |
-| tail off | 0 | `E_524288_3` 30.46 + `rockchip_gelu` 17.41 | 362.72 | 534.9 |
-| tail on | **72.98** (20 x 2.64 + 15 x 1.35) | 0 | 351.28 | **583.8** |
+| kernel | off | on | delta |
+| --- | --: | --: | --: |
+| `rockchip_linear_128_12288_1536` (its dequantise removed) | 184.19 | 151.84 | **-32.35** |
+| `rockchip_gelu_128_6144` (removed) | 17.35 | 0.00 | -17.35 |
+| `rockchip_ffn_tail_128_12288_sep` | 0.00 | **52.74** | +52.74 |
+| `rockchip_ffn_tail_128_6144` | 0.00 | **20.24** | +20.24 |
+| `E_524288_3` | 30.45 (20 calls) | 30.12 (**55 calls**) | -0.33 |
+| `rockchip_linear_128_256_1536` (not touched by the change) | 7.35 | 18.31 | **+10.96** |
+| `E_32_512_3_4` | 14.33 | 17.84 | +3.51 |
+| total attributed | 521.0 | 559.9 | **+38.9** |
 
-`prefill_split.py` class split:
+`prefill_split.py` agrees on the class that moved: dequantise 48.27 -> 16.81 ms.
 
-| class | off | on |
-| --- | --: | --: |
-| dequantise | 48.27 | **16.81** |
-| sync | 19.05 | 24.72 |
-| residual | 173.78 | 232.95 |
-| wall | 541.69 | 566.26 |
+So the fusion removes **49.7 ms** of real work (32.35 of in-call dequantise + 17.35 of activation) and
+costs **72.98 ms** in the pack kernel. Two further terms make it worse than that arithmetic:
 
-So the fusion does what it promised on the dequantise class (**-31.5 ms**) and the 15 narrow blocks'
-activation disappears, but the pack kernel is 73.0 ms for 86.5M elements (0.84 ns/element, the
-fastest rate this tree has for that arithmetic) and the call's sync grows, so the prefill wall moves
-**+24 to +49 ms**. It is break-even at best.
+- **`E_524288_3` did not disappear.** It went from 20 wide calls (1.52 ms) to 55 narrow ones
+  (0.547 ms) at the same total. The graph's activation kernel was absorbing neighbouring elementwise
+  work, so replacing it with a standalone kernel only redistributes that work, it does not remove it.
+- **A 10.96 ms regression on `rockchip_linear_128_256_1536`**, a projection the change never touches:
+  the extra plane buffer is allocated during capture, which moves every later device mapping (the
+  `M150` hazard).
 
 ## Why it cannot win as written
 
-The saving is the fp32 intermediate, and the pack kernel still has to *read* the same int32 planes the
-dequantise read. Removing the in-call dequantise is worth 31.5 ms; re-reading those planes inside the
-pack costs about that much again. A win needs the pack to run *inside* the submit's tail (no second
-pass over the planes), which is a change to `_fused_source`, not a kernel behind it.
+Two independent reasons, both measured:
+
+1. **The planes are in DRAM either way.** The NPU writes them and both the in-call dequantise and
+   this kernel read them back. Moving the pack "inside the submit's tail" does not avoid that read;
+   the only thing it can avoid is the fp32 intermediate, which this kernel already avoids.
+2. **The graph's activation kernel is not just the activation.** Splitting it out exposes the
+   elementwise work it had fused. A win needs the pack to *absorb the down projection's quantise as
+   well*, so the whole tail (dequantise + activation + requantise) leaves the graph as one op -- and
+   even then the arithmetic is marginal: 49.7 + ~13 (quantise) removed against ~73 of pack.
 
 ## Artifacts
 

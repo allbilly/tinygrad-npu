@@ -57,12 +57,17 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   offsets to the **down-projection** K groups while preserving per-group scales. Trace the
   local producer, payload offsets, scale slices, bytes written/synced and consumers in the
   shipped replay. Do not assume 55 gate/up calls mean 55 duplicate uploads.
-- [x] **FFN-tail fusion measured and rejected in its current shape** (results/gemma4-ffn-tail/RESULT.md):
-  one kernel reading the int32 planes, dequantising and activating is **bit-exact** (0/262144 logits)
-  and takes the dequantise class 48.27 -> 16.81 ms, but the pack kernel costs 72.98 ms against the
-  47.87 ms of activation it replaces, so the prefill wall moves **+24 to +49 ms**. Re-reading the same
-  planes a second time consumes the saving; the next attempt has to fuse into the submit's own tail
-  (`_fused_source`), not behind it. Switch stays `FFN_TAIL_NATIVE = False`.
+- [x] **FFN-tail fusion: closed on measurement** (results/gemma4-ffn-tail/RESULT.md). One kernel
+  reading the int32 planes, dequantising and activating is **bit-exact** (0/262144 logits) and removes
+  **49.7 ms** of real work (32.35 in-call dequantise + 17.35 activation), but the pack costs **72.98 ms**
+  and the graph's activation kernel had been absorbing neighbouring elementwise work, so `E_524288_3`
+  merely redistributed (20 wide calls -> 55 narrow, same 30 ms). Net **+38.9 ms**, plus a 10.96 ms
+  mapping regression on an untouched projection. Switch stays `FFN_TAIL_NATIVE = False`.
+- [ ] **Next gemma4 lever: the generated norm kernel.** `E_32_512_3_4` is 175 calls at 82 us and
+  14.33 ms for 16K outputs each, ~4.7 ns/element against a 0.3-1.0 ns/element floor in this tree
+  (`r_128_384_4` 9.7 ms and `E_32_35_8_8_4_4` 8.4 ms are the same class). Read what each one is
+  before replacing it: this session's FFN tail lost because a replacement kernel dropped the
+  graph's fusion of neighbouring ops.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the
