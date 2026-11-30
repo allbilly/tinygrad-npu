@@ -42,8 +42,14 @@ and recorded the lever:
 > 2.183 -> 1.331 ms (depth 12288), about **39-40%**.
 
 Our gap is **60.4 ms** of prefill (539.5 vs 479.1). 39-40% of a 210.96 ms GELU component is **~82-84 ms** - larger than the
-whole gap. That is the first lever on this row with a measured size that exceeds what is needed, and it is a guarded,
-bit-exact shortcut rather than a numerics change.
+whole gap. **But that shortcut already exists in this tree** (`M479`): `extra/rockchip/gelu_native.py` is wired at `model.py:127`
+behind `_gelu_ok(ffn_activation == "gelu_tanh" and fused layout)`, and its docstring records the same measurement -
+"bitwise ... 0/786432 differ ... 2.34x faster per element; the two-buffer layout is already 3.4x faster than that one".
+So the reference's 210.96 ms predates the change that is already shipped here, and the ~82 ms may already be banked.
+
+That makes the immediate step a **measurement, not an implementation**: run `prefill_sites.py` on gemma4-e2b and read what
+GELU actually costs in our prefill. If it is small, this lever is spent and the gemma4 gap lies elsewhere (its CPU attention
+of 132.94 ms/request, or quantisation at 118.47); if it is still large, the gate is not taking the path we think.
 
 ## deepseekocr-3b: the cost is the experts, not attention or argmax
 
