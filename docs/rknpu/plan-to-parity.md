@@ -83,12 +83,16 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
   so the reference runs the same per-block FFN widths and the same prefill FLOPs. With the vendor
   body measured slower, only one body remains untimed: **the reference's own int8 emitter**
   (`~/tinygrad/tinygrad/llm/kernels/rockchip_int8.py`, `RockchipInt8Linear`). Ours is 1.91-2.25
-  TFLOP/s; a 22% device difference needs theirs at ~2.3-2.5 on the same 2.29 GB of weights. Time
-  their entry point at (128, 4096, 1536) before any further gemma4 kernel work.
-- [ ] **DeepSeekOCR-3B: re-open with a current-path check.** Its row has no verified measurement:
-  see `results/dsocr-recheck/` for whether the recorded launcher still completes on this tree, then
-  `gdb` the fault PC (the existing `results/dsocr-gdb/gdb.log` stops at an unresolved address in
-  worker thread 7) before touching expert placement.
+  TFLOP/s; a 22% device difference needs theirs at ~2.3-2.5 on the same 2.29 GB of weights.
+  A hand-wrapped `RockchipInt8Linear` cannot answer it (10.83 ms of wall at that shape, 14x our
+  device time: their Linear only pays off inside their captured forward). Measure it through a
+  staged `~/oNPU` probe on gemma4 and the `submit_count` delta, not by calling the class directly.
+- [x] **DeepSeekOCR-3B now runs: the two crash sites are gone on this tree** (`results/dsocr-recheck/run.log`:
+  the recorded launcher `bench_dsocr_npu.py` exits 0, `[npu-install]` attaches through blk 4992, and
+  `moe_experts` compiles 35 times). The reading it produced - TTFT 23974 ms, decode 0.3345 tok/s - is
+  **compile time, not inference**: it ran with `--warmups 0 --runs 1`, the `--quick` trap. So the row
+  has a runnable path and no `gdb` work is needed; it needs a warmed 3+3 (128/64, context 512,
+  `--warmups 3 --runs 3`) certified against 617.63 ms / 37.24 tok/s before any optimisation.
 - [ ] If duplicate transfers are exposed, test one shared allocation with unchanged scale
   boundaries. Check bytes, offsets, lifetime across replay and deterministic logits. If there
   is only one transfer or the paired wall does not move, drop this candidate. Next test the

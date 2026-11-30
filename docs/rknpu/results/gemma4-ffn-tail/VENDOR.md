@@ -49,3 +49,20 @@ remaining possibility is that **their int8 emitter is faster than ours** at m=12
 `RockchipInt8FeedForward`), and the same 2.29 GB of weights means the FLOP count matches, so a 22%
 difference can only be the register recipe's MAC rate. Our body is 1.91-2.25 TFLOP/s; theirs would
 need ~2.3-2.5. That is the next measurement, and it needs their tree's own entry point, not ours.
+
+## The reference tree's own Linear, and why this instrument cannot bound it
+
+`extra/rockchip/probe_ref_int8.py`, `PYTHONPATH=/home/orangepi/tinygrad PYTHONDONTWRITEBYTECODE=1`,
+`RockchipInt8Linear(src, "on", "on", 4096).prepare()` then `lin(x)` at (128, 4096, 1536):
+
+```
+reference RockchipInt8Linear 128x4096x1536: wall 10825.9 us  (>= its device time)  0.15 TFLOP/s
+ours: device 759 us, 2.12 TFLOP/s
+```
+
+10.83 ms of wall for a 759 us device op is 14x our whole call. A standalone `__call__` is not how
+their Linear is driven - inside their model it runs in a captured forward with prepared plans and a
+chained submit - so this bounds their device only from above and tells us nothing about the body.
+**Do not read it as "the reference body is slow".** The measurement needs their captured path: run a
+staged probe from `~/oNPU` on gemma4 and take the `submit_count` delta per prefill, or instrument
+their `ops_rockchip` task submission, rather than wrapping the Linear by hand.
