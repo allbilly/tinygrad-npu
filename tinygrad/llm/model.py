@@ -242,6 +242,10 @@ SWIGLU_NATIVE = True
 # two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
 # with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
 GELU_NATIVE = True
+# Gated activation computed straight from the gate/up INT8 planes (extra/rockchip/ffn_tail_native.py).
+# Assigned by `extra/rockchip/npu_linear.py` when it is installed, so the graph hook costs nothing for
+# models that never set it. `None` keeps the existing dequantise-then-activate path.
+FFN_TAIL_ACTIVATION = None
 # Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x*rms)*w` before its
 # max scan, so the graph's norm kernel and its pass disappear. CLOSED on both counts (mistake.md M393):
 # the FFN site is exact (1e-6 at every cached length from 8 up) but 0.9988x in a paired 8-pair ABBA -
@@ -674,6 +678,13 @@ class FFNBlock:
         if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
         out = out + shexp
       return out
+    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None:
+      # Dequantise the gate/up INT8 planes and apply the gated activation in one kernel: the fp32
+      # halves this skips are `128 x 24576` fp32 per block (extra/rockchip/ffn_tail_native.py).
+      # Bit-identical by composition; None means the geometry is not claimed.
+      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width)
+      if tail is not None:
+        return _down(tail)
     if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False):
       # The fused gate/up is tiled at the gate width, so its two halves are already separate pieces:
       # take them directly instead of cat'ing a 2*half-wide buffer and slicing it back (Gemma4's cat is

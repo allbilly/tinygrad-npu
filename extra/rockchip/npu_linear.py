@@ -44,6 +44,10 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
 # understood the logits path stays the default.
 HEAD_FUSED_ARGMAX = True
+#: Compute a fused gate/up's gated activation straight from its int32 planes, in one kernel
+#: (`extra/rockchip/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
+#: separate activation kernel. Bit-identical by composition; gate on `logits_sha256`.
+FFN_TAIL_NATIVE = False
 #: Row-split the m=128 prefill tile into 64+64 even when k <= 2048. The task-height axis, not the
 #: column width (PREFILL_TILE_W=6144 was measured 21% worse). Experiment for gemma4-e2b's
 #: 12288x1536 shape, which runs at 1.9 TFLOP/s against a 6 TOPS recipe.
@@ -1167,7 +1171,11 @@ class _FusedInt8Plan:
         # fresh view per call leaves the buffer the kernel wrote unbound (measured: only the first
         # tile's planes were ever visible).
         if self._raw_tensor is None:
-            self._raw_tensor = Tensor.from_blob(self.out.addr, self.shape, dtype=dtypes.float, device="CPU")
+            # The model's forward runs inside `@function` capture, where `ALLOW_DEVICE_USAGE=0`
+            # forbids opening a device. This is one CPU buffer bound to a pointer the plan already
+            # owns, created once per plan, so the escape is scoped to the allocation itself.
+            with Context(ALLOW_DEVICE_USAGE=1):
+                self._raw_tensor = Tensor.from_blob(self.out.addr, self.shape, dtype=dtypes.float, device="CPU")
         return Tensor(self._raw_tensor.uop.after(call))
 
 
@@ -2041,6 +2049,62 @@ def _cat_linears(parts: list) -> nn.Linear:
     return fused
 
 
+def ffn_gateup_activation(linear, x: Tensor, half: int = 0) -> Tensor | None:
+  """`up * gelu(gate)` for a fused gate/up, computed straight from its int32 planes, or None.
+
+  The fused call's dequantise writes `(rows, half)` fp32 for each half and the graph then runs a
+  separate activation over them. This path stops at the planes and lets one kernel dequantise and
+  activate in a single pass, which removes the fp32 write and its re-read.
+
+  Claimed only for the geometry where the planes are one row block with no K split and the two
+  halves are either two calls tiled at the gate width (gemma4's 20 wide blocks) or one call of
+  `2*half` (its 15 narrow ones). Everything else returns None and keeps the existing path.
+  """
+  if not FFN_TAIL_NATIVE or linear.bias is not None:
+    return None
+  try:
+    import ffn_tail_native as FT
+  except ImportError:
+    from extra.rockchip import ffn_tail_native as FT
+  half = half or getattr(linear, "tile", 0) // 2
+  if half <= 0 or half * 2 != linear.columns or half % 32 or linear.depth > K_TILE:
+    return None
+  dense = x.reshape(-1, x.shape[-1])
+  rows = dense.shape[0]
+  if not isinstance(rows, int) or rows < 1:
+    return None
+  entries = sorted((e for e in linear.packed if e[2] == 0), key=lambda e: e[1])
+  if len(entries) == 1 and entries[0][1] == 0:
+    separate, width = False, linear.columns
+  elif len(entries) == 2 and [e[1] for e in entries] == [0, half]:
+    separate, width = True, half
+  else:
+    return None
+  # `buffer_slot` keeps the two halves in different plane buffers: same-geometry plans share one
+  # pooled buffer otherwise, and the second submit would overwrite the first before it is read.
+  outs, plans = [], []
+  for i, e in enumerate(entries):
+    out = packed_matmul_int8_fused(dense, e[3], e[4], width, linear.device, rows, k_offset=0,
+                                   column_offset=0, cores=CORES_OVERRIDE.get(width, 3),
+                                   raw_out=True, plan_out=plans, buffer_slot=(0 if not separate else e[1]))
+    outs.append(out)
+  # Views, not allocations: the forward runs inside a @function capture where ALLOW_DEVICE_USAGE=0
+  # forbids allocating (the same constraint that makes `prepare` build its buffers up front).
+  raw = [o.bitcast(dtypes.int32) for o in outs]
+  if separate:
+    gate_raw, up_raw = raw
+    gate_a, up_a = plans[0].payload.addr, plans[1].payload.addr
+    gate_w, up_w = entries[0][4], entries[1][4]
+  else:
+    # One buffer holding both halves: the up scales start at column `half` of the same tile.
+    gate_raw = up_raw = raw[0]
+    gate_a = up_a = plans[0].payload.addr
+    gate_w = up_w = entries[0][4]
+  pw = plans[0].key.parts[0][1] if getattr(plans[0].key, "parts", None) else 4096
+  act = FT.activation(gate_raw, up_raw, gate_a, up_a, gate_w, up_w, rows, half, separate, pw)
+  return act.reshape(*x.shape[:-1], half)
+
+
 def fuse_linears(model) -> int:
     """Fuse `attn_q`/`attn_k`/`attn_v` and `ffn_gate`/`ffn_up` into single Linears.
 
@@ -2159,6 +2223,9 @@ def fuse_linears(model) -> int:
 
 def replace_linears(model) -> int:
     """Swap every nn.Linear reachable from `model` for NPULinear; returns the count."""
+    if FFN_TAIL_NATIVE:
+      import tinygrad.llm.model as _model
+      _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
     return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) else NPULinear(linear))
 
 
