@@ -319,6 +319,55 @@ Both arms read 297 submits / 1302 tasks and logits `ab0fd5e80c0b2c3c`. The whole
 that run is 499.19 → 474.62 ms, 2/3 rounds, with a 9.2 ms device stall on the packed arm, which is
 why the per-interval deltas are the local evidence.
 
+## The prologue: a loader defect, not a kernel one
+
+Interval 0 is the work before the first attention call. Measured on the ordered ledgers it is
+**7.59 ms in the reference over 321 calls** and **10.85 ms in ours over 56 calls**, a +3.26 gap.
+Two of our calls had no reference counterpart:
+
+| kernel | ours | what it was |
+| --- | --: | --- |
+| `E_128_48_32_4_4` | 2.235 | the 16-chunk masked token-embedding gather, four chunks per submit |
+| `r_65536_3_16` | 1.147 | its companion reduction over the 65536-row segments |
+
+`Transformer.from_gguf` sets `model.embedding_packed` when `token_embd.weight` is Q8_0, but
+`Gemma4Transformer.from_gguf` is a separate loader and never did, so the token embedding always
+took the graph path. The checkpoint's entry is `(262144, 1536)` type 8, exactly what the packed
+gather reads.
+
+`abba-embedpack-r2` switches only the reader (`EMBED_PACKED`), one load, both arms sharing the
+table: interval 0 moved **4.06 / 3.58 / 4.32 ms**, and the other 35 intervals carried a uniform
++0.65 ms arm offset at equal device time, so the reader's own effect is **3.40 ms**. Model logits
+are bitwise `ab0fd5e80c0b2c3c` on 262144 values in both arms, 3/3 rounds faster.
+
+That puts the prologue at **7.45 ms** against 7.59, so this row is closed. It does not touch the
+interval 1-35 total, which is where the remaining +15.12 sits.
+
+## The remaining gap is per-call dispatch, not any layer
+
+With the wide packs, the packed embedding and the per-group payloads in place, the ordered ledgers
+of the two engines disagree in our favour:
+
+| segment | oNPU (ms) | ours (ms) | delta (ms) |
+| --- | --: | --: | --: |
+| prologue (before first attention) | 7.590 | 7.536 | −0.053 |
+| narrow blocks 0-14 | 138.33 | 138.39 | +0.05 |
+| wide blocks 15-34 | 283.12 | 279.93 | −3.19 |
+| **whole prefill** | **429.04** | **425.85** | **−3.19** |
+
+`shipped-ordered` is one instrumented prefill of the shipped tree; its own wall is 449.9 ms, of
+which the call sites are 427.0. The difference is **22.98 ms outside every call site**, and it is
+not in-segment overhead: `replay_env` splits it as **0.10 in-segment + 22.88 between segments**.
+
+That number is per call, not per segment. `shipped-ordered-seg256` raises the replay segment from
+64 to 256 calls (17 segments become 5) and the outside-site time only moves 22.98 → 22.62 ms, which
+agrees with the earlier `abba-seg256` result (−0.29 ms, 20% spread). At 1062 call sites the
+remainder is **21.6 us of pool dispatch per call**.
+
+So the per-layer kernels are done: every block is within a few tenths of the reference, and the
+wide set is ahead. Closing the row's 15.12 ms means making one call site cheaper or making fewer
+of them, which is a dispatch change that helps every layer at once, not a per-layer change.
+
 ## What the pack still cannot do
 
 The pack's *arithmetic* is not the open item any more (the guard fix above took the quantise slot
