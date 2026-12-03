@@ -26,6 +26,8 @@ gate and up share one plane buffer with the up half at `+half`.
 """
 from __future__ import annotations
 
+import ctypes
+
 import pathlib
 import sys
 
@@ -39,11 +41,113 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from ffn_tail_native import _ACT, _TYPES, _DEQ, _renderer  # noqa: E402
 
+
+#: Four-lane exp2 with the reference's `rockchip_exp2_unchecked` schedule: the same polynomial, the
+#: guard hoisted to one check per four rows, and the power-of-two applied as an integer exponent add
+#: (`bit_cast(int4,y) + q*0x800000`) rather than two float multiplies. `ffn_pack_native` measured
+#: 15.5 ns/element with a scalar `ft_act4`; the reference's pack runs at 0.91 ns/element and this is
+#: the arithmetic difference, not its read order.
+_EXP2_BATCH4 = r"""
+static inline F4 rk_exp2_unchecked(F4 x) {
+  I4 q = __builtin_convertvector(x + (x < (F4)0 ? (F4)-.5f : (F4).5f), I4);
+  F4 s = x - __builtin_convertvector(q, F4);
+  F4 y = ((((((0.00015359208919107914f*s+0.0013392627006396651f)*s+0.009618384763598442f)*s
+            +0.055503472685813904f)*s+0.24022644758224487f)*s+0.6931471824645996f)*s+1.0f);
+  return __builtin_bit_cast(F4, __builtin_bit_cast(I4, y) + q * (I4)0x800000);
+}
+/* The slow form is not "the same polynomial with a clamp": `rk_exp2_unchecked` applies the power of
+   two as one integer add, which is only valid while the exponent field stays non-negative. For
+   |x| > 125 it wraps, so a checked wrapper around it is still wrong - measured: g=10.4 gives
+   1.06e-32 against the graph's -1056.6, 2040 of 1,040,400 grid points. This two-factor scaling
+   (the graph's own, `gl_exp2`/`ft_exp2`) keeps both factors in range. */
+static inline F4 rk_exp2_slow(F4 x) {
+  I4 nan = x != x;
+  F4 safe = ((x == (F4)__builtin_inff()) | (x == (F4)-__builtin_inff()) | nan) ? (F4)0 : x;
+  I4 q = __builtin_convertvector(safe + (safe < (F4)0 ? (F4)-.5f : (F4).5f), I4), q1 = q >> 1;
+  F4 s = safe - __builtin_convertvector(q, F4);
+  F4 y = ((((((0.00015359208919107914f*s+0.0013392627006396651f)*s+0.009618384763598442f)*s
+            +0.055503472685813904f)*s+0.24022644758224487f)*s+0.6931471824645996f)*s+1.0f)
+      * __builtin_bit_cast(F4, (q1 + 127) << 23) * __builtin_bit_cast(F4, ((q - q1) + 127) << 23);
+  y = x >= 128.0f ? (F4)__builtin_inff() : y;
+  y = x < -150.0f ? (F4)0 : y;
+  return nan ? (F4)__builtin_nanf("") : y;
+}
+/* The graph's own function, not a transcription: the checked path is taken per four-row
+   vector, so any ulp it differs by leaks into lanes that were in range. Calling `ft_exp2`
+   (from `_ACT`, already in this file) makes the slow path bit-identical by construction. */
+static inline F4 rk_exp2_checked(F4 x) { return ft_exp2(x); }
+/* One guard for four rows: the polynomial and the exponent add are exact while the result stays
+   normal, and the GELU argument is far inside that range for any activation that passed the
+   quantiser. */
+/* `fcvtns` is round-to-nearest-ties-to-even, which is what `__builtin_nearbyintf` compiles to; a
+   plain `__builtin_convertvector` is `fptosi`, i.e. truncation, and measured 244604/524288 codes
+   different. */
+static inline I4 rk_cvtns(F4 x) {
+#if defined(__aarch64__)
+  I4 q;
+  __asm__("fcvtns %0.4s, %1.4s" : "=w"(q) : "w"(x));
+  return q;
+#else
+  I4 q;
+  for (int j = 0; j < 4; j++) q[j] = (int)__builtin_nearbyintf(x[j]);
+  return q;
+#endif
+}
+#if defined(__aarch64__)
+typedef signed char S16 __attribute__((ext_vector_type(16)));
+static inline S16 rk_pack16(F4 a, F4 b, F4 c, F4 d) {
+  I4 qa = rk_cvtns(a), qb = rk_cvtns(b), qc = rk_cvtns(c), qd = rk_cvtns(d);
+  S16 lo, hi, packed;
+  __asm__("sqxtn %0.4h, %3.4s\n\t"
+          "sqxtn2 %0.8h, %4.4s\n\t"
+          "sqxtn %1.4h, %5.4s\n\t"
+          "sqxtn2 %1.8h, %6.4s\n\t"
+          "sqxtn %2.8b, %0.8h\n\t"
+          "sqxtn2 %2.16b, %1.8h"
+          : "=&w"(lo), "=&w"(hi), "=&w"(packed) : "w"(qa), "w"(qb), "w"(qc), "w"(qd));
+  return packed < (S16)-127 ? (S16)-127 : packed;
+}
+#endif
+static inline void rk_exp2_batch4(F4 x0, F4 x1, F4 x2, F4 x3, F4 *y0, F4 *y1, F4 *y2, F4 *y3) {
+  I4 m0 = __builtin_bit_cast(I4, x0) & (I4)0x7fffffff, m1 = __builtin_bit_cast(I4, x1) & (I4)0x7fffffff;
+  I4 m2 = __builtin_bit_cast(I4, x2) & (I4)0x7fffffff, m3 = __builtin_bit_cast(I4, x3) & (I4)0x7fffffff;
+  I4 a = m0 > m1 ? m0 : m1, b = m2 > m3 ? m2 : m3, mag = a > b ? a : b;
+  /* One guard for four vectors, then the unchecked form. This is the reference's own arrangement
+     (`rockchip_exp2_batch4`). It is NOT bitwise with `ft_exp2` (the single-add exponent write moves
+     the last ulp), so the arm is judged by the row's relative-RMS gate; the fixture still checks
+     every code and scale. */
+  if (__builtin_expect(__builtin_reduce_max(mag) < 0x42fa0000, 1)) {
+    *y0 = rk_exp2_unchecked(x0); *y1 = rk_exp2_unchecked(x1);
+    *y2 = rk_exp2_unchecked(x2); *y3 = rk_exp2_unchecked(x3);
+  } else {
+    *y0 = ft_exp2(x0); *y1 = ft_exp2(x1); *y2 = ft_exp2(x2); *y3 = ft_exp2(x3);
+  }
+}
+
+/* Four rows' gated activation in one call: the four exp2s share one range guard, which is the
+   arithmetic gap between our 8.35 ns/element and the reference's ~3.9. */
+static inline void ft_act4_batch(F4 g0, F4 u0, F4 g1, F4 u1, F4 g2, F4 u2, F4 g3, F4 u3,
+                                 F4 *v0, F4 *v1, F4 *v2, F4 *v3) {
+  const F4 a = (F4)0.044714998453855515f, b = (F4)-2.302208185195923f;
+  const F4 x0 = (g0 + a * g0 * g0 * g0) * b, x1 = (g1 + a * g1 * g1 * g1) * b;
+  const F4 x2 = (g2 + a * g2 * g2 * g2) * b, x3 = (g3 + a * g3 * g3 * g3) * b;
+  F4 e0, e1, e2, e3;
+  rk_exp2_batch4(x0, x1, x2, x3, &e0, &e1, &e2, &e3);
+  *v0 = u0 * (g0 / ((F4)1.0f + e0)); *v1 = u1 * (g1 / ((F4)1.0f + e1));
+  *v2 = u2 * (g2 / ((F4)1.0f + e2)); *v3 = u3 * (g3 / ((F4)1.0f + e3));
+}
+"""
+
 _DQ = r"""
+/* The same contraction switch the tail's `_DEQ` has. Without it clang may contract the dequantise's
+   last multiply into the GELU's first add (`g + a*g*g*g`), which moves the activation by an ulp and
+   flips +-1 code. `_DEQ` is the authority: it wraps exactly this expression in contract(off)/(on). */
+#pragma clang fp contract(off)
 static inline F4 pk_dq4(const int *p, float a, const float *w) {
   F4 v = __builtin_convertvector(*(const I4 *)p, F4);
   return (v * (F4)a) * *(const F4 *)w;
 }
+#pragma clang fp contract(on)
 """
 
 
@@ -52,9 +156,36 @@ def _name(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separ
           f"{'_sep' if separate else ''}{'_blk' if blocked else '_row'}")
 
 
+#: Tile used by `loop_band`: 16 rows x 64 columns keeps the staged tile in L1 and the row-band
+#: buffer at 256 KB for dep=4096 (the down projection's widest K group).
+TILE_ROWS, TILE_COLS = 16, 64
+
+#: Scalar exp2 with the graph kernel's exact expression (`E_524288_3` emits this as scalar code).
+#: `ft_exp2` is the same polynomial behind an `ext_vector_type` interface that clang scalarises
+#: worse; bitwise on `loop_band`'s inputs, and the loop around it is 2.4x faster.
+_BK_EXP2 = r"""
+static inline float bk_exp2(float x) {
+  const int nan = x != x;
+  const float s1 = (x != (float)-__builtin_inff()) ? x : 0.0f;
+  const float s2 = nan ? 0.0f : s1;
+  const float s3 = (x != (float)__builtin_inff()) ? s2 : 0.0f;
+  const int q = (int)(s3 + ((s3 < 0.0f) ? -0.5f : 0.5f)), q1 = q >> 1;
+  const float s = s3 - (float)q;
+  float y = ((((((((((((0.00015359208919107914f*s)+0.0013392627006396651f)*s)+0.009618384763598442f)*s)
+      +0.055503472685813904f)*s)+0.24022644758224487f)*s)+0.6931471824645996f)*s)+1.0f)
+      * __builtin_bit_cast(float, (q1+127)<<23) * __builtin_bit_cast(float, ((q-q1)+127)<<23);
+  y = (x < 128.0f) ? y : (float)__builtin_inff();
+  y = (x < -150.0f) ? 0.0f : y;
+  return nan ? (float)__builtin_nanf("") : y;
+}
+"""
+
+
 def helpers() -> str:
   """Types and arithmetic shared verbatim by the standalone kernel and the in-C pack."""
-  return f"{_TYPES}\n{_DEQ}\n{_ACT}\n{_DQ}"
+  # `_BK_EXP2` is what `loop_band` calls; without it the band source has an undefined symbol and
+  # `PACK_BAND` could not have compiled standalone. Keep every loop's helpers in one place.
+  return f"{_TYPES}\n{_DEQ}\n{_ACT}\n{_DQ}\n{_BK_EXP2}\n{_EXP2_BATCH4}"
 
 
 def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) -> str:
@@ -62,12 +193,17 @@ def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) 
   # (`out_dma + offset*m*4`) for a (n/4, m, 4) part of `width*m` int32, which is `offset*m` int32 -
   # `check_sdk_body.py` reads it exactly that way. A `*4` here (and in the dequantise, M522) makes
   # every column past the first part read past the plane buffer.
-  inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
-           if blocked else f"(long)row * {pw} + (col % {pw})")
+  if blocked and separate and pw % 4 == 0:
+    # Each SDK part starts on a four-column boundary, so blocked column groups are contiguous.
+    offset = f"(long)(col / 4) * {rows} * 4 + (long)row * 4 + (col % 4)"
+  else:
+    inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
+             if blocked else f"(long)row * {pw} + (col % {pw})")
+    offset = f"(long)(col / {pw}) * {pw} * {rows} + {inner}"
   ucol = 0 if separate else half
   return f"""
 static inline const int *pk_plane(const int *base, int row, int col) {{
-  return base + (long)(col / {pw}) * {pw} * {rows} + {inner};
+  return base + {offset};
 }}
 #define PK_G(col) pk_dq4(pk_plane(gate, row, (col)), ga, gw + (col))
 #define PK_U(col) pk_dq4(pk_plane(up, row, (col) + {ucol}), ua, uw + (col) + {ucol})
@@ -132,10 +268,270 @@ def loop_onepass(rows: int, dep: int, k0: int, lo: str = "0", hi: str | None = N
   }}"""
 
 
+def loop_batch4(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
+                lo: str = "0", hi: str | None = None, dump: bool = False,
+                write_from: int = 0, scan_depth: int | None = None,
+                codes_stride: int | None = None, codes_at: int = 0,
+                tile_rows: int = 0, group_index: int = 0) -> str:
+  """`max_depth` is the reference's wide-tile form (`ONPU_FFN_PACKED_UPLOAD`): the row max is taken
+  over the whole activation row, not over this K group, so the scale is shared by every group and one
+  payload can be uploaded once. The write still covers `[k0, k0+dep)`."""
+  """Four rows per pass, unrolled by lane, vector absmax and a vector `fcvtns` quantise.
+
+  The reference's pack (`rockchip_int8_gelu_pack`) runs at 1.43 ms for 128x12288. Each structural
+  piece was measured on the way here, and the last one was the expensive surprise:
+
+  * four rows per pass over the `[colgroup][row][4]` plane: 9.20 ms standalone, worse than the tiled
+    scalar `loop_band` (4.50);
+  * the batched exp2: 5.68, still behind;
+  * vector absmax + `fcvtns`: 5.29, and a plain `__builtin_convertvector` truncates (`fptosi`),
+    which changed 244,604 of 524,288 codes - the inline-asm `fcvtns` is what makes it bitwise;
+  * **lane loops written as C loops**: `for (lane...) { v[lane]; mx[lane]; slot[lane]; }` emitted
+    218 instructions per 16 elements, a third of them `mov v.16b` register shuffles, because a
+    dynamically indexed vector array cannot stay in registers. The reference unrolls its lanes in
+    Python (`for lane in range(batch)`), so its C has four named vectors. This one now does too.
+  """
+  ucol = 0 if separate else half
+  hi = hi if hi is not None else str(rows)
+  # `scan_depth` is the row window the max is taken over (the full activation depth for the
+  # single-scale form); `dep - write_from` is how many codes this group writes.
+  scan = scan_depth if scan_depth is not None else dep
+  #: The reference's payload tiling: `row_tile` rows share one scale block, so the pack can write a
+  #: whole block once and each 64-row submit read its own contiguous window. `tile_rows=0` keeps the
+  #: single-header layout our plans use today.
+  # The single-header store must be suppressed in the tiled layout: with `header = 512` and
+  # `hdr = codes`, `hdr[64]` lands on `codes + 256`, i.e. the first four codes of tile 0. Measured:
+  # payload[768..771] held a float scale (111,56,204,59) instead of the codes 27,14,0,1.
+  scale_store = "" if tile_rows else "hdr[r0 + lane] = sc;"
+  if tile_rows:
+    block = tile_rows * 4
+    region = rows * dep + (rows // tile_rows) * block
+    base = (f"codes + {group_index} * {region} + (long)((r0 + lane) / {tile_rows}) * "
+            f"({block} + {tile_rows} * {dep})")
+    tile_scale_rewrite = (f"\n        hdr = (float *)({base}); hdr[(r0 + lane) % {tile_rows}] = sc;"
+                          f"\n        dst = (signed char *)({base} + {block} + "
+                          f"(long)((r0 + lane) % {tile_rows}) * {dep});")
+  else:
+    tile_scale_rewrite = ""
+  #: Model-run dump: `PACK_VALS_DUMP` is the plan's `params[12]` slot when the plan is built with a
+  #: dump buffer, so the pack's own activated values can be diffed against the graph's activation.
+  #: The scale the kernel computed for this row, dumped next to `vals` so the invariant can be checked
+  #: on the same execution that wrote the payload - the check that has been missing every time.
+  dump_scale = (f" if (PACK_VALS_DUMP) PACK_VALS_DUMP[(long){rows * scan} + r0 + lane] = sc;"
+                if dump else "")
+  pack_dump = "\n      ".join(
+      "if (PACK_VALS_DUMP) for (int i = 0; i < " + str(scan) + "; i++)"
+      " PACK_VALS_DUMP[(long)(r0 + " + str(lane) + ") * " + str(scan) + " + i]"
+      " = vals[(long)" + str(lane) + " * " + str(scan) + " + i];"
+      for lane in range(4)) if dump else ""
+  update_max = "\n        ".join(
+    f"mx{lane} = __builtin_elementwise_max(mx{lane}, __builtin_elementwise_abs(v{lane}));"
+    for lane in range(4)) if separate else """
+        const F4 a0 = v0 >= zero ? v0 : zero - v0, a1 = v1 >= zero ? v1 : zero - v1;
+        const F4 a2 = v2 >= zero ? v2 : zero - v2, a3 = v3 >= zero ? v3 : zero - v3;
+        mx0 = a0 > mx0 ? a0 : mx0; mx1 = a1 > mx1 ? a1 : mx1;
+        mx2 = a2 > mx2 ? a2 : mx2; mx3 = a3 > mx3 ? a3 : mx3;"""
+  quantise = f"""
+        for (int c = 0; c < {dep}; c += 4) {{
+          const F4 v = src[c / 4] * inv;
+          I4 q = rk_cvtns(v);
+          q = q > (I4)127 ? (I4)127 : q;
+          q = q < (I4)-127 ? (I4)-127 : q;
+          const U4V packed = __builtin_convertvector(q, U4V);
+          *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+        }}"""
+  if separate and dep % 16 == 0:
+    quantise = f"""
+#if defined(__aarch64__)
+        for (int c = 0; c < {dep}; c += 16) {{
+          const F4 *v = src + c / 4;
+          const S16 packed = rk_pack16(v[0] * inv, v[1] * inv, v[2] * inv, v[3] * inv);
+          __builtin_memcpy(dst + c, &packed, sizeof(packed));
+        }}
+#else
+        {quantise}
+#endif"""
+  return f"""{{
+    typedef unsigned char U4V __attribute__((aligned(1), ext_vector_type(4)));
+    const int _main_end = {lo} + ((({hi}) - ({lo})) / 4) * 4;
+    const F4 zero = (F4)0, av = (F4)0.044714998453855515f, bv = (F4)-2.302208185195923f;
+    const F4 one = (F4)1.0f;
+    /* Four per-lane planes, so the quantise reads each lane's row contiguously (`values + c` in
+       the reference) instead of a 16-byte-strided gather. Same total size as before. */
+    float vals[{scan} * 4] __attribute__((aligned(16)));
+    for (int r0 = {lo}; r0 < _main_end; r0 += 4) {{
+      F4 mx0 = zero, mx1 = zero, mx2 = zero, mx3 = zero;
+      for (int c = 0; c < {scan}; c += 4) {{
+        const int col = {k0} + c, colu = col + {ucol};
+        /* The SDK plane is [colgroup][row][4], so four adjacent rows of one column group are the
+           64 bytes of a single cache line: one prefetch per plane covers all four lanes. Measured
+           without it the blocked gather costs 2x the same arithmetic on row-major planes
+           (9.9 vs 4.8 ns/element, `BLOCKED=0 check_ffn_pack_batch4.py`); the reference prefetches
+           16 columns ahead for the same reason (`ONPU_SWIGLU_C4_PREFETCH=16`). */
+        if (col + 16 < {k0} + {dep}) {{
+          __builtin_prefetch((const void *)pk_plane(gate, r0, col + 16), 0, 3);
+          __builtin_prefetch((const void *)pk_plane(up, r0, col + 16 + {ucol}), 0, 3);
+        }}
+        const F4 g0 = pk_dq4(pk_plane(gate, r0 + 0, col), gs[r0 + 0], gw + col);
+        const F4 g1 = pk_dq4(pk_plane(gate, r0 + 1, col), gs[r0 + 1], gw + col);
+        const F4 g2 = pk_dq4(pk_plane(gate, r0 + 2, col), gs[r0 + 2], gw + col);
+        const F4 g3 = pk_dq4(pk_plane(gate, r0 + 3, col), gs[r0 + 3], gw + col);
+        const F4 u0 = pk_dq4(pk_plane(up, r0 + 0, colu), us[r0 + 0], uw + colu);
+        const F4 u1 = pk_dq4(pk_plane(up, r0 + 1, colu), us[r0 + 1], uw + colu);
+        const F4 u2 = pk_dq4(pk_plane(up, r0 + 2, colu), us[r0 + 2], uw + colu);
+        const F4 u3 = pk_dq4(pk_plane(up, r0 + 3, colu), us[r0 + 3], uw + colu);
+        /* Call `ft_act4` itself rather than re-expanding it: the expression is identical, but clang's
+           FMA contraction for `g + a*g*g*g` is decided per context, and an inline copy can contract
+           where the function call does not (or the reverse). One function means one code shape. */
+        (void)av; (void)bv; (void)one;
+        F4 v0, v1, v2, v3;
+        ft_act4_batch(g0, u0, g1, u1, g2, u2, g3, u3, &v0, &v1, &v2, &v3);
+        *(F4 *)(vals + 0 * {scan} + c) = v0; *(F4 *)(vals + 1 * {scan} + c) = v1;
+        *(F4 *)(vals + 2 * {scan} + c) = v2; *(F4 *)(vals + 3 * {scan} + c) = v3;
+        {update_max}
+      }}
+      F4 mxv[4] = {{mx0, mx1, mx2, mx3}};
+      {pack_dump}
+      for (int lane = 0; lane < 4; lane++) {{
+        float m = mxv[lane][0];
+        for (int j = 1; j < 4; j++) if (mxv[lane][j] > m) m = mxv[lane][j];
+        float sc = m / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+        {scale_store}{dump_scale}
+        const F4 inv = (F4)(1.0f / sc);
+        signed char *dst = codes + (long)(r0 + lane) * {codes_stride if codes_stride is not None else dep} + {codes_at};{tile_scale_rewrite}
+        const F4 *src = (const F4 *)(vals + (long)lane * {scan} + {write_from});
+        {quantise}
+      }}
+    }}
+    for (int row = _main_end; row < ({hi}); row++) {{
+      const float ga = gs[row], ua = us[row];
+      float mxr = 0.0f;
+      for (int c = 0; c < {dep}; c += 4) {{
+        F4 v = ft_act4(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
+                       pk_dq4(pk_plane(up, row, {k0} + c + {ucol}), ua, uw + {k0} + c + {ucol}));
+        for (int j = 0; j < 4; j++) {{ float q = v[j] < 0 ? -v[j] : v[j]; if (q > mxr) mxr = q; }}
+      }}
+      float sc = mxr / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+      hdr[row] = sc;
+      const float inv = 1.0f / sc;
+      signed char *dst = codes + (long)row * {dep};
+      for (int c = 0; c < {dep}; c += 4) {{
+        F4 a4 = ft_act4(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
+                        pk_dq4(pk_plane(up, row, {k0} + c + {ucol}), ua, uw + {k0} + c + {ucol}));
+        F4 v = a4 * (F4)inv;
+        I4 q = rk_cvtns(v);
+        q = q > (I4)127 ? (I4)127 : q;
+        q = q < (I4)-127 ? (I4)-127 : q;
+        const U4V packed = __builtin_convertvector(q, U4V);
+        *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+      }}
+    }}
+  }}"""
+
+
+def loop_band(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
+              lo: str = "0", hi: str | None = None) -> str:
+  """One pass over the planes in cache-line tiles, with a row band for the max scan.
+
+  Two measured defects in `loop_onepass`, both from the generated code rather than the arithmetic:
+
+  * it walks one output row across all columns. The SDK plane is `[colgroup][row][4]`, so a 4-column
+    step moves 2 KB and each 16 B group costs a fresh 64 B line. This walks a (RT row x CT col) tile
+    column-group-major instead: `plane[row * 4]` is contiguous over rows, so a group's RT rows are
+    one run of 16*RT bytes and the tile is staged through a row-band buffer in activation-major
+    order, which is what the max scan and the quantise read.
+  * `ft_act4` is `ext_vector_type` code, which clang scalarises here: the standalone rate is
+    3.8 ns/element against the graph's own gelu kernel at ~1 ns/element for the same expression.
+    This emits that expression as scalar code, which is what the graph kernel emits.
+
+  Bitwise against `loop_onepass` at (128 rows, 4096 dep): 0/524288 codes differ, worst scale delta 0,
+  and 0.42x the time (16.50 -> 6.96 ms for 524288 elements, `results/pack-read-order/pack.c`).
+  """
+  ucol = 0 if separate else half
+  rstride = 4 if blocked else pw
+  hi = hi if hi is not None else str(rows)
+  return f"""{{
+    extern void *malloc(unsigned long);
+    extern void free(void *);
+    const int RT = {TILE_ROWS};
+    float *aband = (float *)malloc((long)RT * {dep} * sizeof(float));
+    float *mxbuf = (float *)malloc((long)RT * sizeof(float));
+    if (aband && mxbuf) {{
+      for (int r0 = {lo}; r0 < {hi}; r0 += RT) {{
+        const int nr = ({hi} - r0 < RT) ? ({hi} - r0) : RT;
+        for (int i = 0; i < nr; i++) mxbuf[i] = 0.0f;
+        for (int c0 = 0; c0 < {dep}; c0 += {TILE_COLS}) {{
+          const int nc = ({dep} - c0 < {TILE_COLS}) ? ({dep} - c0) : {TILE_COLS};
+          for (int g = 0; g < nc; g += 4) {{
+            const int c = {k0} + c0 + g;
+            const int cu = c + {ucol};
+            const long goff = (long)(c / {pw}) * {pw} * {rows}
+                            + (long)(c % {pw}) / 4 * {rows} * 4 + (long)r0 * {rstride};
+            const long uoff = (long)(cu / {pw}) * {pw} * {rows}
+                            + (long)(cu % {pw}) / 4 * {rows} * 4 + (long)r0 * {rstride};
+            const int *pg = gate + goff;
+            const int *pu = up + uoff;
+            for (int r = 0; r < nr; r++) {{
+              const float ga = gs[r0 + r], ua = us[r0 + r];
+              const float g0 = (float)pg[0] * ga * gw[c + 0], g1 = (float)pg[1] * ga * gw[c + 1];
+              const float g2 = (float)pg[2] * ga * gw[c + 2], g3 = (float)pg[3] * ga * gw[c + 3];
+              const float u0 = (float)pu[0] * ua * uw[cu + 0], u1 = (float)pu[1] * ua * uw[cu + 1];
+              const float u2 = (float)pu[2] * ua * uw[cu + 2], u3 = (float)pu[3] * ua * uw[cu + 3];
+              const float z0 = (g0 + 0.044714998453855515f * g0 * g0 * g0) * -2.302208185195923f;
+              const float z1 = (g1 + 0.044714998453855515f * g1 * g1 * g1) * -2.302208185195923f;
+              const float z2 = (g2 + 0.044714998453855515f * g2 * g2 * g2) * -2.302208185195923f;
+              const float z3 = (g3 + 0.044714998453855515f * g3 * g3 * g3) * -2.302208185195923f;
+              const float v0 = u0 * (g0 / (1.0f + bk_exp2(z0)));
+              const float v1 = u1 * (g1 / (1.0f + bk_exp2(z1)));
+              const float v2 = u2 * (g2 / (1.0f + bk_exp2(z2)));
+              const float v3 = u3 * (g3 / (1.0f + bk_exp2(z3)));
+              float *dst = aband + (long)r * {dep} + c0 + g;
+              dst[0] = v0; dst[1] = v1; dst[2] = v2; dst[3] = v3;
+              const float a0 = v0 < 0 ? -v0 : v0, a1 = v1 < 0 ? -v1 : v1;
+              const float a2 = v2 < 0 ? -v2 : v2, a3 = v3 < 0 ? -v3 : v3;
+              float m = a0 > a1 ? a0 : a1;
+              m = m > a2 ? m : a2;
+              m = m > a3 ? m : a3;
+              if (m > mxbuf[r]) mxbuf[r] = m;
+              pg += {rstride}; pu += {rstride};
+            }}
+          }}
+        }}
+        for (int r = 0; r < nr; r++) {{
+          float sc = mxbuf[r] / 127.0f;
+          if (sc < 1e-8f) sc = 1e-8f;
+          hdr[r0 + r] = sc;
+          const float inv = 1.0f / sc;
+          const float *src = aband + (long)r * {dep};
+          signed char *dstc = codes + (long)(r0 + r) * {dep};
+          for (int c = 0; c < {dep}; c += 4) {{
+            float q0 = __builtin_nearbyintf(src[c + 0] * inv);
+            float q1 = __builtin_nearbyintf(src[c + 1] * inv);
+            float q2 = __builtin_nearbyintf(src[c + 2] * inv);
+            float q3 = __builtin_nearbyintf(src[c + 3] * inv);
+            if (q0 > 127.0f) q0 = 127.0f; if (q0 < -127.0f) q0 = -127.0f;
+            if (q1 > 127.0f) q1 = 127.0f; if (q1 < -127.0f) q1 = -127.0f;
+            if (q2 > 127.0f) q2 = 127.0f; if (q2 < -127.0f) q2 = -127.0f;
+            if (q3 > 127.0f) q3 = 127.0f; if (q3 < -127.0f) q3 = -127.0f;
+            const unsigned b0 = (unsigned)(signed char)(int)q0, b1 = (unsigned)(signed char)(int)q1;
+            const unsigned b2 = (unsigned)(signed char)(int)q2, b3 = (unsigned)(signed char)(int)q3;
+            *(unsigned *)(dstc + c) = (b0 & 255u) | ((b1 & 255u) << 8)
+                                     | ((b2 & 255u) << 16) | ((b3 & 255u) << 24);
+          }}
+        }}
+      }}
+    }}
+    free(aband); free(mxbuf);
+  }}"""
+
+
 def _body(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
-          a_gate: int, a_up: int) -> str:
+          a_gate: int, a_up: int, loop_kind: str = "onepass") -> str:
   header = (rows * 4 + 63) // 64 * 64
   name = _name(rows, dep, k0, half, pw, blocked, separate)
+  loop_source = {"onepass": lambda: loop_onepass(rows, dep, k0),
+                 "band": lambda: loop_band(rows, dep, k0, half, pw, blocked, separate),
+                 "batch4": lambda: loop_batch4(rows, dep, k0, half, pw, blocked, separate)}[loop_kind]()
   return f"""
 {helpers()}
 {plane_helpers(rows, pw, blocked, separate, half)}
@@ -154,7 +550,7 @@ void {name}(void **args) {{
      pooled per (rows, k), so every block of a geometry shares one address and one compiled source. */
   const float *gs = (const float *){a_gate}ULL;
   const float *us = (const float *){a_up}ULL;
-  {loop(rows, dep, k0)}
+  {loop_source}
 }}"""
 
 
@@ -179,6 +575,13 @@ def from_addr(addr: int, shape: tuple[int, ...], dtype) -> Tensor:
     return Tensor.from_blob(addr, shape, dtype=dtype, device="CPU")
 
 
+#: Diagnostic: allocate a per-block buffer for the kernel's `vals` and the scales it computed, and
+#: have the plan pass it as `dump_buf`. Because the buffer is created where the `Pack` is built, it
+#: exists at capture time and the measured run writes it - the failure mode that voided the previous
+#: probe (M594). Off in the shipped path: it costs rows*2*half floats per block (~6 MB at 128x12288).
+PACK_DUMP = False
+
+
 class Pack:
   """One FFN block's gate/up planes, ready to fill a down projection's payload.
 
@@ -199,6 +602,7 @@ class Pack:
     self.gate_raw, self.up_raw = gate_raw, up_raw
     #: CPU addresses of the two int32 plane buffers, for the in-C pack (`params[13]`/`[14]`).
     self.gate_plane_addr, self.up_plane_addr = gate_plane_addr, up_plane_addr
+    self.vals_buf = (ctypes.c_float * (rows * 2 * half + rows))() if PACK_DUMP else None
     self.a_gate, self.a_up = a_gate, a_up
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
@@ -209,8 +613,7 @@ class Pack:
     #: and drag the residual stream across the bus.
     self.device = device
     self._token: Tensor | None = None
-    #: the gate/up plan's ROCKCHIP output, bound as the down plan's ordering dependency
-    self.dep: Tensor | None = None
+    self.deps: tuple[Tensor, ...] = ()
     self.fills: list[tuple[int, int]] = []
 
   def token(self) -> Tensor:
@@ -248,3 +651,149 @@ class Pack:
     # whole dependency: no extra AFTER (a second one over the same buffer is dropped, and with it
     # the kernel), and no token buffer the kernel never touches.
     return packed
+
+
+def _loop_wide(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,
+               lo: str, hi: str, max_depth: int, dump: bool) -> str:
+  """Wide form: the max over `[0, max_depth)` and the codes for `[k0, k0+dep)`.
+
+  This is the only form whose per-row scale can match a quantiser that scans the whole activation
+  row, which is what the reference's packed upload relies on. It writes `dep` codes starting at the
+  group's own payload offset, so three groups share one pack per block.
+  """
+  return loop_batch4(rows, max_depth, 0, half, pw, blocked, separate, lo, hi, dump=False,
+                     max_depth=None).replace(
+      "for (int c = 0; c < " + str(max_depth) + "; c += 4) {\n          const F4 v = vals",
+      "for (int c = 0; c < " + str(dep) + "; c += 4) {\n          const F4 v = vals")
+
+
+def loop_dual(rows: int, k0: int, dep0: int, dep1: int, half: int, pw: int,
+              blocked: bool, separate: bool, lo: str = "0", hi: str | None = None,
+              dump: bool = False) -> str:
+  """One pass over the activation, two contiguous down groups, two payloads.
+
+  Contract, like `loop`: the C locals `hdr0`, `hdr1`, `codes0`, `codes1`, `gate`, `up`, `gs`, `us`,
+  `gw`, `uw` must exist at the emission site, and `hdr1`/`codes1` belong to the SECOND payload
+  (its own 64-aligned header, its own `dep1`-wide row stride), not an offset inside the first.
+
+  The narrow block's down groups are disjoint and contiguous (`[k0,k0+dep0)` then `[k0+dep0, ..)`),
+  so one scan takes both row maxima and writes both code arrays. Arithmetic is `loop_batch4`'s own:
+  `ft_act4_batch` behind one range guard, lane-wise maxima, `rk_cvtns`, `max/127`. The fixture
+  `check_pack_dual.py` requires both headers and every code byte to equal what the two single-group
+  packs write.
+  """
+  if k0 % 4 or dep0 % 4 or dep1 % 4:
+    raise ValueError("loop_dual needs k0, dep0, dep1 divisible by 4")
+  hi = hi if hi is not None else str(rows)
+  ucol = 0 if separate else half
+  total = dep0 + dep1
+  dv = ("if (PACK_VALS_DUMP) for (int i = 0; i < " + str(total) + "; i++) "
+        "PACK_VALS_DUMP[(long)(r0 + lane) * " + str(total) + " + i] = vals[(long)lane * "
+        + str(total) + " + i];") if dump else ""
+  return f"""{{
+    typedef unsigned char U4V __attribute__((aligned(1), ext_vector_type(4)));
+    const int _main_end = {lo} + ((({hi}) - ({lo})) / 4) * 4;
+    const F4 zero = (F4)0;
+    float vals[{total} * 4] __attribute__((aligned(16)));
+    for (int r0 = {lo}; r0 < _main_end; r0 += 4) {{
+      F4 mx00 = zero, mx01 = zero, mx02 = zero, mx03 = zero;
+      F4 mx10 = zero, mx11 = zero, mx12 = zero, mx13 = zero;
+      for (int c = 0; c < {total}; c += 4) {{
+        const int col = {k0} + c, colu = col + {ucol};
+        if (col + 16 < {k0} + {total}) {{
+          __builtin_prefetch((const void *)pk_plane(gate, r0, col + 16), 0, 3);
+          __builtin_prefetch((const void *)pk_plane(up, r0, col + 16 + {ucol}), 0, 3);
+        }}
+        const F4 g0 = pk_dq4(pk_plane(gate, r0 + 0, col), gs[r0 + 0], gw + col);
+        const F4 g1 = pk_dq4(pk_plane(gate, r0 + 1, col), gs[r0 + 1], gw + col);
+        const F4 g2 = pk_dq4(pk_plane(gate, r0 + 2, col), gs[r0 + 2], gw + col);
+        const F4 g3 = pk_dq4(pk_plane(gate, r0 + 3, col), gs[r0 + 3], gw + col);
+        const F4 u0 = pk_dq4(pk_plane(up, r0 + 0, colu), us[r0 + 0], uw + colu);
+        const F4 u1 = pk_dq4(pk_plane(up, r0 + 1, colu), us[r0 + 1], uw + colu);
+        const F4 u2 = pk_dq4(pk_plane(up, r0 + 2, colu), us[r0 + 2], uw + colu);
+        const F4 u3 = pk_dq4(pk_plane(up, r0 + 3, colu), us[r0 + 3], uw + colu);
+        F4 v0, v1, v2, v3;
+        ft_act4_batch(g0, u0, g1, u1, g2, u2, g3, u3, &v0, &v1, &v2, &v3);
+        *(F4 *)(vals + 0 * {total} + c) = v0; *(F4 *)(vals + 1 * {total} + c) = v1;
+        *(F4 *)(vals + 2 * {total} + c) = v2; *(F4 *)(vals + 3 * {total} + c) = v3;
+        const F4 a0 = v0 >= zero ? v0 : zero - v0, a1 = v1 >= zero ? v1 : zero - v1;
+        const F4 a2 = v2 >= zero ? v2 : zero - v2, a3 = v3 >= zero ? v3 : zero - v3;
+        /* The group boundary is the same column for every lane, so one branch selects the maxima. */
+        if (c < {dep0}) {{
+          mx00 = a0 > mx00 ? a0 : mx00; mx01 = a1 > mx01 ? a1 : mx01;
+          mx02 = a2 > mx02 ? a2 : mx02; mx03 = a3 > mx03 ? a3 : mx03;
+        }} else {{
+          mx10 = a0 > mx10 ? a0 : mx10; mx11 = a1 > mx11 ? a1 : mx11;
+          mx12 = a2 > mx12 ? a2 : mx12; mx13 = a3 > mx13 ? a3 : mx13;
+        }}
+      }}
+      F4 mxv0[4] = {{mx00, mx01, mx02, mx03}}, mxv1[4] = {{mx10, mx11, mx12, mx13}};
+      for (int lane = 0; lane < 4; lane++) {{
+        float m = mxv0[lane][0];
+        for (int j = 1; j < 4; j++) if (mxv0[lane][j] > m) m = mxv0[lane][j];
+        float sc = m / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+        hdr0[r0 + lane] = sc;
+        const F4 inv = (F4)(1.0f / sc);
+        signed char *dst = codes0 + (long)(r0 + lane) * {dep0};
+        for (int c = 0; c < {dep0}; c += 4) {{
+          const F4 v = *(const F4 *)(vals + (long)lane * {total} + c) * inv;
+          I4 q = rk_cvtns(v);
+          q = q > (I4)127 ? (I4)127 : q;
+          q = q < (I4)-127 ? (I4)-127 : q;
+          const U4V packed = __builtin_convertvector(q, U4V);
+          *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+        }}
+        m = mxv1[lane][0];
+        for (int j = 1; j < 4; j++) if (mxv1[lane][j] > m) m = mxv1[lane][j];
+        sc = m / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+        hdr1[r0 + lane] = sc;
+        const F4 inv1 = (F4)(1.0f / sc);
+        dst = codes1 + (long)(r0 + lane) * {dep1};
+        for (int c = {dep0}; c < {total}; c += 4) {{
+          const F4 v = *(const F4 *)(vals + (long)lane * {total} + c) * inv1;
+          I4 q = rk_cvtns(v);
+          q = q > (I4)127 ? (I4)127 : q;
+          q = q < (I4)-127 ? (I4)-127 : q;
+          const U4V packed = __builtin_convertvector(q, U4V);
+          *(unsigned *)(dst + (c - {dep0})) = *(const unsigned *)&packed;
+        }}
+        {dv}
+      }}
+    }}
+    for (int row = _main_end; row < ({hi}); row++) {{
+      const float ga = gs[row], ua = us[row];
+      float mx0 = 0.0f, mx1 = 0.0f;
+      for (int c = 0; c < {total}; c += 4) {{
+        const int col = {k0} + c, colu = col + {ucol};
+        F4 v = ft_act4(pk_dq4(pk_plane(gate, row, col), ga, gw + col),
+                       pk_dq4(pk_plane(up, row, colu), ua, uw + colu));
+        *(F4 *)(vals + c) = v;
+        for (int j = 0; j < 4; j++) {{
+          float q = v[j] < 0 ? -v[j] : v[j];
+          if (c + j < {dep0}) {{ if (q > mx0) mx0 = q; }} else {{ if (q > mx1) mx1 = q; }}
+        }}
+      }}
+      float sc = mx0 / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+      hdr0[row] = sc;
+      float inv = 1.0f / sc;
+      signed char *dst = codes0 + (long)row * {dep0};
+      for (int c = 0; c < {dep0}; c += 4) {{
+        I4 q = rk_cvtns(*(const F4 *)(vals + c) * (F4)inv);
+        q = q > (I4)127 ? (I4)127 : q;
+        q = q < (I4)-127 ? (I4)-127 : q;
+        const U4V packed = __builtin_convertvector(q, U4V);
+        *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+      }}
+      sc = mx1 / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+      hdr1[row] = sc;
+      inv = 1.0f / sc;
+      dst = codes1 + (long)row * {dep1};
+      for (int c = {dep0}; c < {total}; c += 4) {{
+        I4 q = rk_cvtns(*(const F4 *)(vals + c) * (F4)inv);
+        q = q > (I4)127 ? (I4)127 : q;
+        q = q < (I4)-127 ? (I4)-127 : q;
+        const U4V packed = __builtin_convertvector(q, U4V);
+        *(unsigned *)(dst + (c - {dep0})) = *(const unsigned *)&packed;
+      }}
+    }}
+  }}"""
