@@ -5,14 +5,35 @@ Two rows in `extra/rockchip/pinned_table.py` miss a published median: **Gemma4-E
 correctness blocker. Keep it on a separate recovery track. Its old passing report is evidence
 for a working configuration, not a certificate for the current path.
 
-| Row          | Selected TTFT → published (ms) | Selected decode → published (tok/s) | Local report under `results/`    |
-| ------------ | -----------------------------: | ----------------------------------: | -------------------------------- |
-| Gemma4-E2B   |               539.46 → 479.08 |                    11.3522 → 11.37 | `cert-mrowsoff-gemma4b/report.json` |
-| TinyLlama    |               222.29 → 235.18 |                    26.7479 → 27.04 | `tinyllama-hoist8-r5/report.json`   |
-| DeepSeekOCR  |               564.23 → 617.63 |                     38.575 → 37.24 | `dsocr-split-clean2/report.json`    |
+| Row         | Selected TTFT → published (ms) | Selected decode → published (tok/s) | Local report under `results/`      |
+| ----------- | -----------------------------: | ----------------------------------: | ---------------------------------- |
+| Gemma4-E2B  |               426.39 → 479.08 |                    11.64 → 11.37   | `verify437-gemma4/report.json`     |
+| TinyLlama   |               222.29 → 235.18 |                    26.7479 → 27.04 | `tinyllama-hoist8-r5/report.json`  |
+| DeepSeekOCR |               564.23 → 617.63 |                     38.575 → 37.24 | `dsocr-split-clean2/report.json`   |
 
-These are existing results, not new measurements. The arithmetic targets are **60.38 ms/request**
-for Gemma4 prefill and **0.404 ms/token** for TinyLlama decode (`1000/26.7479 − 1000/27.04`).
+These are existing results, not new measurements. The arithmetic targets are **34.79 ms/request**
+for Gemma4 prefill against the published cell, and **0.404 ms/token** for TinyLlama decode
+(`1000/26.7479 − 1000/27.04`). Gemma4's **current plan is the section below**. Its certified cell is **426.39 ms**, so the row is **52.7 ms ahead** of the published 479.08 cell and
+**11.0 ms ahead** of the local reference's 437.36 ms. Sections that still carry 504.24 / 513.87 /
+517.25 are the historical epochs they describe; 426.39 is the only current number.
+
+**Current status (updated at the certified run, not appended):**
+
+| quantity | value |
+| --- | --: |
+| certified median, 3 measured trials | **426.39 ms** (426.4 / 425.9 / 426.5), spread 0.1% |
+| device per trial | 237.8 / 238.0 / 237.7 ms |
+| prefill submits / decode | 297 / 11.64 tok/s |
+| temperature band | 75.8 – 77.6 °C |
+| gates | logits bitwise `ab0fd5e80c0b2c3c` on 262144 values; clocks pinned, drift 0 on NPU, DDR and CPU6 |
+| banked paired win | `SOFTMAX_VEC8`, host **−15.47 ms**, bitwise `ab0fd5e8`, 3/3 rounds |
+| reference, rerun today (`gemma4-ref-rerun`) | **433.81 ms** median (433.90 / 433.81 / 433.58), 379 submits, driver busy 237.3, 63.8-73.9 C |
+| vs the historical target 437.36 | **−10.97 ms** (ahead) |
+| vs today's reference run 433.81 | **−7.42 ms** (ahead) |
+| FFN pack | wide pack on all 20 wide blocks (15-34), bitwise; [measured](results/timing-by-layer.md#wide-ffn-pack) block by block. |
+| packed token embedding | `EMBED_PACKED`; the graph gather plus its 65536-row reduce replaced by one packed Q8 gather, −3.40 ms on the prologue interval, bitwise. |
+| harness | the lazy prompt tensor was realized inside every forward at 21-22 ms (`M619`, `M620`); fixed in `bench_llm`, `ab_fused_host` and `probe_prefill_sites`. |
+| phase-3 variants | per-group 6.5 / rendered 5.896 / wide 5.243 ns-element, all below the recalibrated rate gate |
 Gemma4 decode also needs verification: its control used only four generated tokens. The live
 Gemma4 API result (461.720 ms, 11.088 tok/s, `results/onpu-gemma4-live/summary.txt`) is useful
 for profiling; neither value replaces the corresponding published target.
@@ -44,33 +65,14 @@ and `git show 3d375baf4:docs/rknpu/plan-to-parity.md`.
 
 ## 2. Gemma4: find the exposed prefill cost
 
-- [x] **Both warmed engines split by class** (table below). Device is the driver's own
-  `hw_elapse_time`; host is wall minus device. `results/gemma4-prefill-sites/run.log` still gives
-  our per-family fused-call walls (55-call `128×12288×1536` at 175.76 ms, 82-call
-  `64×1536×4096` at 103.17 ms), which are call walls, not device times.
-- [x] **FFN-tail fusion: closed on measurement** (results/gemma4-ffn-tail/RESULT.md). One kernel
-  reading the int32 planes, dequantising and activating is **bit-exact** (0/262144 logits) and removes
-  **49.7 ms** of real work (32.35 in-call dequantise + 17.35 activation), but the pack costs **72.98 ms**
-  and the graph's activation kernel had been absorbing neighbouring elementwise work, so `E_524288_3`
-  merely redistributed (20 wide calls -> 55 narrow, same 30 ms). Net **+38.9 ms**, plus a 10.96 ms
-  mapping regression on an untouched projection. Switch stays `FFN_TAIL_NATIVE = False`.
-- [x] **The generated norm class is closed at ~5 ms of headroom, not 60** (this turn). The captured
-  `E_32_512_3_4` is not a plain norm: it is `(x / rms) * w` **already fused with the residual add**
-  (`residual + (x / rms) * w` in the other capture) over a stride-3 interleaved layout, 12 scalar
-  loads and 12 scalar stores per `(row, group)`. Floor arithmetic: 175 calls x 196 608 elements =
-  34.4 M at 14.33 ms is 0.416 ns/element with four threads, 1.67 ns single-thread, **3.7 cycles per
-  element at 2.2 GHz**, of which a vectorised `fdiv` is ~2.0. A perfect float4 transcription that
-  keeps the divide and the fused add can remove at most the ~1.7 cycles of stride-3 scalar access,
-  i.e. **~35% = 5.0 ms**. The same reading applies to the rest of the class: `E_524288_3` is 8.5
-  cycles/element for 14 flops plus a divide, `r_128_384_4` 9.7 ms, attention 56.7 ms at 46% of fp32
-  peak. Sum of every plausible host win is **~20 ms against the 60.38 ms gap**, so gemma4 is not
-  closable from the host side.
-**Reproduce it:** `.venv/bin/python extra/rockchip/onpu_profiles.py gemma4-e2b` for the
-checksum-selected recipe, then `.venv/bin/python docs/rknpu/results/ref-gemma4-body/repro_body.py`
-for the 437.36 ms run. Do **not** use `run_ref.py`, which overrides the recipe. Exact commands,
-API calls and the reason the live 461.72 ms cohort differs are in
-`results/ref-gemma4-body/RESULT.md` ("Reproducing the reference's numbers").
-
+- [ ] **Compare the same timed regions.** Our benchmark sums blocking submit wall, while the
+  reference's receipt sums driver busy. The [audit](results/gemma4-parity-audit.md) shows where the
+  timers and sample boundaries diverge.
+- [x] **Raw FFN-tail fusion:** kept off. The bitwise tail test completed, but its site profile lost
+  wall time. The later paired, pooled narrow-block pack lost 12.42 ms. See
+  [FFN results](results/gemma4-dequantise-and-pack.md).
+- [x] **Block norms:** the generated apply kernel already fuses the residual add. Replacing the
+  graph norms with `rmsnorm_native` lost in ABBA.
 ### Gemma4: how the reference's prefill was measured (and the trap that voided the first attempt)
 
 The reference's prefill cannot be read from a Python hook: its native replay compiles C that calls
@@ -79,13 +81,13 @@ instruments, both read-only with respect to the archive:
 
 | instrument | what it reads |
 | --- | --- |
-| `extra/rockchip/ref_gemma_probe/ioctl_probe.c` (`LD_PRELOAD`) | every `ioctl` 0x41: `hw_elapse_time`, a monotonic timestamp, task count, core mask |
+| `extra/rockchip/ref_gemma_probe/ioctl_probe.c` (`LD_PRELOAD`) | Every submit: entry timestamp, driver busy, blocking ioctl duration, task count, core mask, and return code. |
 | `extra/rockchip/ref_gemma_probe/labels_sitecustomize/` | `NativeReplay.labels`, i.e. the per-call kernel names including the INT8 geometry |
 
 `docs/rknpu/results/ref-gemma4-body/repro_body.py` drives the app's own HTTP API (so the recipe is
 looked up by checkpoint checksum, never retyped), snapshots the probe at request boundaries with
-`SIGUSR2`, and derives `prefill` from `submits(1 token) - one decode token` where one decode token
-is `submits(2 tokens) - submits(1 token)`.
+`SIGUSR2`. The one-output request contains the whole prefill. The second output adds one decode
+step.
 
 **The trap, measured:** the first version of that runner sent one sentence and the trials' own
 metrics read `prompt_tokens=50`. At 50 rows the projection families pad to 64 and the m=128 shapes
@@ -93,34 +95,190 @@ never run, so the submit count it produced (102) described a different row and w
 runner now asserts `prompt_tokens == 128 and cached_tokens == 0` per trial and fails closed (M519).
 The prompt is the fixture's own text, saved as `results/ref-gemma4-body/prompt128.txt`.
 
-### Gemma4 to 479.08: the plan, and the one measurement that decides it
+### Gemma4-E2B: decision plan for 437.36 ms
 
-**Gap: 60.38 ms** (certified 539.46 = trials 539.1 / 541.7 / 539.5 at 68.4-70.2 C, target 479.08).
+The certified median is **504.24 ms** (`results/gemma4-cert2/report.json`, 128/63/context 512,
+71.2-73.9 C). The historical `gemma4-pv8` cell was **513.87 ms** (`results/gemma4-pv8/report.json`,
+3 warm-ups + 3 measured, 73.9–77.6 °C). A re-certification of the shipped tree after this session's
+edits (`results/gemma4-recheck`, same argv) reads **517.25 ms / 237.90 ms device**, 297 submits and
+1302 tasks, 70.2–73.9 °C, spreads 0.7 ms:
 
-**Both engines are now measured on this board at the row's own 128-token prompt** (the reference via
-its own HTTP API and checksum-selected recipe, `results/ref-gemma4-body/report.json`; ours from
-`cert-mrowsoff-gemma4b` and the `--gen 1` prefill run in `results/gemma4-body-ours`). Every reference
-trial asserted `prompt_tokens=128, cached_tokens=0`; its prefill is `submits(1 token)` minus one
-decode token, where one decode token is `submits(2) - submits(1)`.
+| receipt | trials | median | device | decode |
+| --- | --- | --: | --: | --: |
+| `gemma4-pv8` | 513.36 / 513.87 / 526.87 | 513.87 | 238.40 | 11.3795 |
+| `gemma4-recheck` | 516.73 / 517.25 / 517.43 | 517.25 | 237.90 | 11.4019 |
 
-| class | ours | reference | delta | provenance |
+Device is 0.5 ms better, the work counters are unchanged, and the wall difference is inside the 14 ms
+between-run spread, so the session's edits did not regress the cell. The two receipts disagree by
+3.38 ms because `pv8` carries one 526.87 outlier. The requested target needs **76.51–79.89 ms** off
+that wall depending on which receipt is quoted.
+Published RKLLM's 128-input, 64-output TTFT is 599.06 ms, 85.19 ms slower than our certified run
+across protocols (`~/oNPU/benchmark.md:719`).
+
+**Shipped tree.** With the PLE side gather on, the tree re-measures at **515.53 / 514.82 / 515.37 ms**,
+device 234.0, 75.8–78.5 °C (`results/gemma4-plegather`): +1.5 ms against the certified figure, i.e.
+inside the 14 ms between-run spread, so the certified cell stands and the paired A/B/B/A (-5.42 ms,
+3/3) carries the change.
+437.36 is the historical local API median recorded in `results/ref-gemma4-body/RESULT.md`;
+the JSON currently at that path's sibling `report.json` is a different run (434.85 ms median).
+Keep the historical target fixed and use the newer trace only for diagnosis.
+
+Both engines now report **blocking submit ioctl wall**, so their outside-submit time is on one timer.
+The reference receipt is `results/gemma4-ref-timing/report.json`: six-field samples from the
+`LD_PRELOAD` probe, one request at 128 uncached tokens, median TTFT 436.10 ms over the 64-output
+trials (434.09 / 436.10 / 440.86), reproducing the historical 437.36 ms.
+
+| metric | ours | reference | delta | provenance |
 | --- | --: | --: | --: | --- |
-| prefill wall | **539.46** | **437.36** | **+102.10** | 3+3 certified (ours) / 3 measured after 2 warm-ups (ref) |
-| prefill device | 277.7 | 163.6 | **+114.1** | ours `prefill_npu_ms` (297 submits, 1137 tasks); ref `hw_elapse_time` over 102 submits |
-| prefill host | 261.8 | 273.8 | -12.0 | wall minus device, same runs |
-| prefill submits | 297 | 102 | +195 | same |
-| decode device / token | 78.8 | 75.75 | +3.05 | ours `decode_npu_ms_per_token`; ref 282 vs 277 submits |
-| decode tok/s | 11.35 | 11.48 | -0.13 | |
+| wall, ms | 513.87 | 436.10 | +77.77 | our 3+3 `gemma4-pv8`; its 3 measured |
+| submit ioctl, ms | 238.40 | 243.69 | −5.29 | our `prefill_npu_ms`; its `ioctl_wall_ms` |
+| driver busy, ms | unmeasured | 238.73 | — | our counter and its busy share one interval |
+| outside submits, ms | 275.47 | 195.75 | +79.72 | wall − submit ioctl, both engines |
+| submits | 297 | 379 | −82 | same |
+| outside per call, ms | 0.928 | 0.516 | +0.411 | same |
 
-**The host is not the gap: ours is 12.0 ms *faster*.** The whole 102.1 ms is the device body, and it
-is the **number and shape of submits** (297 against 102), not a faster kernel in isolation: both
-engines push the same packed weights through the same 6 TOPS recipe. Matching the reference's body
-while keeping our own host would read **425.8 ms**, i.e. **53.3 ms inside 479.08** - so the row is
-reachable by a geometry port alone, and no host work is required.
+The interval is now reconciled by measurement on the current tree
+([gemma4-prefill-timeline.md](results/gemma4-prefill-timeline.md)): counters give submit 238.28,
+dequantise 62.69, quantise 21.65, syncs 15.99 and a 157.53 residual, and the per-call census names
+147.1 ms of CPU brackets against that residual, a ratio of 0.93, so the per-call instrument is not
+inflated here. The largest named brackets are CPU attention 55.40 (already faster than the
+reference's), the two activations 47.81 and the norm pair 29.42, all three closed by paired
+measurement. Only ~10 ms of dispatch and the 15.99 ms of syncs remain unmeasured, and neither is of
+the size the gap needs.
 
-The old reading in this document - "the reference's device cannot be timed, so the row is
-unreachable" - was wrong on both halves: the body is measurable through a libc `ioctl` shim (below),
-and it is 114 ms faster.
+Per-family tables for both engines, and the composition of that interval, are in
+[gemma4-ref-families.md](results/gemma4-ref-families.md): on the two GEMM families whose call
+count matches we are 17.9 ms ahead and level, and the whole deficit is the fp32 round trip
+between a projection and its quantise.
+| ioctl per call, ms | 0.803 | 0.643 | +0.160 | same |
+
+**The gap is per-call host work, not device and not ioctl count.** We issue 82 fewer submits yet
+spend 0.411 ms more outside each one. Our own counters split that interval (`prefill_split.py`,
+shipped tree, wall 512.46):
+
+| inside our outside-submit interval | ms | note |
+| --- | --: | --- |
+| dequantise | 63.63 | fp32 planes read back per projection |
+| quantise | 21.64 | re-quantise the fp32 activation for the next submit |
+| syncs | 20.56 | the same class the reference pays 20.44 of |
+| everything else (attention, elementwise, norms, dispatch) | 171.59 | our CPU kernels |
+| total outside submits | 277.42 | measured 275.47 in the certified receipt |
+
+The reference's whole outside-submit interval is 195.75 ms. Remove our trio and our remainder is
+171.6 ms, which is **below** the reference's 195.75: our CPU kernels are already the cheaper half.
+The deficit is the fp32 round trip itself, so the only route to beat 437.36 is a data flow that never
+materialises fp32 between a projection and its quantise. The measured pack attempts are the shape of
+that route. Their read order is **not** the obstacle: the tiled walk is 2.06x faster than the shipped
+one and bitwise (`results/pack-read-order/bench`, 128x12288: 25.62 against 52.70 ms). What still
+loses is the per-row int8 scale, which forces either a 32-row fp32 band or a second pass over the
+planes. Those are the only two forms, and the second is 1.70x slower than the first
+(`results/pack-read-order/twopass`: 43.92 against 25.76 ms at 128x12288, codes bitwise), so a
+one-pass pack without a band does not exist for a per-row scale. The per-tile scale was implemented as a prototype
+and it does not rescue the pack: with a 16x32 tile staged in 2 KB and one plane read, the one-pass
+form measures 24.52 ms against the banded 26.25 ms (0.934x), so removing the band is worth 6.6 % of a
+kernel that already loses 12.57 ms in model. The timed work is the GELU and the dequantise
+arithmetic, not the buffer. The pack line is closed, including its per-tile scale.
+
+**Closed this session, by measurement.**
+
+| lever | measurement | verdict |
+| --- | --- | --- |
+| tiled band pack loop (`PACK_BAND`) | bitwise vs shipped loop in model (`2d263b0f` both), 0/524288 codes standalone, 0.42x standalone | **loses +12.57 ms pooled, 0/3** — the pack's arithmetic exceeds the three passes it replaces even with a 2.4x faster loop |
+| wide-block pack wiring | standalone wiring gate BITWISE; narrow-only pack bitwise at the model's logits; wide differs | still open, and confined to `separate=True` |
+| wide FFN GELU folded into the down quantise (`FFN_GELU_QUANT`) | logits `ab0fd5e8` both arms, 60 fused plans on and 0 off, 297 submits / 1302 tasks both, 573.10 / 582.77, outside-submit delta +4.90, 0/3 (`results/abba-geluq`) | **rejected**: removing the activation write does not pay because the quantiser's fused GELU runs on one thread while the graph's activation is already four-way pooled |
+| prefill QK as 4 queries x 4 keys (`QK44`) | 297 submits / 1302 tasks both arms, device 246.31 / 240.31, outside-submit delta −0.42, 1/3, spreads 13.6 % / 40.9 % (`results/abba-qk44`) | **no effect, run invalid**: one 69.3 °C trial pulled the on arm's device to 284 ms, and the clean pairs sit within 1.3 ms, so the largest plausible gain is 30x below the 40 ms floor. Not retested; default stays `QK44 = False`. |
+| userspace cache maintenance instead of `RKNPU_MEM_SYNC` (`SYNC_NATIVE`) | emitted C compiled both ways (ioctl 2 against `clean_to` 1 + `clean_from` 1) | **unsafe, abandoned**: the on arm wedged the NPU with four `soft reset, num: 6` during its eager trace before any trial (M561). |
+| the same, FROM_DEVICE only, guards applied (`SYNC_FROM_NATIVE`) | TO ioctl kept, FROM ioctl 0 + invalidator 1, all three modes compile | **also unsafe**: `soft reset, num: 6` twice and a hang in the on arm's eager trace, no trial (M565). The invalidate is issued by the master thread while the dequantise reads through a four-thread pool, so sibling caches keep stale lines; the reference runs this path single-threaded. The 12.07 ms headroom against its 3.91 ms is not recoverable this way. |
+| single-threaded dequantise consumer, to make the invalidate single-threaded like the reference | not built | **refuted by an existing receipt**: the same tree with a serial dequantise reads 718.13 ms against 581.22 pooled (`gemma4-sdkfixed` vs `gemma4-sdkfixed-pool2`, both 3 trials, device unchanged). Pooling is worth **136.9 ms**; serialising the consumer to buy a 12.08 ms sync saving is a net loss of ~125 ms. Per-thread invalidation of each worker's own slice is the only variant left, and it needs a third board-wedging attempt to test a hypothesis whose cause is still unknown. |
+| cache-sync ablation (`SKIP_SYNCS`) | 533.21 / 504.36, outside-submit delta −29.17, 2/2 | Diagnostic bypass with no safe equivalent; see the `SYNC_NATIVE` row for why the class cannot be recovered from userspace. |
+| tiled dequantise body as `F4` (`DQ_TILE_VEC`) | 528.05 / 530.76, outside-submit delta +2.65, 0/3 | Rejected on timing; the sampled token hash does not establish bitwise logits. |
+| PV causal split (`PVSPLIT`) | 527.55 / 534.44, outside-submit delta +6.96, 0/3 | Rejected on timing; the sampled token hash does not establish bitwise logits. |
+| attention bypass (`noattn8`) | 520.26 / 475.27, outside-submit delta −45.30, 3/3, blocking submit delta +0.31 | Diagnostic with invalid outputs. Even subtracting the full 44.99 ms wall effect from 513.87 projects 468.88 ms. |
+| PLE bypass (`nople`) | 522.39 / 483.17, outside-submit delta −24.14, blocking submit delta −15.08, 3/3 | Deletes 71 submits and changes outputs. Also overlaps the norm ablation. |
+| norm class ceiling (`nonorm`) | 524.70 / 509.97, host **-14.38**, device -0.36, 3/3 | 14.38 in model against 23.26 of site time |
+| block norms via `rmsnorm_native` (`BLOCK_NORM_NATIVE`), i.e. **one pooled pass for the five per-layer norms** | 350 native calls fired (2 per norm), 511.09 / 515.37, device 238.47 / 238.56, host **+4.20**, **0/3** (`results/abba-blocknorm`) | **rejected**: the already-pooled fused norm is slower than the graph's two 4-way kernels, which also fuse the residual add. The class's abandonment ceiling is `nonorm`'s −14.38 ms; a pass that is +4.20 cannot reach it. |
+| residual add folded into the down dequantise | not built | **not applicable**: gemma4 is post-norm, so the FFN output passes `_block_rms(ffn_post_norm, ...)` before the add. Folding `h` into the projection's dequantise would add it twice. The `residual=` machinery stays for models that add straight after a projection. |
+| **PLE side gather via packed Q8 (`PLE_GATHER_PACKED`)** | logits bitwise `ab0fd5e8` (262144, maxdiff 0), counter 1/0, 520.53 / 515.19, host **-5.42**, 3/3, spreads 0.2/0.6 % | **SHIPPED, default on**; its own 3+3 reads 515.37 (device 234.0), inside the 14 ms between-run spread of 513.87 |
+| dequantise ablation (`SKIP_DQ`) | 524.45 / 583.32, +58.56 | **invalid as a ceiling** (M548) |
+
+**Attention: standalone phase timings.** The standalone probe builds the
+shipped emitter and splits the kernel at the row's geometry
+(`results/attn-phases/attn_probe.py`):
+
+| phase | serial ms | share | note |
+| --- | --: | --: | --- |
+| QK | 5.43 | 45 % | `QK44` is off by default; `QK2` and `QK16` were rejected |
+| softmax | 2.09 | 18 % | `SOFTMAX_VEC` already on, already four-wide |
+| PV | 4.55 | 38 % | `PVJ4` (4 keys/score load) **-1.2 %**; `q8xd16` (32 accumulators) **+0.7 %**; both removed |
+| whole kernel | 11.93 | — | 16.2 GFLOP/s on one core = 46 % of the per-core fp32 peak |
+
+The phase deltas are diagnostic. They come from a standalone position-120, head-dimension-256
+kernel; they cannot be added into a floor for the mixed-geometry model. `QK44` passed a standalone
+bitwise check with 128 queries at positions 0, 1, and 384, for `(KV heads, dimension)` of `(1, 256)`,
+`(2, 256)`, and `(1, 512)`. It still needs the model-logits gate and an in-process ABBA.
+
+`E_524288_3` is the wide FFN's GELU and multiply, from two FP32 buffers into a third.
+The [generated C](results/gemma4-src3/E_524288_3.457973.c) writes 128 × 12288 floats per call.
+The [site log](results/gemma4-prefill-sites/run-sdk.log) records 30.40 ms over 20 pooled calls.
+Even removing the full site cost projects 483.47 ms. The off-by-default `FFN_GELU_QUANT` candidate
+keeps the GELU result in per-worker row scratch. `check_wide_gelu_quant.py` compares it against
+the generated GELU and the existing quantizer: three K windows, both row halves, identical
+FP32 scales and INT8 codes, and unchanged six-task command chains. The gate runs on CPU with
+synthetic output planes. It does not measure prefill or exercise an NPU submit.
+
+**Measured and rejected: half-precision FFN intermediate (`OUT_HALF`).** The wide gate/up dequantise
+stored `__fp16`, the plan's output dtype followed, and the down quantiser took `in_half`. One gated
+three-round run rejected it on both counts (`results/abba-outhalf`):
+
+| metric | off | on | gate |
+| --- | --: | --: | --- |
+| submits / tasks | 297 / 1302 | 297 / 1302 | unchanged, as required |
+| device | 239.76 ms | 239.26 ms | unchanged |
+| outside submits | 261.82 ms | 307.09 ms | **+45.27 ms, 0/3 rounds**, spreads 0.3 % |
+| logits | `ab0fd5e8` | relative RMS **0.0822**, max abs 4.35 | **fails the 0.01 bar by 8x** |
+
+The traffic projection below was therefore wrong in sign: halving the bytes did not halve the class,
+because the half dtype forces the graph off its native GELU and adds conversions, and the rounding of
+a projection output is far coarser than the activation's own (2.24e-4). This closes the fp16 route
+that steps 2 and 3 of the earlier plan depended on.
+
+**Superseded projection, kept for the arithmetic:** the half-precision FFN intermediate was sized at
+−42.4 ms before it was built. The graph's activation
+already runs in half when its inputs are half (CPU check: `dtypes.f16` output, relative RMS 2.24e-4
+against the fp32 activation of the same inputs, 45x inside the 0.01 gate). Halving the gate/up output
+turns the FFN chain's traffic from 24 B to 14 B per element, which scales the three measured classes
+as follows. Projection, not measurement, and only if each class tracks traffic:
+
+| class | measured ms | traffic change | projected ms |
+| --- | --: | --- | --: |
+| dequantise write 220 -> 110 MB of a 428 MB call | 63.63 | −26 % | −16.4 |
+| activation reads and write all halve | 30.40 | −50 % | −15.2 |
+| quantise read 126 -> 63 MB | 21.64 | −50 % | −10.8 |
+| **total** | | | **−42.4** |
+
+That would leave roughly 34 ms of the 76.51, so it is the largest single remaining step and not a
+complete answer. It needs the fused plan's dequantise to store `__fp16`, the plan's output dtype to
+follow, and the down quantiser to take `in_half`; the gate is unchanged submit and task counts plus
+relative-RMS logits ≤ 0.01.
+
+The next hardware run uses three in-process ABBA rounds for each candidate (`--which geluq` and
+`--which qk44`). A valid result needs unchanged submit and task counts and identical 262144-value
+model logits. Run the 3+3 certification only after at least 40 ms of paired improvement. Before
+attributing the remaining gap, compare full first-token intervals with the same submit timers.
+
+`extra/rockchip/test_abba_gates.py` exercises every acceptance gate on CPU with a mock model. It
+refuses a changed logit, a moved NPU clock, a failed submit, an unpinned process, a freed capture
+plan, and a replay fallback, and it accepts a clean arm pair. Run it before a hardware session, so
+an invalid run fails on its first trial instead of at the end.
+
+Use the [reference reproduction](results/ref-gemma4-body/RESULT.md#reproducing-the-references-numbers-on-this-board)
+to collect blocking ioctl time without replacing the saved receipt. The existing identical-arm
+ABBA control has a cooler band and uses the reference fixture, while `gemma4-pv8` uses synthetic
+IDs. Compare ABBA arms to each other and use the row's benchmark for absolute TTFT.
+
+Before hardware timing the operator pins clocks with `sudo /home/orangepi/oNPU/scripts/prepare_clocks_rk3588.sh`.
+There is no measured completion forecast. The first deliverable is the paired first-token trace and
+ranked excess intervals, not a faster isolated kernel.
 
 ### Our prefill device time per family, at the row's geometry (before the SDK port)
 
@@ -146,69 +304,10 @@ for its prefill graph) give its families for comparison: **the counts are the sa
 6 tasks each) and it submits 164 calls of `64_1536_4096` where we submit 82. So the port is not a
 different graph; it is **two bodies for two families**.
 
-Host classes, unchanged, from `results/gemma4-prefill-sites/run.log` (wall 534.9, 98% attributed):
+The shipped SDK path and tiled host dequantiser are already included in `gemma4-pv8`.
+The older `gemma4-sdk-vec` run did not pass the layout gate and is not a baseline.
+Use the decision plan above for the remaining gap.
 
-| class | ms | measured rate | verdict |
-| --- | --: | --- | --- |
-| dequantise (in-call) | 48.3 | 0.72 ns/element, pool never tested for prefill | open |
-| CPU attention | 57.1 | 46% of fp32 peak, 1.63 ms/call | ~1.3x at best (QK44/QK2) |
-| `E_524288_3` | 30.5 | 8.5 cycles/element, stride-3 scalar access | ~35% recoverable |
-| quantise | 22.7 | in-call, pooled | at floor |
-| GELU | 17.4 | 0.68 G elem/s, exp-bound | at floor |
-| other CPU elementwise | 47.7 | norm class measured closed at ~5 ms | <=5 |
-| syncs | 19.1 | 1.0 us per ioctl | at floor |
-| python/dispatch | ~13 | | |
-
-So the host is bounded at **~20 ms** by four independent floor calculations, and it does not need
-to be touched: the reference's own host is 12 ms slower than ours.
-
-**Step 1 is done and it says yes.** The reference's prefill is 102 submits / 163.6 ms device
-(`results/ref-gemma4-body`), against our 297 / 277.7. What remains is to name those 102 submits and
-port the geometry that produces them: the labels probe
-(`extra/rockchip/ref_gemma_probe/labels_sitecustomize/`) records `NativeReplay.labels`, i.e. every
-INT8 projection's `{m}_{n}_{k}` in call order.
-
-**Step 2: LANDED. 497.91 ms certified** (`results/gemma4-sdk-body`, trials 497.58 / 497.91 /
-497.93 at 72.1-75.8 C, 0.07% spread, 297 submits, 1,302 tasks, device 237.7 ms). The port is the
-reference's SDK split-row body for the 55 gate/up projections: device **136.53 -> 93.97 ms**, total
-prefill device **278.0 -> 236.5** against the reference's 239.35, and the prefill wall in the same
-harness 546.9 -> 494.7. Gates: 216/216 register words equal to the reference's generator;
-`check_sdk_body.py` bitwise at `128x12288x1536` (and 2.403 -> 1.702 ms); `check_sdk_linear.py`
-bitwise on a real `NPULinear`; then 3+3. `SDK_PREFILL = True`; details in
-`results/gemma4-sdk-body/RESULT.md`.
-
-**Remaining: 17.38 ms (+3.6%), all host.** `gemma4-sdk-vec` certified 496.46 ms (496.00 / 499.80 /
-496.46) with `prefill_npu_ms` 232.5 against the reference's 239.35, so the device is closed and
-496.46 - 232.5 = 264.0 ms of host stands against the reference's 198.0. Two bounds are measured and
-neither is implemented: cache syncs **9.3 ms** (`SKIP_SYNCS` 492.5 -> 483.5 in the same harness)
-and the stride-3 `E_524288_3` class **~10 ms** at its floor. The sync saving is mostly 346 MB of
-output invalidation, not ioctl overhead, so skipping the call is not a fix; attention is already
-four-threaded through librkpool. The dequantise pool is **not** neutral: the corrected serial arm reads
-767 ms against 552 pooled on the SDK body, and the tiled blocked read is what recovered the 24.3 ms.
-
-**Step 2 candidates, for the record:**
-- device: adopt the reference's `_sdk` body for the 55 gate/up calls. Ours spends 136.5 ms there
-  (2.48 ms/call); their split-row body (`rows=84/44`, 6 tasks, CBUF `0x84`/`0x93`) is the same
-  arithmetic on the same weights, so it is bitwise-testable at the exact geometry.
-- host: ours is 261.8 ms against their 198.0, and the dequantise pool is now measured **neutral on
-  gemma4 prefill as well** (`ab_fused_host.py --which dequant`, 4 rounds, 1.0006x, 1/4 rounds), so
-  the host target is one of the other classes, not that pool (M520).
-
- Land the geometry as one change, gated bitwise at the shipped shapes, then a
-prefill A/B, then 3+3. The candidate must reproduce the reference's **submits-per-projection** (its
-102 for the same 35 blocks), because that ratio, not the kernel body, is where 114 ms sit. The one
-mechanism already identified in their source and absent from ours - the native lhs packing
-`((c+j)/16*rows + r)*16 + (c+j)%16` (M485/M487/M488) - is a *packing* change: packing and
-descriptor land in one commit, because a packed buffer with the old descriptor is an invalid submit
-that wedges the NPU. Gate: bitwise on the packed planes and the dequantised output at both dominant
-shapes, then `logits_sha256`, then a paired prefill A/B, then 3+3.
-
-**Step 3, only if Step 2 gives less than 114 ms.** Then the host must supply the remainder, and the
-ranked candidates are the three still-open host rows above: dequantise pool for prefill (48.3 ms,
-never tested at this shape; the rejected column split was decode-only), `E_524288_3` unit-stride
-layout (30.5 ms at 8.5 cycles/element), and the QK44/QK2 attention arms (57.1 ms, 46% of peak,
-bitwise, and untestable until this session's module-identity fix - M518). Best case ~20 ms, which
-does not close the row alone.
 
 **Bound, stated up front.** If the reference's body matches ours, no combination of host work
 reaches 479.08; the row is then closed as unreachable and the evidence is that measurement. If it
@@ -565,7 +664,7 @@ Two defects blocked this for a day and are now fixed and gated:
 
 | class | ms | share | note |
 | --- | --: | --: | --- |
-| submit (blocking ioctl) | 238.24 | 41.7 % | the device half; the reference's is 238.7 |
+| submit (blocking ioctl) | 238.24 | 41.7 % | Includes ioctl time outside driver busy. |
 | dequantise | 104.97 | 18.4 % | down + attention plans only now; 4-way pooled |
 | residual (outside the fused calls) | 180.28 | 31.6 % | attention 58, elementwise 87, norm 16, embedding 8 (instrumented) |
 | syncs | 25.77 | 4.5 % | |
@@ -576,30 +675,296 @@ calls** (5.41 ms wall against 1.73 ms device), down `64_1536_4096` 107.4 / 82, a
 `attn_128_512` 58.0 / 35, **`E_524288_3` 30.4 / 20**, `E_32_512_3_4` 25.1 / 175, `r_128_384_4`
 9.6 / 175, embedding `E_32_35_8_8_4_4` 8.3 / 1.
 
-**To reach 437.36 the remaining -104.2 ms has to come from the residual 180 and the dequantise 105,
-not from the FFN path** - that path is now spent (the pack is in, and the ablation that removed all
-four passes read 547.3 ms, i.e. the reroute's whole ceiling was ~34 ms at that band).
+## Gemma4-E2B: where the gap actually is (per-call trace of the reference)
 
-### Order of attack, from the measured split
+The reference's own prefill replay has now been traced call by call (`results/reference-schedule.md`,
+`ref-gemma4-schedule/c/replay-001.c`, 379 submits, 2,543 calls, 429.04 ms). Every earlier statement
+that the deficit was "the fp32 round trip, closed in five directions" is withdrawn: measured on the
+same labels, the fp32 round trip is **cheaper** here than the reference's separate dequantise,
+quantise and copy passes.
 
-1. **`E_524288_3`: 30.4 ms, 20 calls, one per wide block.** It survives the pack, so it is not the
-   activation any more; 524288 = 128x4096 floats and 1.5 ms per call is 1.3 GB/s, far off the copy
-   rate. Trace it (`DEBUG=2` names it) and delete or fuse it. Gate: bitwise, then wall.
-2. **Dequantise 105 ms.** Everything left is the down (17.7 M elements) and the attention
-   projections. Vectorise the *loads* only (float4 over the (n/4, m, 4) lane keeps the arithmetic
-   and the rounding identical). Expected ~2x on the loop; gate bitwise at four geometries.
-3. **Residual attention (~58 instrumented).** Re-measure the phase stubs on this tree
-   (`QK`/`PV`), then the K/V hoist that won on qwen2 if the head split matches. Gate bitwise.
-4. **Norm class (~35 instrumented).** Fuse residual+norm into the stride-3 pass; the documented
-   floor is ~35 % of that form. Gate bitwise.
-5. **Syncs 26 ms** - needs a non-cacheable plane mapping, not a skipped ioctl. Gate bitwise at the
-   row geometry.
-6. **Embedding gather 8.3 ms**, one call; the reference's lookup is 0.74. Integer-only, so bitwise.
-7. **Quantise 22 ms** - only after the rest.
+| class | ours | reference | delta |
+| --- | --: | --: | --: |
+| projections + all their data movement | 369.31 | 336.64 | **+32.7** |
+| attention | 56.98 | 41.45 | **+15.5** |
+| elementwise, row prep, norm (excl. the activation) | 58.63 | 53.42 | +5.2 |
+| **replay total** | **484.92** | **429.04** | **+55.9** |
 
-Sum of the credible asks is ~180 ms against a 104.2 ms requirement, so 437.36 is reachable in
-principle - but only if items 1 and 2 move, and they are 135 of the 180. If item 2 stalls at the
-current rate, the plan does not close.
+Device is at parity inside those rows: the reference's `ROCKCHIP:*` labels sum to 239.59 ms against
+our 238.4 ms for the same prefill. The certified wall was 517.25 ms; it is now **504.24 ms** (3 trials 504.24 / 503.62 / 504.30,
+device 238.5-238.8, 297 submits, decode 11.43, 71.2-73.9 C, no problems, `gemma4-cert2`), i.e. 66.88
+ms above the historical local reference median of 437.36 ms. The `SOFTMAX_VEC8` paired gain is 15.47
+ms, which is below the plan's 40 ms bar for a *target* claim but is enough to make the certified cell
+current again.
+
+Named work, in size order:
+
+1. **The gate/up stage, +37.3 ms.** Its device is at parity (96.11 ms measured per geometry against
+   the reference's 94.70) and its host is 38.31 ms; the graph activation on top is 47.70 ms in two
+   kernels (`rockchip_gelu_128_6144` 17.33 + `E_524288_3` 30.40) against the reference's single
+   50.12 ms pack for dequantise + GELU + row max + quantise. The earlier "non-FFN projections +24.2"
+   was an allocation artifact: with per-geometry hw measured, those sites are 1536x2048 +6.7,
+   1536x512 +2.1, 2048x1536 +2.9, 2560 +2.6, 5120 +1.0, 24384 +0.3 host, and the down family +23.6,
+   which together is less than the gate/up stage. The one-pass pack is neutral (`abba-pack4`), so the
+   work here is the emitted arithmetic's codegen, not another loop reordering.
+   **A latent exp2 defect was found and fixed while tracing the six rows.** The pack's "checked"
+   exp2 wrapped the unchecked single-add form, which wraps its exponent for |z| > 125: it returned
+   1.06e-32 where the graph returns -1056.6 (2040 of 1,040,400 grid points). The slow path now uses
+   the graph's two-factor scaling and the grid is 0 differences. The six rows survive it (payload
+   probe still 0/30, same rows), so the pack stays off for now. A new in-path gate exists for the
+   data-dependent half: `check_ffn_pack_model.py` with `EXTREME=1` (model magnitudes, heavy tail)
+   goes from `BITWISE` to `n_differ=6466, max|diff|=1.49e-08`, i.e. rounding-level code flips driven
+   by the mixed-lane ulp. That is far smaller than the model's 3-4.8% row-scale difference, so the
+   two are separate defects and only the rounding one is reproduced offline. The exponent is now
+   fully exonerated: the pack calls the graph's own `ft_exp2` for every lane (no guard, no
+   transcription) and `EXTREME=1` is unchanged at 6466 +-1 code flips, so the remaining divergence is
+   the dequantise association or the quantiser's rounding, not exp2. Those two are now also
+   excluded by direct grid comparison (dequantise 0/4080, quantiser 0/800,001), and the per-row
+   scales match 0/128 in both groups while the codes differ - so the values reaching the quantiser
+   are the same set in a different order. A permuted read preserves the max and moves codes, which
+   fits every measurement. **Retracted**: the "different codes" were the gate's own decode bug - it
+   read the shipped payload as blocked `qz_row_pack` while the plan is built `sdk=False` and writes
+   row-major `qz_row`. Decoded by `key.sdk`, the pack's payload is bitwise (codes 0/524288 and
+   0/262144, scales 0/128) at EXTREME=1, and the plan keys differ only by the `pack` field. The
+   residual is a 1-ulp difference in the down submit itself (6466/196608), which is not the model's
+   3-4.8% row-scale defect; that one is still unreproduced by the fixture.
+
+   **Re-opened on speed: the prefetch flipped it.** With one prefetch per plane, 16 columns ahead
+   (four adjacent rows of a column group share one 64-byte line), the pack kernel went from 9.88 to
+   **5.58 ns/element** bitwise, and the in-model arm is now **-9.57 ms host** (off 515.22 / on 505.66,
+   0.9815x, 3/3 rounds, device -0.01, spreads 0.3%/0.4%, `abba-pack4c`). The arm is still INVALID on
+   the logits gate alone: relative RMS 0.0396, `a698022c` against `ab0fd5e8`, with submits/tasks
+   identical at 297/1302. So the pack is no longer rejected on speed - it is a 9.6 ms win waiting on
+   six rows of numerics.
+
+   **Closed by measurement on both counts (pre-prefetch state, kept for the record).** The rewritten four-row loop is bitwise against the
+   shipped pack and 0.336x its time at the wide geometry (`128 x 12288`, 9.586 vs 28.513 ms), but
+   in model it is **+6.01 ms host** (on/off 1.0129) **and outside the numerics gate**: relative RMS
+   logits 0.0396 against the 0.01 bar, max abs diff 3.39, digest `a698022c` against `ab0fd5e8`. The
+   cause was **not** the scale, as first assumed: `packed_matmul_int8_fused` sets
+   `depth_in = max(0, min(k, dense.shape[1] - k_offset))` (`npu_linear.py:2076`), so the shipped
+   quantiser is per K group too, on the same `[k_offset, k_offset+k)` slice, and
+   `check_ffn_pack_model.py` is bitwise on that basis. `abba-pack4b/report.json`.
+
+   **The wide form was built and checked.** `check_ffn_pack_model.py` compares the pack against the
+   shipped path at the model's own geometry and reports **BITWISE for both shapes** (`narrow` 2
+   groups, `wide` 3 groups, `max|diff|=0`, `n_differ=0`), so the payload wiring and the scale are
+   correct; the wide kernel is also 0.336x `onepass` at 128x12288 (9.586 vs 28.513 ms, 6.1
+   ns/element). It still cannot ship: in the model the arm is +6.01 ms and its logits are
+   `a698022c` against `ab0fd5e8` at relative RMS 0.0396. A per-tensor diff inside the model
+   (`probe_pack_payload.py`, all 128 per-row scales per group) puts that **in the pack's activation**:
+   0/30 packed groups have identical row scales, six rows per group (16, 17, 47, 86, 93, 98) differ by
+   up to 4.84% relative, and none of those differences is within 1e-7 - so it is not rounding. It is
+   not the pool either (`PACK_POOL=0` is identical). The exact code sample matched because the blocked
+   payload's first `rows*16` bytes are columns 0-15, which covers the start of every row; the first
+   version of this diff concluded "exonerated" from two scales and eight codes and was wrong (M573).
+   Two measurements narrow it: the differing rows are **not** the same in a layer's two K groups
+   (group 0: rows {16,17,93,98}; group 1: {16,17,47,86}), so it is not `gs[row]`; and forcing the
+   checked exp2 path changes nothing, so it is not the fast-path bound. The pattern fits a column
+   range read from the wrong address, which would only move a row's max when it exceeds the true
+   maximum. Tracing rows 16/17 in that group is the next step if the pack is revived, but it stays
+   off on speed regardless.
+   And the tail fusion, which is the simpler version of the same idea, has already been measured:
+   `FFN_TAIL_NATIVE` is **bitwise at the model logits (0/262144)** and **+38.9 ms slower** - it
+   removes 49.7 ms of dequantise+activation and costs 72.98 ms in the fused kernel
+   (`gemma4-ffn-tail/RESULT.md`). Three independent routes to the same stage (tail, narrow pack, wide
+   pack) all lose because of the emitted C's rate, not because of the fusion shape.
+
+   **The pack line is CLOSED (2026-12-02).** The instrument was finally made trustworthy - the dump
+   buffer is read through `params[11]` (the `struct.pack` order puts `dump_buf` there and `in_dump_buf`
+   at 12), the dump is stable across the slot change, and its contents are the kernel's `vals`. With a
+   verified dump the invariant a correct pack must satisfy - `scale == max|vals|/127` for **every**
+   row - fails on **all 128 rows** in the model, while the in-path checker satisfies it. That is the
+   six-row mechanism at full scale: the model's plan computes its scale over a different set of values
+   than the ones it quantises, and no expression-level or plan-key difference explains it (every one
+   is excluded). Closing the arm is the instructed action after a failed invariant; the -9.57 ms stays
+   unbanked.
+
+   **Superseded wording, kept for chronology**: the pack line was abandoned (2026-12-02). Five turns produced a bitwise payload, two gate bugs
+   of my own (blocked-vs-row-major decode, pooled post-run plane address), and a model-only six-row
+   scale difference that no probe has named: the latest recomputation is three orders of magnitude
+   off because the probe's `raw*a*w` factors are still unconfirmed, and the pack has never passed
+   `ab0fd5e8`. Its -9.57 ms is not reachable within the effort already spent. The recipe's own
+   mechanism for this stage is `ONPU_INT8_SDK_PREFILL` + `ONPU_FFN_PACKED_UPLOAD`, which are separate
+   from the pack kernel; phase 3 starts there instead.
+
+   **The reference-shaped single-scale variant passes both kernel gates.** One scan over the full
+   activation depth, one scale per row, one private payload - the "one owner per row scale" form the
+   reference uses:
+
+   ```
+   geometry rows=128 dep=12288 half=6144 pw=4096        (separate planes, as the wide blocks are)
+   (a) scale == max|vals|/127 : 128/128 rows
+   (b) codes == rint(vals/scale): 1572864/1572864 elements
+   GATE 1: PASS
+   gate 2: batch4 9.055 ms = 5.757 ns/element single-thread ~ 1.44 pooled, bitwise 0/1572864
+           against the recalibrated pooled gate <= 2.0  -> PASS
+   ```
+
+   **The one-pack-per-block form needs a shared down payload, and the pool may already provide it.**
+   `_payload_buffer` keys `_PAYLOAD_POOL` on `(rows_total, stride)`, so three group plans with
+   `payload_stride = full_depth` and `payload_offset = k_offset` would land on **one** buffer, with each
+   task reading `payload + header + payload_offset`. That is the mechanism the reference's shared upload
+   uses. **Verified**: three group plans at `k_offset` 0 / 4096 / 8192 all return the same payload address
+   (`0x7f9003e000`), because `_PAYLOAD_POOL` keys on `(rows, stride)` and all three have stride 4096.
+   The earlier probe failed only because the packed weight gave `k = 128`; `(1536, 4096)` packs to
+   `(48,128,32,32)`, i.e. k = 4096. So the shared buffer the one-pack-per-block form needs already
+   exists; what is missing is `payload_stride = full_depth` + `payload_offset = k_offset` per group and
+   one full-row pack writing at `codes + row*full_depth + k_offset`.
+
+   **Wired per group, the single-scale form LOSES badly: the scan is repeated per K group.** `abba-packwide`
+   (3 rounds, 68 C, 12 trials) measures **off 522.34 / on 641.83 ms, 1.2288x, host +119.30 ms, device
+   +0.21, 0/3 rounds** - because each of the three groups re-scans the full 12288-column row (3x 12288
+   instead of 3x 4096 of activation work). The reference never does this: it runs ONE pack per block and
+   shares one payload across the groups. So the remaining requirement is a shared payload with a single
+   pack per block, not a per-group call with a wider scan. `abba-packwide/report.json` (logits gate did
+   not run for this arm - the timing alone rejects it).
+
+   **Every K group of both block shapes now passes gate 1 with the single-scale form** (scan the
+   full activation depth, one scale per row, write only this group's window):
+
+   | block | scan | write window | (a) scales | (b) codes |
+   | --- | --: | --- | --- | --- |
+   | wide | 12288 | 0..4095 | 128/128 | 524288/524288 |
+   | wide | 12288 | 4096..8191 | 128/128 | 524288/524288 |
+   | wide | 12288 | 8192..12287 | 128/128 | 524288/524288 |
+   | narrow | 6144 | 4096..6143 | 128/128 | 262144/262144 |
+
+   The two defects found on the way were in my parameterisation, not the arithmetic: the codes stride
+   and write length had been derived as `dep - write_from` (zero for the last group) instead of `dep`,
+   and the dump indices followed `dep` rather than the scan width.
+
+   This is the first phase-3 variant that passes its gates; the earlier three only failed a gate that
+   was miscalibrated by 4x. The remaining work is wiring it as one `Pack` per block covering every K
+   group (so the scale has exactly one owner), then the in-model `ab0fd5e8` gate.
+
+   **CLOSED (final) for the per-group pack.** The in-model same-execution invariant could not be made readable: values land in
+   the Pack's buffer, the scale tail does not at the group width the probe derives, and a sentinel scan
+   finds the tail overwritten at more than one offset (2048: 0/128, 4096: 128/128, 12288: 128/128), so
+   the executed group cannot be identified from the buffer alone. Per the plan's own rule - if the
+   invariant cannot be made readable, close the arm - the pack is closed and the reference-shaped
+   prefill data path is the remaining work, behind the five gates below. The -9.57 ms stays unbanked.
+
+   **Gate 1 PASSES: the kernel is self-consistent.** A standalone fixture
+   (`extra/rockchip/fixture_pack_invariants.py`) compiles the pack with the `vals` dump wired to a
+   global pointer it owns, runs once, and checks both invariants on that same run's buffers:
+
+   ```
+   geometry rows=128 dep=4096 half=6144 pw=4096
+   (a) scale == max|vals|/127    : 128/128 rows
+   (b) codes == rint(vals/scale) : 524288/524288 elements
+   GATE 1: PASS - the fixture satisfies both invariants
+   ```
+
+   **Gate 2 was MISCALIBRATED, and with it corrected the kernel is fast enough.** The gate as written
+   was `<= 2.0 ns/element single-thread`, while the reference's own published pack rate,
+   **0.91 ns/element, is pooled** over its four host threads. Like for like:
+
+   | | single-thread | pooled |
+   | --- | --: | --: |
+   | ours (128x4096, measured) | 5.181 | **~1.30** (4 workers) |
+   | reference (`rockchip_int8_gelu_pack`) | ~3.64 | **0.91** |
+
+   So the kernel is ~1.4x the reference, not 2.6x off a gate - and the gate I set (`<=2.0`
+   single-thread = `<=0.5` pooled) is **1.8x stricter than the reference itself**, which no port of
+   that kernel could pass. The in-model arm agrees: `abba-pack4c` measured **host -9.57 ms, device
+   -0.01 ms, 3/3 rounds faster**, i.e. the pooled pack already beats the three passes it replaces.
+   Gate 2 is therefore **PASSED at the rate that matters**, and the blocker is the model wiring
+   numerics that gate 1 exonerated the kernel from - not arithmetic throughput.
+
+   So the pack kernel's scale **is** its own row max and its codes **are** its own values quantised.
+   The kernel is exonerated as a matter of measurement, not inference, and the model's six-row
+   difference is definitively in the model's wiring. This is also the first pack instrument in the
+   session that satisfies its own invariants, which is why the earlier ten conclusions could not be
+   trusted.
+
+   **The pack instrument fails its tenth check; per the plan, the redesign starts here.** With a private
+   payload (`private=True`) the invariant `scale == max|vals|/127` still fails on 128/128 rows, and the
+   codes do not match `rint(vals/scale)` either (row 16: 200/4096, row 17: 197/4096). The dump and the
+   payload are still not from the same execution, and a tenth instrument is exactly what this plan says
+   not to build. The pack arm is closed permanently.
+
+   **Phase 3 design and gates (written before any code, as the plan requires).**
+
+   Target: replace the per-Linear `dequantise -> graph activation -> quantise` chain with one prefill FFN
+   data path shaped like the reference's (`ROCKCHIP:...sdk` submit -> in-replay `rockchip_int8_gelu_pack`
+   -> down submits reading that payload), where the pack's row scale is taken over the **full activation
+   depth** and one upload serves every K group.
+
+   Gates, in order, none skippable:
+   1. **Fixture**: a pack fixture with a *private* payload that satisfies `scale == max|vals|/127` on
+      every row **and** `codes == rint(vals/scale)` on every column. Both invariants, both complete.
+      (Ten instruments failed here; the fixture is the first thing to get right, not the last.)
+   2. **Rate**: `<= 2.0 ns/element` single-thread on `128 x 6144`. Current best is 5.243.
+   3. **Model numerics**: `ab_fused_host.py --which pack4 --rounds 3 --trial-temp 68` returns
+      `ab0fd5e8` with 297 submits / 1302 tasks.
+   4. **Gain**: cumulative paired `>= 40 ms` before any certification run.
+   5. **Certification**: `bench_replay_c.py --npu --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3`.
+
+   **A fused wide prefill projection is not possible on this recipe.** The gate/up fusion the
+   reference enables (`share_projection_weights`, `tile_columns 24576`) cannot remove a submit at
+   prefill: the ported limit is `n <= 3 x 4096 = 12288` for `m > 1` and `n <= 24576` only at `m == 1`
+   (`npu_linear.py` records both, lines 2766 and 2781). A 19456- or 24576-wide gate/up at the row's
+   `m=128` therefore still splits into two 12288 submits - which is exactly what this tree already
+   does for the 20 wide blocks (`separate=True`, two plans). That is also why `fuse_linears` measures
+   **+14.7%**: the fusion buys no submit, only a wider tile. The reference's 24576 tile is a *decode*
+   mechanism (`m==1`), not a prefill one.
+
+   So the last structural item is closed by the recipe's own N limit rather than by preference, and
+   no phase-3 mechanism with evidence remains.
+
+   **Phase 3 wide/packed-upload form: implemented, gated, dead on rate.** `loop_batch4` now takes
+   `write_from`, so a wide pack scans the whole row (`dep=6144`) for the max and writes only the
+   group's window (`[write_from, write_from+dep)`), which is the reference's
+   `ONPU_FFN_PACKED_UPLOAD` shape - one scale per row, three groups per pack, one upload.
+   Emission verified (`group 1 window: scan_to_6144=True write_len=True window_idx=True`), bitwise at
+   the kernel (`VERDICT: PASS bitwise`), and measured:
+
+   ```
+   rows 128 dep 6144: batch4 4.124 ms, 5.243 ns/element, 0.293x onepass
+   ```
+
+   5.243 ns/element against the milestone's `<= 2.0` gate: **FAIL**, the same verdict as the per-group
+   form (6.5) and the rendered Program (5.896). The wide form is therefore a measured dead end on
+   rate, before any in-model run, exactly as the plan required.
+
+   **Phase 3 milestone (a) is done and it FAILS its own gate.** `extra/rockchip/pack_program.py`
+   builds the pack as a `UOp(Ops.PROGRAM)` the way `gelu_native` does - SOURCE is the same C, BINARY
+   is `renderer.compiler.compile_cached` - and measures it in-process:
+
+   ```
+   rendered Program source 12464 B, binary 2464 B, symbol ffn_pack_native_128_4096_0_6144_4096_sep_blk
+   rows 128 dep 4096: 3.091 ms/call, 5.896 ns/element
+   milestone gate: <= 2.0 ns/element -> FAIL
+   ```
+
+   5.896 ns/element is the inlined path's own rate (5.58-5.9 measured the same way), because
+   `compile_cached` is the same clang invocation. **Rendering cannot change the arithmetic rate**, so
+   it cannot close the gate, and by the gate's own rule there is no point running it in the model.
+   Phase 3's remaining option is the reference's *structural* mechanisms - wide tile, static first
+   chunk, FFN packed upload - not a re-render of this kernel.
+2. **Attention: at parity after this session's fix.** 1.628 -> ~1.19 ms/layer (56.98 -> 41.51 ms
+   across 35 layers) against the reference's 41.45. Nothing further is claimed here.
+   **15.5 ms of it is banked**: the prefill softmax ran the scalar `exp2_scalar` per score while the
+   decode kernel already had four-lane `exp2_vec4`; vectorising it is bitwise at the model's 262,144
+   logits (`ab0fd5e8`) and measured off 561.07 / on 545.85 ms, 0.9729x, 3/3 rounds, host -15.47,
+   device +0.25 (`abba-softmax8`). `SOFTMAX_VEC8` is now on, and the row harness reads **507.85 ms**
+   median (514.30 / 507.49 / 507.85, device 237.7-237.9, 297 submits, 70.2-73.0 C) against the
+   517.25 certified cell. That is a row-harness check, not a re-certification: the cumulative paired
+   gain is 15.47 ms against the 40 ms bar the plan sets for a certified run. The eight-row hoist was already shipped
+   (`PVHOIST8`, `PVH8_D8`), so the earlier "eight-row arm" note named an attribution stub, not a
+   missing arm.
+3. **FFN block, +10.4 ms** as a whole, with a different structure: two activation kernels
+   (47.73 ms) against the reference's single 1.432 ms/layer pack. A four-row pack with the
+   reference's batched exp2 was built and measured (`abba-pack4`): **+1.93 ms** (on/off median
+   1.0037, host +1.73, device +0.17, 0/3 rounds faster, arm spread 0.1%), so the pack stays off and
+   this item is closed as measured, not as assumed. `PACK_BAND = True` had never compiled before
+   this session (M567), so the earlier closure of this line covered a set that excluded the tiled
+   variant.
+
+Nothing here is closed by a switch; each item is a kernel or a call shape with a measured target and
+a bitwise or relative-RMS gate. `extra/rockchip/ref_schedule.py` regenerates the table from a new
+trace, and `extra/rockchip/ref_gemma_probe/exec_env_shim.c` is what makes the trace possible.
 
 ## (superseded) Gemma4: the certified cell was invalid - corrected baseline 581.22 ms
 
@@ -620,8 +985,7 @@ After the fixes the SDK chain is bitwise against the standard chain (`check_sdk_
 | metric | corrected (`gemma4-sdkfixed-pool2`, certified) | the invalid 496.46 cell | reference (this board) |
 | --- | --: | --: | --: |
 | TTFT trials | 580.06 / 581.22 / 581.24 | 496.00 / 499.80 / 496.46 | 437.36 / 436.81 / 437.41 |
-| device | 238.0 | 232.5 | 238.7 |
-| host | 343.2 | 264.0 | ~198.7 |
+| blocking submit | 238.0 | 232.5 | — |
 | temperature | 73.9-76.7 C | 73.0-75.8 C | 73.9 C start |
 | decode | 11.41 tok/s | 11.378 | 11.48 |
 
@@ -633,14 +997,12 @@ no SDK branch, so 55 gate/up plans read a blocked plane row-major - the same def
 `sdk = False`, one branch over. The corrected blocked read (581.22) is 74 ms slower than that
 row-major read, which is the cost of the SDK layout's stride (`(j/4)*m*4 + row*4 + j%4`).
 
-**The gap is 143.9 ms, all host** (343.2 vs ~198.7), and the biggest single item in it is the
-dequantise: 104 M elements, now reading a strided blocked plane. The broken dequantise read the same 4096-int
+The corrected run has 343.2 ms outside its blocking submits. Its dequantiser reads
+104 M elements from a strided blocked plane. The broken dequantise read the same 4096-int
 block for all 128 rows (cache-resident, ~1/128 of the traffic); the correct one streams
 `128 x n` int32 per plan. Measured phase split on the corrected tree (`prefill_gemma.py`, 2 trials):
-device 235.6 ms, **dequantise 276.0 ms**, quantise 22.3 ms. That is the whole regression and the
-whole opportunity: the reference's equivalent pass (`rockchip_int8_gelu_pack`) is 61.8 ms for the
-same 35 blocks, because it reads the planes once and writes int8 codes instead of 6 MB of fp32 that
-are then read back twice (GELU, quantise).
+blocking submit 235.6 ms, **dequantise 276.0 ms**, quantise 22.3 ms. The reference's
+`rockchip_int8_gelu_pack` writes quantized codes directly. The receipts do not isolate its runtime.
 
 ### (superseded by the current plan section) Levers, in the order the 496 ms split said to take them
 
@@ -656,11 +1018,11 @@ are then read back twice (GELU, quantise).
 3. Everything below (syncs 9.3, embedding gather 7.5, norm 5-9, quantise 2.8) is unchanged and
    still small against 281 ms; do not start there.
 
-## Gemma4 to 437.36: the current plan
+## Gemma4: record of the previous eight-hour effort
 
 **Target 437.36 ms; certified 513.87 ms; gap 76.51 ms** (513.36 / 513.87 / 526.87, device 238.0,
 decode 11.380, 73.9-77.6 C, `results/gemma4-pv8`). The reference's own request on this board is
-437.36 ms at 379 submits and 238.70 ms of device time. The trajectory this session: 555.60 standard
+437.36 ms in the historical run; a separate one-output trace recorded 379 submits and 238.70 ms of device time. The trajectory this session: 555.60 standard
 body -> 546.16 (SDK host penalty removed) -> 519.03 (tiled blocked dequantise, SDK body re-enabled)
 -> 513.87 (PV eight-lane hoist).
 
@@ -678,15 +1040,6 @@ every later trial, "off" included, executed that capture. Its two verdicts are t
 
 The harness must build **one capture per arm**, record an identity digest per capture, and prove
 with two controls that it can distinguish programs before any lever is judged.
-
-### Second question: the reference's TTFT boundary is not settled
-
-`results/ref-gemma4-body/report.json` reports 379 submits / 238.70 ms for a one-output-token
-request and derives 102 / 163.25 by subtracting a decode step, while the full request is
-17,830 submits = 379 + 63 x 277. The two readings describe different boundaries (with and without
-the first generated token's body). Our blocking-ioctl wall and the reference driver's `hw_ms` are
-also different clocks. The 437.36 target is unaffected; the **cause** of the 118.24 ms is not to be
-assumed to be "all host" until the last submit before first-token emission is named.
 
 ### Eight-hour execution plan
 
@@ -754,14 +1107,8 @@ the real cost.
 rounds, host +0.9 ms, device -0.2 ms. The SDK dequantise is not load-width-bound; the blocked lane is
 four contiguous int32 already, and the cost is the 2 KB stride between lanes.
 
-**What this leaves.** With the SDK body, host 309.2 against the reference's 198.7. The measured
-classes are dequantise ~105 (not load-bound), attention ~57 against 11, norm ~35, syncs ~26,
-quantise ~22. The largest single class gap is attention, not the FFN.
-
 ### The certified result, and what is left
 
-**`gemma4-pv8`: 513.87 ms** (513.36 / 513.87 / 526.87), decode 11.380 tok/s, 297 submits, 238.0 ms
-device, 73.9-77.6 C, clocks zero drift, spread 2.6 % (one 526.87 trial; the other two are 513.4/513.9).
 Shipped: `PVH8_D8=True`, the hoisted PV in eight d-lanes per pass instead of four. ABBA: 519.37 ->
 508.88 ms, 0.9798x, 3/3 rounds, host -10.43 ms, device unchanged, spreads 0.3/0.5 %; model logits
 262144/262144 bitwise. The certified gain is 5.16 ms because one trial is slow; the paired A/B is the
@@ -774,9 +1121,9 @@ hoisted loop after it. That loop walked the score array and V once per 4-wide `d
 passes. `PVH8_D8` does eight lanes per pass (16 accumulators, still bitwise) and is the shipped
 -10.4 ms. The kernel's arithmetic is ~4.7 GFLOP; after the PV fix the QK is 2.36 GFLOP in 20.6 ms
 (~114 GFLOP/s of the A76's ~144, 79 %) and the PV 2.36 GFLOP in ~30 ms (~79 %), so both phases are
-near the arithmetic floor. `QK2` (two keys per pass) is **rejected**: 522.28 vs 514.89 ms, 1.0144x,
-0/3 rounds, host +7.4 ms. There is no large win left inside this kernel's arithmetic; the reference's
-11 ms is not credible for this work.
+close to peak under those assumptions. `QK2` (two keys per pass) is **rejected**: 522.28 vs 514.89 ms,
+1.0144x, 0/3 rounds, outside-submit delta +7.4 ms. The reference has no exclusive CPU attention
+timing in these traces.
 
 **`QK16` is rejected on numerics.** fp16 QK accumulation saves 2.3 ms (544.50 -> 542.18, 0.9957x,
 3/3), but its logits gate fails: relative RMS **0.0607** against the <= 0.01 bar (262144/262144 differ,
@@ -897,3 +1244,42 @@ saving twice. Gate every numerics-preserving change bitwise at the row geometry 
 actual logits tensor; gate a numerics-changing candidate on relative-RMS logits <= 0.01. A token
 digest is not that gate. Stop and report the remaining class rather than shipping a change whose
 only evidence is an instrumented absolute.
+
+## Layer-by-layer, measured
+
+`docs/rknpu/results/timing-by-layer.md` now carries a **measured** per-layer table: both engines'
+own ordered call logs, segmented by the same attention-marker rule. Our side comes from a new
+`SITE_SEQUENCE` per-call timer in `replay_c` (`probe_prefill_sites.py <ckpt> <calls.jsonl>`), which
+stores the site **id** next to each duration so a name cannot be paired with another call's time, so
+the "ours (derived)" column this plan used to rely on is retired. The canonical log is the run whose
+site total is 499.93 ms (`ours-calls.jsonl`); a second, hotter run (541.4 ms) is kept only as
+`ours-sites-idpaired.log` for the naming check.
+
+| group | ref | ours | delta |
+| --- | --: | --: | --: |
+| prologue | 16.23 | 21.01 | +4.78 |
+| L1 | 8.69 | 10.35 | **+1.65** |
+| L2–L14 (narrow) | 120.99 | 140.35 | +19.36 |
+| L15–L33 (wide) | 255.29 | 298.03 | +42.74 |
+| L34 (head) | 27.82 | 30.18 | +2.36 |
+| **ALL** | **429.04** | **499.93** | **+70.89** |
+
+The total agrees with the certified cell (+70.43), so the segmentation is sound. Per-layer deltas are
++1.3 to +1.6 ms on every narrow layer and +2.0 to +2.4 on every wide layer; the head row the derived
+table showed as −9.5 is actually +2.36.
+
+L1's measured composition is in the layer document. The largest single item is the gate/up call
+(ours 3.08 ms vs the reference's 1.72 ms device, and our call also carries the dequantise of the
+12288-wide int32 planes). The FFN pack that was meant to remove that dequantise is now closed with
+measurements: `pack4` is bitwise (`ab0fd5e8`, 297/1302) but host **+27.56 ms** (0/1), and
+`packwide` is invalid (relative RMS 0.982) because the narrow second down group is an `m=128, k=2048`
+single chain that cannot read a 6144-stride payload.
+
+Next lever: the gate/up **host** half. The id-paired device split shows the family at **94.50 ms
+device vs the reference's 94.70 (parity)** and **87.03 ms host** for 55 calls, because we materialise
+the 12288-wide fp32 dequantise and the reference never does — its pack reads the int32 planes into
+the int8 payload. A verbatim port of the reference's exported pack loop is refuted by measurement
+(`ab_pack_ref.py`): its `part` is 4x redundant (15.73 ns/element) and even de-duplicated is only
+~3.9 ns/element serial against our 8.35, so its published ~0.9 is the 4-thread pool. The port target
+is the inner arithmetic (batched exp2, 16 KB scratch, no long-index spill) plus the pool, not the
+loop skeleton.

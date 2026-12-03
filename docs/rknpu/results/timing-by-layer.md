@@ -343,7 +343,48 @@ are bitwise `ab0fd5e80c0b2c3c` on 262144 values in both arms, 3/3 rounds faster.
 That puts the prologue at **7.45 ms** against 7.59, so this row is closed. It does not touch the
 interval 1-35 total, which is where the remaining +15.12 sits.
 
-## The remaining gap is per-call dispatch, not any layer
+## The wall carried a lazy input tensor, not dispatch
+
+**Correction.** This section first attributed the 22.98 ms outside the call sites to pool dispatch,
+21.6 us over 1062 calls. That was wrong (`M619`). The cost is one lazy input:
+`Tensor(ids, dtype="int32").reshape(1, -1)` is never realized, so `_prepare_jit_inputs` realizes it
+inside every forward. A 512-byte realize costs 21-22 ms in this process (1.2 ms in a bare one), and
+passing a realized prompt removes it.
+
+| measurement | lazy prompt | realized prompt |
+| --- | --: | --: |
+| forward wall (5 trials each) | 468.5-469.0 ms | 445.99-446.81 ms |
+| `wall - call sites`, `probe_prefill_sites` | 22.98 ms | **1.01 ms** |
+| wall in the same probe | 449.9 ms | **433.3 ms** |
+
+Both scaling controls had already excluded the dispatch story: skipping `thread_split` left 23.30 ms,
+and 256 calls per segment left 22.62 ms. A cost that does not scale with calls or segments is not a
+per-call or per-segment cost, and timing the JIT's own boundary found it in one run.
+
+After the fix the same 12-trial control (`stamps-promptreal`) reads:
+
+| metric | before | after | oNPU |
+| --- | --: | --: | --: |
+| interval 0, prologue and entry | 46.58 | **7.81** (spread 0.20) | 7.59 |
+| intervals 1-35 | 436.58 | 434.92 | 421.45 call sum |
+| prefill wall, ABBA median | 483.37 | **442.77** | 437.36 local API wall |
+| device in the same trial | 238.38 | 236.89 | 239.35 driver busy |
+
+So the 22 ms landed in interval 0 exactly as the per-call timing predicted, and the prologue entry is
+now on par. Intervals 1-35 moved only inside their spread, so the remaining 13.46 against the
+reference's call sum is not explained by this fix and is not a like-for-like comparison.
+
+The ABBA wall above is the interleaved-harness number. The row's own harness then certified
+**426.39 ms** (`verify437-gemma4`: 426.4 / 425.9 / 426.5, spread 0.1%, clocks pinned, zero drift),
+which is 10.97 ahead of 437.36 and 52.7 ahead of the published 479.08, with decode 11.64 against
+11.37. Its first attempt read 427.8 / 426.3 / 1315.3 and was discarded: the third trial's
+`prefill_npu_ms` was 681.6 against 237.8 and 237.1, a 444 ms device stall.
+
+Our own ordered call sums in the same session are 432.27 against 429.04, split as prologue 7.61
+against 7.59, narrow 141.61 against 138.33, wide 283.05 against 283.12. That column drifts about
+6 ms between sessions on our side alone (425.85 in `shipped-ordered`), so a few ms of "ahead" or
+"behind" there is not stable enough to steer by. The wall and the device figure are.
+
 
 With the wide packs, the packed embedding and the per-group payloads in place, the ordered ledgers
 of the two engines disagree in our favour:
