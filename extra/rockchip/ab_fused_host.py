@@ -248,6 +248,11 @@ def setter(which: str, pack_block_index: int | None = None):
             NL.PACK_BATCH4, NL.PACK_POOL = True, True
             block = 15 if pack_block_index is None else pack_block_index
             NL.PACK_SEPARATE_LAYERS = (tuple(sorted({*WIDE_SHIPPED, block})) if on else WIDE_SHIPPED)
+        elif which == "embedpack":
+            # The main-token embedding through the packed Q8 gather. `gemma4.from_gguf` attaches the
+            # table; this only chooses the reader, so both arms share one load and one table.
+            _LM = importlib.import_module("tinygrad.llm.model")
+            _LM.EMBED_PACKED = on
         elif which == "packsepall":
             # Every block is eligible; the pack's own gate still requires `separate`, so only the
             # two-plane blocks change. Each one's cost is then its own interval delta in one run.
@@ -376,6 +381,7 @@ def arm_identity() -> dict:
         "sync_from_native": NL.SYNC_FROM_NATIVE,
         "out_half": NL.OUT_HALF,
         "ffn_pack_separate": NL.FFN_PACK_SEPARATE,
+        "embed_packed": bool(importlib.import_module("tinygrad.llm.model").EMBED_PACKED),
         "wide_pack_group_offsets": sorted(p.key.k_offset for p in NL._FUSED_PLANS.values()
                                           if p.key.pack is not None and p.key.pack[-1]),
         "pack_ablate": NL.PACK_ABLATE,
@@ -537,7 +543,7 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--prompt", type=int, default=128)
     ap.add_argument("--context", type=int, default=512)
-    ap.add_argument("--which", choices=("nople", "nonorm", "none", "nopdq", "nopqz", "nopsync", "blocknorm", "plegather", "kvrope", "seg256", "packband", "packnarrow", "pack4", "packblock", "packsep", "packsepall", "dqtilevec", "pvsplit", "quant", "dequant", "dqvec", "geluq", "outhalf", "syncnative", "fromsync", "sdk", "pack", "packablate",
+    ap.add_argument("--which", choices=("nople", "nonorm", "none", "nopdq", "nopqz", "nopsync", "blocknorm", "plegather", "kvrope", "seg256", "packband", "packnarrow", "pack4", "packblock", "packsep", "packsepall", "embedpack", "dqtilevec", "pvsplit", "quant", "dequant", "dqvec", "geluq", "outhalf", "syncnative", "fromsync", "sdk", "pack", "packablate",
                                         "pack_sdk", "noattn8", "attn8qk", "attn8sm", "attn8pv", "qk16", "dqtile", "dqbo", "pv8", "qk2", "qk44", "rmsnative", "pack1", "packp", "softmax8", "packwide", "packfirst", "packsecond", "packl1"),
                     default="none",
                     help="switch to toggle. `none` builds two identical captures as the fairness control.")
@@ -653,6 +659,15 @@ def main() -> int:
                              f"shipped {WIDE_SHIPPED}")
         if set(off_groups) != {0, 4096, 8192} or set(on_groups) != {0, 4096, 8192}:
             raise SystemExit(f"packsep changed which K offsets are packed: {off_groups} -> {on_groups}")
+    elif args.which == "embedpack":
+        # The embedding is not a fused Linear, so the source digest cannot see it. The reader flag
+        # and the packed kernel's own counter are the mechanism.
+        if off.identity["embed_packed"] or not on.identity["embed_packed"]:
+            raise SystemExit(f"embedpack did not switch the reader: "
+                             f"{off.identity['embed_packed']}/{on.identity['embed_packed']}")
+        if on.identity["ple_gather_calls"] <= off.identity["ple_gather_calls"]:
+            raise SystemExit(f"embedpack added no packed gather call: "
+                             f"{off.identity['ple_gather_calls']}/{on.identity['ple_gather_calls']}")
     elif args.which in ("packfirst", "packsecond", "packl1"):
         if off.identity["source_digest"] == on.identity["source_digest"]:
             raise SystemExit(f"{args.which} did not change the emitted source")
@@ -884,7 +899,7 @@ def main() -> int:
         problems.append("arm spread exceeds 20%")
     logits_gate = None
     if args.which in ("geluq", "qk44", "outhalf", "fromsync", "softmax8", "pack4", "packwide",
-                      "packfirst", "packsecond", "packl1", "packblock", "packsep", "packsepall") and not problems:
+                      "packfirst", "packsecond", "packl1", "packblock", "packsep", "packsepall", "embedpack") and not problems:
         import numpy as np
 
         if {row[4:6] for row in rows} != {(297, 1302)}:
@@ -934,7 +949,7 @@ def main() -> int:
             # scales each group separately: that is a real numerics change, judged by relative RMS.
             passed = bitwise if args.which in ("geluq", "qk44", "fromsync", "softmax8", "pack4",
                                                 "packfirst", "packsecond", "packl1",
-                                                "packblock", "packsep", "packsepall") else rms <= 0.01
+                                                "packblock", "packsep", "packsepall", "embedpack") else rms <= 0.01
             if args.which == "packsep" and logits_gate["sha256_16"][0] != "ab0fd5e80c0b2c3c":
                 problems.append("packsep control logits differ from the pinned fixture")
             if not passed or left.size != 262144:

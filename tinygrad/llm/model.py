@@ -246,6 +246,9 @@ GELU_NATIVE = True
 # Assigned by `extra/rockchip/npu_linear.py` when it is installed, so the graph hook costs nothing for
 # models that never set it. `None` keeps the existing dequantise-then-activate path.
 FFN_TAIL_ACTIVATION = None
+#: Index of the block currently executing, so a hook can select one layer. A list because the block
+#: loop writes it and the hook reads it without a `global` declaration at both sites.
+FFN_LAYER = [-1]
 # Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x*rms)*w` before its
 # max scan, so the graph's norm kernel and its pass disappear. CLOSED on both counts (mistake.md M393):
 # the FFN site is exact (1e-6 at every cached length from 8 up) but 0.9988x in a paired 8-pair ABBA -
@@ -254,6 +257,32 @@ FFN_TAIL_ACTIVATION = None
 # bitwise at plan level. Ships OFF; `probe_norm_quant_in_model.py` is the two-arm reproduction.
 NORM_IN_QUANT = False
 RMS_NORM_NATIVE = True
+# The five per-layer block norms (`attn_norm`, `attn_post_norm`, `ffn_norm`, `ffn_post_norm`,
+# `post_norm`) through the same fused kernel the q/k/v norms use. The class prices at 14.38 ms in
+# model by ablation (`results/abba-nonorm`, 3/3) against 23.26 ms of site time, and the graph emits
+# two kernels per norm (`E_32_512_3_4` + `r_128_384_4`, 175 calls each). Separate switch from
+# `RMS_NORM_NATIVE` so the change is one variable and can be priced on its own.
+BLOCK_NORM_NATIVE = False
+# The per-layer side embedding gathered straight from the checkpoint's Q8_0 bytes
+# (`embedding_native.PackedQ8Embedding`), instead of a masked sum over 16 chunked `nn.Embedding`
+# lookups: one row per token instead of 18.4 M element reads.
+#
+# ON, measured: `results/abba-plegather`, 3 rounds A/B/B/A, 520.53 / 515.19 ms, host **-5.42 ms**,
+# device +0.08, 3/3, spreads 0.2 / 0.6 %, temperatures 77.6-82.2 C. Bitwise on the model's full
+# 262144 logits (`ab0fd5e8`, both arms) with the mechanism counter `PackedQ8Embedding.CALLS` at 1 on
+# the packed arm and 0 on the control. Needs the fp32, row-pooled kernel variant: the original packed
+# kernel writes fp16 (rounds before the block scales it) and is serial (the shipped gather is four-wide).
+PLE_GATHER_PACKED = True
+#: Main-token embedding through the same packed Q8 gather. `Gemma4Transformer.from_gguf` builds
+#: `side_embedding_packed` for the per-layer table but never set `embedding_packed`, so the token
+#: embedding always ran the 16-chunk masked gather: three kernels over the 262144-row table where the
+#: reference runs one `cpu_packed_q8_embedding`. Off is the shipped graph path, for the A/B.
+EMBED_PACKED = True
+# rope(k) + the KV-cache store as one kernel (`extra/rockchip/kv_rope_native.py`) instead of
+# `apply_rope(k)` -> `Tensor.stack(k, v)` -> masked store, which is three graph passes per layer.
+# Reaches only the non-shared layers: a shared layer reads the source layer's cache and stores
+# nothing. The kernel is bitwise against the graph pair at four geometries in its own self-test.
+KV_ROPE_FUSED = False
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
 # of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
@@ -548,9 +577,10 @@ class FFNBlock:
       # `pack` is `ffn_pack_native.Pack`: the down projection then fills its own int8 payload from
       # the gate/up planes instead of quantising `t`, so there is nothing to add to a residual
       # before the submit - the dequantise still adds it, or the caller does.
+      kwargs = {} if pack is None else {"pack": pack}
       if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
-        return self.ffn_down(t, residual=residual, pack=pack)
-      out = self.ffn_down(t, pack=pack)
+        return self.ffn_down(t, residual=residual, **kwargs)
+      out = self.ffn_down(t, **kwargs)
       return out if residual is None else out + residual
     if hasattr(self, 'ffn_gate_exps'):
       h = (self.ffn_routed_down(x) if self.config.expert_latent_dim else x).unsqueeze(2)  # (B, T, 1, D) - add expert dim for broadcasting
@@ -687,7 +717,7 @@ class FFNBlock:
       # (`128 x 24576` fp32 per block). A tuple is `(token, pack)`: the down projection fills its
       # own payload from those planes (`ffn_pack_native`), and the token is only its geometry. None
       # means the geometry is not claimed.
-      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width)
+      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width, FFN_LAYER[0])
       if tail is not None:
         if isinstance(tail, tuple):
           assert getattr(self.ffn_down, "accepts_pack", False), \
@@ -703,6 +733,9 @@ class FFNBlock:
         g, u = split
         if SWIGLU_NATIVE and _swiglu2_ok(g, u, self.config):
           return _down(_swiglu2_gated(g, u))
+        if self.config.ffn_activation == "gelu_tanh" and self.config.situ is None and not ((self.config.swiglu_limit or 0) > 0):
+          if (fused_down := getattr(self.ffn_down, "ffn_gelu_down", None)) is not None:
+            if (out := fused_down(g, u, residual)) is not None: return out
         return _down(gated_activation(g, u, self.config))
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
@@ -1346,8 +1379,9 @@ class Transformer:
   def _embed(self, t:Tensor) -> Tensor:
     """Packed-Q8 row lookup when the checkpoint bytes are live, else the generic embedding."""
     pe = getattr(self, "embedding_packed", None)
-    if pe is not None and t.device == "CPU" and t.dtype is dtypes.int and 1 <= t.numel() <= 512:
-      return pe(t)
+    if pe is not None and EMBED_PACKED and t.device == "CPU" and t.dtype is dtypes.int and 1 <= t.numel() <= 512:
+      # Four-wide over rows for a prefill; a decode step has one row and stays serial.
+      return pe(t, pooled=t.numel() > 1)
     return self.token_embd(t)
 
   def forward(self, tokens:Tensor, temperature:Tensor, *start_pos:int|UOp, embd:Tensor|None=None) -> Tensor:
@@ -1358,7 +1392,9 @@ class Transformer:
     if (hc:=self.config.hc) is not None: x = x.unsqueeze(2).expand(*x.shape[:2], hc.count, x.shape[-1]).contiguous()
     elif self.config.attn_res_block_size: x = x.unsqueeze(2)
     idx_mask = None
-    for block in self.blk: x, idx_mask = block(x, start_pos, idx_mask, t)
+    for layer_i, block in enumerate(self.blk):
+      FFN_LAYER[0] = layer_i
+      x, idx_mask = block(x, start_pos, idx_mask, t)
     if hc is not None: x = self.output_hc.mix(x)[0] if hasattr(self, 'output_hc') else x.mean(2)
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
     if LOGITS_ALL:

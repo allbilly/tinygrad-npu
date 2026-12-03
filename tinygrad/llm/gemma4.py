@@ -13,13 +13,41 @@ from tinygrad.llm.model import Transformer, TransformerBlock, TransformerConfig,
 from tinygrad.uop.ops import resolve
 
 
+#: fp16 chunk parameters built by `SegmentedEmbedding`. 16 when the mirror is materialised, 0 when
+#: the table is read from the checkpoint's Q8 rows. The mirror is 4.38 GiB for the 2B and the model
+#: does not load without dropping it (M557), so a harness asserts this counter to prove which path ran.
+SEGMENT_CHUNKS = 0
+
+
 class SegmentedEmbedding:
-  def __init__(self, vocab:int, width:int, rows:int=16384):
+  def __init__(self, vocab:int, width:int, rows:int=16384, packed:bool=False):
     if min(vocab,width,rows)<1:raise ValueError('Embedding dimensions must be positive')
     self.rows,self.vocab,self.width = rows,vocab,width
-    self.chunks = [nn.Embedding(min(rows,vocab-start),width) for start in range(0,vocab,rows)]
+    # The table is attached after `load_state_dict`: a Tensor attribute here would be walked as a
+    # parameter by `get_state_dict`, which then expects `per_layer_token_embd.table` in the
+    # checkpoint and fails closed (that is how this key error surfaced).
+    self.table = None
+    if not packed:
+      global SEGMENT_CHUNKS
+      self.chunks = [nn.Embedding(min(rows,vocab-start),width) for start in range(0,vocab,rows)]
+      SEGMENT_CHUNKS += len(self.chunks)
+    else:
+      # Q8-backed: the same rows the chunks would hold, read from the checkpoint bytes. The masked
+      # sum below is then a single gather (one chunk covers an id and the other 15 add exact zeros),
+      # and rounding to the chunks' fp16 happens in the same place.
+      self.chunks = []
+
+  def attach(self, table:Tensor) -> None:
+    """Point the fallback at the checkpoint's Q8 rows instead of a materialised fp16 mirror."""
+    self.table = table
 
   def __call__(self, ids:Tensor) -> Tensor:
+    if self.table is not None:
+      try:
+        from extra.rockchip.embedding_native import PackedQ8Embedding
+      except ImportError:
+        from embedding_native import PackedQ8Embedding
+      return PackedQ8Embedding(self.table, self.vocab, self.width)(ids).float()
     result = None
     for index,chunk in enumerate(self.chunks):
       start,count = index*self.rows,chunk.weight.shape[0]
@@ -48,6 +76,25 @@ def segment_embedding_entries(entries:dict, name:str, rows:int) -> dict:
   return result
 
 
+def _side_table_readable(entry:tuple) -> bool:
+  """True when the packed side gather can read this checkpoint's rows directly.
+
+  Same predicate as the `side_embedding_packed` build at the end of `from_gguf`: Q8_0 storage, the
+  CPU device, and an importable kernel. When it is false the 16-chunk fp16 mirror is the only
+  reader and must be materialised.
+  """
+  import tinygrad.llm.model as _M
+  if not (_M.PLE_GATHER_PACKED and entry[2] == 8 and Device.DEFAULT == 'CPU'): return False
+  try:
+    from extra.rockchip.embedding_native import PackedQ8Embedding  # noqa: F401
+  except ImportError:
+    try:
+      from embedding_native import PackedQ8Embedding  # noqa: F401
+    except ImportError:
+      return False
+  return True
+
+
 def _native_rms(norm, x:Tensor) -> Tensor:
   """Fused bitwise per-head rmsnorm, or the graph's two-kernel form when declined."""
   import tinygrad.llm.model as _M
@@ -62,6 +109,30 @@ def _native_rms(norm, x:Tensor) -> Tensor:
   w = getattr(norm, 'weight', None)
   if w is None: return _nw(x, norm.eps)
   return _n(x, w, norm.eps) if _ok(x, w) else norm(x)
+
+
+#: Fused block-norm calls. A module-level counter, not `rmsnorm_native.CALLS`: the import inside
+#: `_native_rms` can resolve to `extra.rockchip.rmsnorm_native` while a harness holds
+#: `rmsnorm_native`, and a counter read through the other object reads 0 (M518).
+BLOCK_RMS_CALLS = 0
+#: Fused rope+store calls. Mechanism counter for the `KV_ROPE_FUSED` arm.
+KV_ROPE_CALLS = [0]
+
+
+def _block_rms(norm, x:Tensor) -> Tensor:
+  """A per-layer block norm through the fused kernel, or the graph's two-kernel form.
+
+  `_native_rms` is gated on `RMS_NORM_NATIVE`, which is on for the q/k/v norms; the block norms get
+  their own switch so this change is priced on its own. The fused norm is bitwise at the real
+  geometry (`rmsnorm_native`'s own gate, f32 and half weights and weightless), so the model's logits
+  are the gate here.
+  """
+  global BLOCK_RMS_CALLS
+  import tinygrad.llm.model as _M
+  if not _M.BLOCK_NORM_NATIVE:
+    return norm(x)
+  BLOCK_RMS_CALLS += 1
+  return _native_rms(norm, x)
 
 
 def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
@@ -149,12 +220,30 @@ class Gemma4Block(TransformerBlock):
       assert k_projection is not None and v_projection is not None
       k = k_projection.reshape(batch,length,kv_heads,head).transpose(1,2)
       v = v_projection.reshape(batch,length,kv_heads,head).transpose(1,2)
-      k = apply_rope(_native_rms(self.attn_k_norm,k),self.freqs_cis[start_pos:start_pos+length])
+      import tinygrad.llm.model as _M
+      k_norm = _native_rms(self.attn_k_norm,k)
       v = _native_rms(self.v_norm,v)
-      # store in the cache's own dtype: forcing half here made KV_FP32 inert for this model
-      store = self.cache_kv[:,:,:,start_pos:start_pos+length,:].uop.store(
-        Tensor.stack(k,v).cast(self.cache_kv.dtype).uop)
-      assigned = Tensor(self.cache_kv.uop.after(store))
+      fused = None
+      if _M.KV_ROPE_FUSED:
+        try:
+          from extra.rockchip.kv_rope_native import store as _kv_store
+        except ImportError:
+          try:
+            from kv_rope_native import store as _kv_store
+          except ImportError:
+            _kv_store = None
+        if _kv_store is not None:
+          # One kernel: rope over the leading `rope_dim` of k, then write both cache halves.
+          fused = _kv_store(self.cache_kv, k_norm, v, self.freqs_cis[start_pos:start_pos+length], start_pos)
+      if fused is not None:
+        KV_ROPE_CALLS[0] += 1
+        k, assigned = None, fused
+      else:
+        k = apply_rope(k_norm,self.freqs_cis[start_pos:start_pos+length])
+        # store in the cache's own dtype: forcing half here made KV_FP32 inert for this model
+        store = self.cache_kv[:,:,:,start_pos:start_pos+length,:].uop.store(
+          Tensor.stack(k,v).cast(self.cache_kv.dtype).uop)
+        assigned = Tensor(self.cache_kv.uop.after(store))
     end = start_pos+length
     if batch==1 and (attention:=(self.decode_attention if resolve(length==1) else self.prefill_attention)) is not None:
       # A fused kernel may decline this geometry (heads < 4, a symbolic extent, a wider window than
@@ -176,21 +265,22 @@ class Gemma4Block(TransformerBlock):
     self._init_state(x)
     @function(precompile=True, allow_implicit=True)
     def run(self:Gemma4Block, x:Tensor, start_pos:int|UOp, side:Tensor|None, shared:Tensor|None) -> Tensor:
-      h = x+self.attn_post_norm(self._attend(self.attn_norm(x),start_pos,shared))
-      h = h+self.ffn_post_norm(self._feed_forward(self.ffn_norm(h)))
+      h = x+_block_rms(self.attn_post_norm, self._attend(_block_rms(self.attn_norm, x),start_pos,shared))
+      h = h+_block_rms(self.ffn_post_norm, self._feed_forward(_block_rms(self.ffn_norm, h)))
       if self.side_dim:
         assert side is not None
         gate = self.inp_gate(h)
         activation = getattr(self,'cpu_gelu_activation',None)
         activated = activation(gate,side) if activation is not None else gate.gelu(approximate='tanh')*side
-        h = h+self.post_norm(self.proj(activated))
+        h = h+_block_rms(self.post_norm, self.proj(activated))
       return (h*self.layer_output_scale['weight']).contiguous()
     return run(self,x,start_pos,side,shared)
 
 
 class Gemma4Transformer(Transformer):
   def __init__(self, config:TransformerConfig, hiddens:tuple[int,...], sliding:tuple[bool,...], swa_head:int,
-               shared_layers:int, side_dim:int, side_vocab:int, full_factors:tuple[float,...], embedding_rows:int=16384):
+               shared_layers:int, side_dim:int, side_vocab:int, full_factors:tuple[float,...], embedding_rows:int=16384,
+               side_packed:bool=False):
     if len(hiddens)!=config.num_blocks or len(sliding)!=config.num_blocks or not 0<=shared_layers<config.num_blocks:
       raise ValueError('Invalid Gemma4 layer configuration')
     if config.num_experts:raise ValueError('This Gemma4 decoder currently supports dense models')
@@ -210,7 +300,7 @@ class Gemma4Transformer(Transformer):
                       sliding_layers=(),ffn_activation='gelu_tanh',post_norm=True)
       self.blk.append(Gemma4Block(layer,side_dim,shared))
     if side_dim:
-      self.per_layer_token_embd = SegmentedEmbedding(side_vocab,config.num_blocks*side_dim,embedding_rows)
+      self.per_layer_token_embd = SegmentedEmbedding(side_vocab,config.num_blocks*side_dim,embedding_rows,packed=side_packed)
       self.per_layer_model_proj = nn.Linear(config.dim,config.num_blocks*side_dim,bias=False)
       self.per_layer_proj_norm = nn.RMSNorm(side_dim,config.norm_eps)
     # Same split the generic Transformer uses: one jit specialised for prefill, one for rollout.
@@ -223,12 +313,24 @@ class Gemma4Transformer(Transformer):
     shape = (*x.shape[:-1],self.config.num_blocks,self.side_dim)
     projected = self.per_layer_proj_norm((self.per_layer_model_proj(x)/math.sqrt(self.config.dim)).reshape(shape))
     if ids is None:return projected
-    identity = self.per_layer_token_embd(ids).reshape(shape)*math.sqrt(self.side_dim)
+    import tinygrad.llm.model as _M
+    packed = getattr(self, 'side_embedding_packed', None)
+    if packed is not None and _M.PLE_GATHER_PACKED:
+      # fp32 and row-pooled: the block multiplies this by sqrt(side_dim) and adds it to an fp32
+      # projection, so the gather must not round to half, and the rows must use the same four
+      # threads the rest of the prefill does.
+      identity = packed(ids, fp32=True, pooled=True).reshape(shape)*math.sqrt(self.side_dim)
+    else:
+      identity = self.per_layer_token_embd(ids).reshape(shape)*math.sqrt(self.side_dim)
     return (projected+identity)/math.sqrt(2)
 
   def _decode(self, x:Tensor, start_pos:int|UOp, side:Tensor|None) -> Tensor:
     caches:dict[bool,Tensor] = {}
+    _model = __import__('tinygrad.llm.model', fromlist=['FFN_LAYER'])
     for index,block in enumerate(self.blk):
+      # The FFN hook is called inside the block, so the layer index has to be published here: this
+      # loop, not `model.py`'s, is the one gemma4 executes.
+      _model.FFN_LAYER[0] = index
       assert isinstance(block,Gemma4Block)
       is_swa = bool(block.config.sliding_window)
       source = caches.get(is_swa) if block.shared else None
@@ -293,9 +395,23 @@ class Gemma4Transformer(Transformer):
       for name in ('attn_k.weight','attn_v.weight','attn_k_norm.weight'):entries.pop(f'blk.{index}.'+name,None)
     side_dim = kv.get(arch+'.embedding_length_per_layer_input',0)
     rows,side_vocab = 16384,0
+    side_entry, side_packed = None, False
+    # Kept before `gguf_shard`/`load_state_dict(consume=True)`: `TokenEmbedding.attach` reads the
+    # same Q8_0 bytes the 16 chunks would hold, and `_embed` prefers it when `EMBED_PACKED` is on.
+    token_entry = entries.get('token_embd.weight')
     if side_dim:
-      side_vocab = entries['per_layer_token_embd.weight'][1][0]
-      entries = segment_embedding_entries(entries,'per_layer_token_embd.weight',rows)
+      # Kept before segmentation: the packed path reads one row per token from the whole Q8_0 table,
+      # and the segmented entries are 16 masked lookups that the graph then fuses and sums.
+      side_entry = entries['per_layer_token_embd.weight']
+      side_vocab = side_entry[1][0]
+      side_packed = _side_table_readable(side_entry)
+      if side_packed:
+        # The 16 fp16 chunks are a 4.38 GiB mirror of a 2.32 GiB Q8 table, and nothing reads them
+        # once the packed gather exists. Keeping both is what pushed this load to 13.2 GiB and the
+        # first `ab_fused_host` arm into an OOM kill with 177 MiB left (M557).
+        entries = {name:value for name,value in entries.items() if not name.startswith('per_layer_token_embd.')}
+      else:
+        entries = segment_embedding_entries(entries,'per_layer_token_embd.weight',rows)
     # Type 30 is bf16 and this target's freestanding arm64 backend refuses `__bf16`. Widen that one
     # tensor to fp32 before it is built: bf16 -> fp32 is lossless, so no value changes. Keeping the
     # other entries in their stored types is what this tree's Linear/NPULinear paths expect (Q8_0
@@ -322,8 +438,36 @@ class Gemma4Transformer(Transformer):
                                num_experts=kv.get(arch+'.expert_count',0),embedding_scale=math.sqrt(dim),
                                final_logit_softcap=kv.get(arch+'.final_logit_softcapping',0.),
                                sliding_window=kv[arch+'.attention.sliding_window'],swa_rope_theta=kv.get(arch+'.rope.freq_base_swa',10000.))
-    model = Gemma4Transformer(config,hiddens,sliding,kv[arch+'.attention.key_length_swa'],shared_layers,side_dim,side_vocab,factors,rows)
+    model = Gemma4Transformer(config,hiddens,sliding,kv[arch+'.attention.key_length_swa'],shared_layers,side_dim,side_vocab,factors,rows,
+                              side_packed=side_packed)
     model.gguf_loading = {'streamed':False,'resident_fp16':False,'devices':(device,),
-                          'segmented_per_layer_embeddings':bool(side_dim),'mapped_cpu':False}
+                          'segmented_per_layer_embeddings':bool(side_dim) and not side_packed,'mapped_cpu':False}
     nn.state.load_state_dict(model,state,verbose=False,consume=True,realize=realize)
+    if side_packed:
+      model.per_layer_token_embd.attach(side_entry[0])
+    # The generic `Transformer.from_gguf` sets this; this decoder has its own loader and never did,
+    # so the token embedding always took the graph path (`E_128_48_32_4_4` and the 65536-row reduce).
+    model.embedding_packed = None
+    model.side_embedding_packed = None
+    import tinygrad.llm.model as _M
+    if token_entry is not None and token_entry[2] == 8 and Device.DEFAULT == 'CPU':
+      try:
+        from extra.rockchip.embedding_native import PackedQ8Embedding as _PE
+      except ImportError:
+        try:
+          from embedding_native import PackedQ8Embedding as _PE
+        except ImportError:
+          _PE = None
+      if _PE is not None:
+        model.embedding_packed = _PE(token_entry[0].to('CPU').realize(), *token_entry[1])
+    if (side_entry is not None and _M.PLE_GATHER_PACKED and side_entry[2] == 8 and Device.DEFAULT == 'CPU'):
+      try:
+        from extra.rockchip.embedding_native import PackedQ8Embedding
+      except ImportError:
+        try:
+          from embedding_native import PackedQ8Embedding
+        except ImportError:
+          PackedQ8Embedding = None
+      if PackedQ8Embedding is not None:
+        model.side_embedding_packed = PackedQ8Embedding(side_entry[0].to('CPU').realize(), *side_entry[1])
     return model,kv

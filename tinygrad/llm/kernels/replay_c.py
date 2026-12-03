@@ -273,7 +273,28 @@ wl_stats = {"rewritten": 0, "kept": 0, "failed": 0, "by_name": {}}
 # to its kernel name, inside the shipped C program, so the number is the replay path's own wall.
 # Costs ~2 clock_gettime per call (746 per 2B step, ~20 us), so it is off unless a probe sets it.
 SITE_TIMING = False
+#: Also record every call's duration in execution order (`replay_sequence`). Off by default: the
+#: per-slot sums are all the aggregate tables need, and this adds one store per call plus a 4096-slot
+#: array to the emitted source. The per-layer table is the only consumer.
+#:
+#: `SITE_SEQUENCE` needs `SITE_TIMING`, and `SITE_TIMING` is not free in an A/B: it perturbs the
+#: arms differently (measured: the pack's -5.40 ms host win became +26.7 ms with per-call timing on).
+#: So the per-layer *A/B* uses `SITE_STAMPS` below, which reads the clock once per marker call.
+SITE_SEQUENCE = False
+#: One clock read per call whose name contains one of `SITE_STAMP_MATCH`, recording the call's
+#: START time in execution order (`replay_stamps`). A layer boundary is a marker, so the wall time
+#: between consecutive markers is that layer's time, measured with ~35 clock reads per prefill
+#: instead of 1063 pairs. This is what makes a per-layer delta a valid A/B: the instrumentation
+#: cost is the same two clock reads per marker in both arms and cannot favour an arm that removes
+#: intra-layer calls.
+SITE_STAMPS = False
+SITE_STAMP_MATCH: tuple[str, ...] = ("rockchip_attn",)
 SITE_SLOTS: dict[str, int] = {}
+#: Authoritative slot -> name table. The emitted arrays are fixed at `SITE_MAX` slots because a
+#: segment is emitted before every later call site is known; sizing them by `len(SITE_SLOTS)` at
+#: emission let an early segment write past its own array.
+SITE_NAMES: list[str] = []
+SITE_MAX = 4096
 # Emission order of the replay calls, so a kernel name that appears several times per layer can be
 # attributed to the site that emitted it (the table aggregates by name, which cannot tell three
 # E_256_4 adds apart).
@@ -283,7 +304,10 @@ COMPILED: list = []
 
 def site_slot(name: str) -> int:
   if name not in SITE_SLOTS:
-    SITE_SLOTS[name] = len(SITE_SLOTS)
+    if len(SITE_NAMES) >= SITE_MAX:
+      raise RuntimeError(f"more than {SITE_MAX} replay call sites")
+    SITE_SLOTS[name] = len(SITE_NAMES)
+    SITE_NAMES.append(name)
   return SITE_SLOTS[name]
 wl_names: set[str] = set()
 WL_LOG = pathlib.Path("/tmp/opencode/wl_replay.log")
@@ -553,13 +577,28 @@ def build(linear, inputs):
         # buffer. Pass them unpacked and the callee dereferences an address as if it were the
         # buffer, which is the CALL 0 segfault. Pack on the stack, exactly like Program.__call__.
         stores = " ".join(f"a[{i}]={a};" for i, a in enumerate(args))
+        if SITE_STAMPS and any(_m in _call_name for _m in SITE_STAMP_MATCH):
+          slot = site_slot(_call_name)
+          body.append(f"  {{long _s0[2];clock_gettime(1,_s0);{stores} "
+                      f"((void(*)(void *)){addr}ULL)(a);"
+                      f"rt_stamp_site[rt_stampn]={slot};"
+                      f"rt_stamp_ns[rt_stampn++]=(U64)_s0[0]*1000000000ULL+(U64)_s0[1];}}")
+          calls_in_body += 1
+          if calls_in_body >= MAX_CALLS_PER_SEG:
+            seg = flush()
+            if MAX_CALLS_PER_SEG == 1 and seg is not None: call_sites[seg] = (call_names[-1], ast)
+          per_call.append((c, ast, list(descs_raw)))
+          continue
         if SITE_TIMING:
           CALL_ORDER.append(_call_name)
           slot = site_slot(_call_name)
+          seq_store = (f" rt_seq_site[rt_seqn]={slot};"
+                       f" rt_seq[rt_seqn++]=(U64)(_u1[0]-_u0[0])*1000000000ULL+(U64)(_u1[1]-_u0[1]);"
+                       if SITE_SEQUENCE else "")
           body.append(f"  {{long _u0[2],_u1[2];clock_gettime(1,_u0);{stores} "
                       f"((void(*)(void *)){addr}ULL)(a);clock_gettime(1,_u1);"
                       f"rt_ns[{slot}]+=(U64)(_u1[0]-_u0[0])*1000000000ULL+(U64)(_u1[1]-_u0[1]);"
-                      f"rt_n[{slot}]++;}}")
+                      f"rt_n[{slot}]++;{seq_store}}}")
         else:
           body.append(f"  {stores} ((void(*)(void *)){addr}ULL)(a);")
         calls_in_body += 1
@@ -579,16 +618,26 @@ def build(linear, inputs):
     raise Unsupported("no compilable segment")
 
   timing_decl = ""
+  if SITE_STAMPS:
+    timing_decl = (f"extern int clock_gettime(int,void*);\n"
+                   f"static unsigned long long rt_stamp_ns[{SITE_MAX}]; static int rt_stamp_site[{SITE_MAX}];"
+                   f" static int rt_stampn;\n"
+                   "void replay_stamps(unsigned long long *ns, int *sites, int *n) { *n = rt_stampn;\n"
+                   "  for (int i = 0; i < rt_stampn; i++) { ns[i] = rt_stamp_ns[i]; sites[i] = rt_stamp_site[i]; }\n"
+                   "  rt_stampn = 0; }\n")
   if SITE_TIMING:
     timing_decl = (f"extern int clock_gettime(int,void*);\n"
-                   f"static unsigned long long rt_ns[{len(SITE_SLOTS) or 1}],"
-                   f" rt_n[{len(SITE_SLOTS) or 1}];\n"
-                   f"void replay_times(unsigned long long *ns, unsigned long long *n) {{\n"
-                   + "".join(f"  ns[{i}]=rt_ns[{i}]; n[{i}]=rt_n[{i}];\n"
-                             for i in range(len(SITE_SLOTS) or 1))
+                   f"static unsigned long long rt_ns[{SITE_MAX}], rt_n[{SITE_MAX}];\n"
+                   f"void replay_times(unsigned long long *ns, unsigned long long *n, int maxn) {{\n"
+                   + "  for (int i = 0; i < maxn; i++) { ns[i]=rt_ns[i]; n[i]=rt_n[i]; }\n"
                    + "  for (int i = 0; i < 1; i++) rt_ns[i] = rt_ns[i];\n}\n"
                    "static unsigned long long rt_env[64];\n"
-                   "void replay_env(unsigned long long *out) { for (int i = 0; i < 64; i++) out[i] = rt_env[i]; }\n")
+                   + ("static unsigned long long rt_seq[4096]; static int rt_seq_site[4096]; static int rt_seqn;\n"
+                      "void replay_sequence(unsigned long long *ns, int *sites, int *n) { *n = rt_seqn;\n"
+                      "  for (int i = 0; i < rt_seqn; i++) { ns[i] = rt_seq[i]; sites[i] = rt_seq_site[i]; }\n"
+                      "  rt_seqn = 0; }\n"
+                      if SITE_SEQUENCE else "")
+                   + "void replay_env(unsigned long long *out) { for (int i = 0; i < 64; i++) out[i] = rt_env[i]; }\n")
   source = ("#include <string.h>\n#include <stdio.h>\n"
             "typedef unsigned long long U64;\n"
             "typedef unsigned long UL;\n" + timing_decl + "\n".join(src))
@@ -684,6 +733,7 @@ def install() -> None:
     ok = comp.run(ctx, lambda c: _R.pm_exec.rewrite(c, ctx))
     stats["exec_ms"] += (time.perf_counter() - t0) * 1e3
     if not ok:
+      stats["fell_back"] += 1
       return orig(linear, var_vals, input_uops, update_stats, jit, wait)
 
   _R.run_linear = patched
