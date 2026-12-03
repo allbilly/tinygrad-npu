@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Re-measure the 12 rows ONE MODEL AT A TIME, dropping the page cache before each.
+#
+# Why this exists: `pinned_12.sh` runs the 12 models back to back in one process chain, so by the last
+# rows the page cache holds ~12 checkpoints (up to 60 GB of pages on a 15 GB board) and the kernel is
+# reclaiming under the benchmark. Measured cost of that, same argv and same pinned clocks:
+#
+#   DSOCR   clean artefact  prefill_npu_ms 27.2 / 27.2 / 37.9   ttft 634.2 / 644.8 / 695.9   decode 38.36
+#           sweep last row  prefill_npu_ms 84.1 / 32.6 / 64.7   ttft 847.2 / 709.7 / 929.7   decode 28.44
+#   Gemma4  clean artefact  11.36 tok/s at 68-71 C              10.98 tok/s at 78-81 C
+#
+# The device-time field is measured around the submit, so a submit that blocks on page allocation is
+# indistinguishable from slow NPU work in the headline. One row per boot-fresh cache removes it.
+#
+# Clock pins are checked, never applied (prepare_clocks_rk3588.sh is the canonical script and is
+# root-owned). The cache drop is best-effort: `sudo -n` may be denied, and the log says which happened.
+set -u
+cd /home/orangepi/pr/tinygrad || exit 1
+CK=/home/orangepi/vlm-bench/baseline-20261021/checkpoints
+OUT=docs/rknpu/results
+PREFIX=regress
+LOG=$OUT/pinned12-regress.log
+: > "$LOG"
+
+say() { echo "$*" | tee -a "$LOG"; }
+
+gov6=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor)
+ddr=$(cat /sys/class/devfreq/dmc/cur_freq)
+npu_min=$(cat /sys/class/devfreq/fdab0000.npu/min_freq)
+say "clocks: cpu6=$gov6 ddr=$ddr npu_min=$npu_min"
+[ "$gov6" = performance ] && [ "$ddr" = 2112000000 ] && [ "$npu_min" = 1000000000 ] || {
+  say "REFUSING: clocks are not pinned"; exit 2; }
+
+# Every row must start from the same state, and there are two state variables that move the number:
+# the page cache (measured: DSOCR prefill_npu 27.2 -> 84.1 ms on the same argv) and temperature
+# (measured: Gemma4 11.36 tok/s at 68-71 C vs 10.98 at 78-81 C). The board cools from 84 C to 64 C in
+# about five minutes when idle, so waiting costs little and removes the drift instead of recording it.
+T_START=${T_START:-65}
+
+wait_cool() {
+  local t
+  t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
+  while [ "$t" -gt "$T_START" ]; do sleep 10; t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp); done
+}
+
+drop_caches() {
+  if sudo -n sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches' 2>/dev/null; then
+    say "  cache drop: ok, MemAvailable=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo) MB"
+  else
+    say "  cache drop: DENIED (sudo -n); row runs with whatever cache exists"
+  fi
+}
+
+run() { # name ckpt [extra args...]
+  local name=$1 ck=$2; shift 2
+  local dir="$OUT/$PREFIX-$name"
+  if [ -f "$dir/report.json" ] && \
+     [ "$(.venv/bin/python -c "import json;print(len(json.load(open('$dir/report.json'))['ttft_ms']))" 2>/dev/null)" = 3 ]; then
+    say "=== $name SKIP (3 trials)"; return
+  fi
+  [ -f "$ck" ] || { say "=== $name MISSING CHECKPOINT $ck"; return; }
+  wait_cool
+  drop_caches
+  say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
+  DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
+    --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
+    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 "$@" 2>&1 \
+    | grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" | tail -2 | tee -a "$LOG"
+  say "DONE $name $(date -u +%H:%M:%S)"
+}
+
+run qwen35-4b   $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
+run qwen35-08b  $CK/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf
+run qwen35-2b   $CK/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf
+run qwen25-15b  $CK/Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf
+run gemma2-2b   $CK/Gemma2-2B/gemma-2-2b-it-Q8_0.gguf
+run phi3-38b    $CK/Phi3-3.8B/Phi-3-mini-4k-instruct-Q8_0.gguf
+run qwen3-vl-2b $CK/Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf
+run qwen3-06b   $CK/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf
+# The sweep asked for qwen2_0_5b-... (underscore) and the file on disk is qwen2-0_5b-... (hyphen); the
+# sha256 of this file matches the ledger row's recorded hash, so this is the right checkpoint.
+run qwen2-05b   $CK/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf
+run tinyllama   $CK/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
+run gemma4-e2b  $CK/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf
+
+say "=== deepseekocr-3b $(date -u +%H:%M:%S)"
+wait_cool
+drop_caches
+DEV=CPU timeout 1800 .venv/bin/python -u docs/rknpu/results/dsocr-npu/bench_dsocr_npu.py \
+  --q8-experts --ckpt "$CK/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
+  --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
+  --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 2>&1 \
+  | grep -E "median ttft|Bad address|Error" | tail -2 | tee -a "$LOG"
+
+say "done $(date -u +%H:%M:%S)"

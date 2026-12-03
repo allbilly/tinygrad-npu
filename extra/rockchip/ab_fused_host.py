@@ -67,6 +67,7 @@ import tinygrad.llm.gemma4 as _G4  # noqa: E402
 #: the next arm can restore exactly what ships, rather than re-deriving it from the mutated constant.
 WIDE_SHIPPED = tuple(NL.PACK_SEPARATE_LAYERS)
 
+
 def _RC_SEG() -> int:
   import tinygrad.llm.kernels.replay_c as _RC
   return _RC.MAX_CALLS_PER_SEG
@@ -605,7 +606,9 @@ def main() -> int:
     print(f"loaded, {n_lin} NPU linears, context {max_context}", flush=True)
 
     from tinygrad.uop.ops import UOp
-    prompt = Tensor(ids, dtype="int32").reshape(1, args.prompt)
+    # Realized once: a lazy input is realized inside `_prepare_jit_inputs` on every
+    # forward, which measured 21-22 ms per call in this process (M619).
+    prompt = Tensor(ids, dtype="int32").reshape(1, args.prompt).contiguous().realize()
     temperature = Tensor([0.0])
     v_start = UOp.variable("start_pos", 0, max_context - 1)
     pos_zero = v_start.bind(0)

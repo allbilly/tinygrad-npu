@@ -59,7 +59,8 @@ def main() -> int:
     model, _ = Transformer.from_gguf(ckpt, max_context=512)
     NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
     tp, var = Tensor([0.0]), UOp.variable("start_pos", 0, 511)
-    prompt = Tensor(ids, dtype="int32").reshape(1, -1)
+    # Realized once: a lazy input costs 21-22 ms per forward inside the JIT (M619).
+    prompt = Tensor(ids, dtype="int32").reshape(1, -1).contiguous().realize()
     hw = Device["ROCKCHIP:0"].hw
 
     # Warm: captures the graph and builds the replay segments. Timing a first call would include

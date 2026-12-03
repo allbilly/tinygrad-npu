@@ -246,7 +246,11 @@ def main(*, replay_installed: bool = False) -> int:
     load_seconds = time.time() - started
 
     temperature = Tensor([0.0])
-    prompt_tensor = Tensor(ids, dtype="int32").reshape(1, args.prompt)
+    # Realized once, outside every trial. A lazy input is realized inside `_prepare_jit_inputs` on
+    # every forward, and that 512-byte realize costs 21-22 ms per call in this process (1.2 ms in a
+    # bare one), measured 5/5 as 468.5 -> 446.5 ms per prefill (`M619`). The comment below about
+    # binding `v_start` once is the same defect class: per-trial setup inside the timed region.
+    prompt_tensor = Tensor(ids, dtype="int32").reshape(1, args.prompt).contiguous().realize()
     # Hoisted lookup (`--embd`): the row is gathered here, from a zero-copy view of the fp16 table, so
     # the captured graph does not run nn/_embedding_fwd's mask over all 248,320 vocabulary entries.
     # Zero-copy because the mask selects exactly one non-zero fp16 row and sums it with zeros, which is
