@@ -14,6 +14,8 @@ Targets, controls and promotion gates live in [the parity plan](../plan-to-parit
 | qwen35-4b row | **1200.32 ms / 6.749 tok/s** (3 trials, spread 1.0 ms, one flagged soft reset) on the fixed tree; ahead of oNPU 1263.09 / 6.48 and RKLLM 2068.88 / 6.22 |
 | qwen35-4b memory | fixed and bitwise: **9759 → 5508 MiB** staged; see below |
 | DeepSeekOCR-3B | separate correctness track; its old passing report is not a certificate for the current path |
+| gemma4 decode | per-layer table says on par: every block at or below the reference, layer 1 at 1.418 vs 1.443; `gemma4-decode-layers.md` |
+| deepseekocr prefill | 605.3 ms, 457.3 of it CPU expert GEMM; the NPU expert lever is rejected at 294 ms per call; `deepseekocr-prefill-layers.md` |
 | tinyllama decode | 26.7479 against a published 27.04, the only published cell still behind |
 
 ## The 4B staging defect, and what fixed it
