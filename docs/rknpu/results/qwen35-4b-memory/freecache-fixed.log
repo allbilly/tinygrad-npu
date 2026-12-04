@@ -1,0 +1,6 @@
+after load               rss=  5015 MiB avail= 10068 MiB
+after prepare            rss=  9758 MiB avail=  5215 MiB
+after free_cache         rss=  9758 MiB avail=  5215 MiB
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

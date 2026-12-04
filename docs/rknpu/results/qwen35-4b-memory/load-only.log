@@ -1,0 +1,9 @@
+start                  rss=    42 MiB peak=    42 MiB vsz=    584 MiB avail= 15085 MiB swapfree=  7866 MiB
+from_gguf              rss=  5015 MiB peak=  9289 MiB vsz=   5557 MiB avail= 10113 MiB swapfree=  7866 MiB
+replace_linears(249)   rss=  5015 MiB peak=  9289 MiB vsz=   5557 MiB avail= 10113 MiB swapfree=  7866 MiB
+prepare_linears        rss=  9757 MiB peak=  9757 MiB vsz=  10515 MiB avail=  5153 MiB swapfree=  7861 MiB
+npu weights MiB 4010 linears 249
+done                   rss=  9757 MiB peak=  9757 MiB vsz=  10515 MiB avail=  5153 MiB swapfree=  7861 MiB
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

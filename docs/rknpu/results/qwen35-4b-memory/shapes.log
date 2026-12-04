@@ -1,0 +1,7 @@
+prefill: 265 new plans
+   prefill max k among new plans: 4096
+decode: 192 new plans
+   decode max k among new plans: 4096
+
+[thread_split] compile_cached calls 58, names [('qz_row_n_pack', 39), ('E_1950720_8_4', 9), ('E_983040_8_4', 1), ('E_2560_32_2', 1), ('E_7905280_4', 1), ('E_737280_32_2', 1), ('E_819200_8_4', 1), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1), ('rockchip_q8_embed_1_2560', 1)]
+[thread_split] transforms applied: NONE

@@ -1,0 +1,5 @@
+after load    [('(deleted)', '4909 MiB'), ('[anon]', '72 MiB'), ('[heap]', '17 MiB'), ('ython-3.12.12-linux-aarch64-gnu/bin/python3.12', '2 MiB'), ('es/numpy.libs/libscipy_openblas64_-1b7162d6.so', '0 MiB'), ('tiarray_umath.cpython-312-aarch64-linux-gnu.so', '0 MiB')]
+after prepare [('(deleted)', '5550 MiB'), ('/dev/dri/card1', '4010 MiB'), ('[anon]', '81 MiB'), ('[heap]', '19 MiB'), ('ython-3.12.12-linux-aarch64-gnu/bin/python3.12', '2 MiB'), ('es/numpy.libs/libscipy_openblas64_-1b7162d6.so', '0 MiB')]
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

@@ -1,0 +1,11 @@
+--- after load: 2 mappings >= 64 MiB
+     644 MiB  7e33570000-7e5b994000 rw-s 00000000 00:01 136021                         /dev/zero (deleted)
+     644 MiB  7d28438000-7d5085c000 rw-s 00000000 00:01 150759                         /dev/zero (deleted)
+--- after prepare: 4 mappings >= 64 MiB
+     644 MiB  7e33570000-7e5b994000 rw-s 00000000 00:01 136021                         /dev/zero (deleted)
+     644 MiB  7d28438000-7d5085c000 rw-s 00000000 00:01 150759                         /dev/zero (deleted)
+     119 MiB  7e68451000-7e6fb79000 rw-s 00000000 00:01 154887                         /dev/zero (deleted)
+     119 MiB  7d20d28000-7d28438000 rw-s 00000000 00:01 154893                         /dev/zero (deleted)
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

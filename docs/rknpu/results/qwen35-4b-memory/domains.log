@@ -1,0 +1,7 @@
+after load RSS 5016 MiB
+domains GiB [2.99, 0.92]
+after prepare RSS 9757 MiB
+packed MiB 4010
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

@@ -1,0 +1,13 @@
+linears 249
+Traceback (most recent call last):
+  File "/tmp/opencode/check_4b_shapes.py", line 47, in <module>
+    walk(model)
+  File "/tmp/opencode/check_4b_shapes.py", line 45, in walk
+    walk(child, f"{path}.{name}")
+  File "/tmp/opencode/check_4b_shapes.py", line 43, in walk
+    for i, c in enumerate(child): walk(c, f"{path}.{name}[{i}]")
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/opencode/check_4b_shapes.py", line 40, in walk
+    for name, child in list(vars(x).items()):
+                            ^^^^^^^
+TypeError: vars() argument must have __dict__ attribute

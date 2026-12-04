@@ -1,0 +1,6 @@
+after prepare                  rss=  9757 MiB
+token_embd realized            rss= 10969 MiB
+disk device released           rss= 10971 MiB
+
+[thread_split] compile_cached calls 14, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1), ('E_19865600_8_4', 1)]
+[thread_split] transforms applied: NONE

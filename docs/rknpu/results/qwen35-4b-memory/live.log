@@ -1,0 +1,5 @@
+after load    {'CPU': '644 MiB'}
+after prepare {'CPU': '652 MiB', 'ROCKCHIP': '3066 MiB', 'ROCKCHIP:1': '944 MiB'}
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

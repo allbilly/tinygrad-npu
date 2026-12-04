@@ -1,0 +1,8 @@
+after load                 rss=  5014 MiB private_dirty=  5001 MiB
+after prepare              rss=  9757 MiB private_dirty=  9664 MiB
+disk device DISK:/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
+mapping NoneType
+after MADV_DONTNEED        rss=  9800 MiB private_dirty=  9696 MiB
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

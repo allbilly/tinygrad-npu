@@ -1,0 +1,6 @@
+after load               rss=  5015 MiB avail= 10032 MiB {'Rss': 5015, 'Shared_Clean': 2, 'Private_Clean': 10, 'Private_Dirty': 5002, 'Anonymous': 93}
+after prepare            rss=  5508 MiB avail=  9433 MiB {'Rss': 5508, 'Shared_Clean': 10, 'Private_Clean': 82, 'Private_Dirty': 5414, 'Anonymous': 104}
+after free_cache         rss=  5508 MiB avail=  9434 MiB {'Rss': 5508, 'Shared_Clean': 10, 'Private_Clean': 82, 'Private_Dirty': 5414, 'Anonymous': 104}
+
+[thread_split] compile_cached calls 13, names [('E_1950720_8_4', 9), ('E_2560_128_8_4', 1), ('E_2560_3', 1), ('E_327680_8_4', 1), ('E_62080_4', 1)]
+[thread_split] transforms applied: NONE

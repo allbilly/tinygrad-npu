@@ -1,0 +1,10 @@
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+fused 112 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 70.3s, 129 linears, prompt tokenizer
+  warmup 1/1 prefill 41.9s 265 submits 0.5s in npu
+{"event": "first_token", "index": 0, "first_token_ms": 41914.58013800002}
+  warmup 1/1 done decode 0.07 tok/s (14.1s) 193.0 submits/token 609.0 tasks/token npu 183.8 ms/token
+{"event": "run", "index": 0, "first_token_ms": 41914.58013800002, "decode_tps": 0.07090434052119451, "prefill_submits": 265, "decode_submits": 193}
+  warmup 1/1 thermal start 70.2 C -> end 69.3 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  trial 1/1 prefill 12.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 1, "first_token_ms": 12157.014392000747}
