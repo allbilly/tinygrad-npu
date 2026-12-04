@@ -522,3 +522,22 @@ Also worth noting in the same table: our down GEMM is 8 % slower than our own up
 13.40) for identical MACs, while the reference's down is 34 % *faster* than its up (8.91 against
 13.46). Whatever favours n=1280, k=896 in their layout is absent from ours, and that asymmetry is the
 concrete target.
+
+## The down-shape asymmetry is not the prefetch either
+
+The one concrete difference the shapes suggested was the prefetch guard: with 28 k-blocks, `b + 8 <
+blocks` skips the prefetch on the last two groups, so prefetching one group ahead covers six of seven.
+
+| build | up GEMM | down GEMM |
+| --- | --: | --: |
+| `b + 8` guard (shipped) | **294.80 ms** | **159.80 ms** |
+| `b + 4` guard | 304.62 ms | 161.93 ms |
+
+Both regressed about 3 %, so the prefetch distance is not the asymmetry and the shipped form is the
+better one. Reverted.
+
+At this point the down GEMM's 1.63x against the reference (14.54 against 8.91) and our own 8 %
+up/down asymmetry have each survived every structural hypothesis that can be tested from the source:
+loop order, accumulator residency, row tiling, weight format, threading via the splitter and via the
+reference's pool, and now prefetch distance. What remains is a per-instruction question, and this host
+has no cycle counters available without root (`perf` absent, `perf_event_paranoid=2`).
