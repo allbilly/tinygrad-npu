@@ -32,6 +32,17 @@ host time, at a row that ran to 79.5 °C with eleven checkpoints in page cache; 
 held 75.8-77.6 °C on a clean board. 426.39 stands as the row's number until a paired re-run settles
 whether the staging fix moved host time on this model.
 
+## deepseekocr-3b: the row is certified at 542 ms
+
+The number to certify this row on is **542 ms**, three measured trials of its own harness on the
+standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.7, band 73.0-78.5 C).
+Against the reference's **565.61 ms at 66.5 C** that is **23.6 ms (4.2 %) ahead while 7-12 C hotter**,
+and 12.2 % ahead of the published 617.63 cell. Protocol caveat: the reference artefact is 1+1 at
+`tokens=1`; ours is 3+3 at `gen 8`, so this is a cross-protocol comparison on the same prompt.
+
+The 720.2 ms below is what the sweep measured for this row at its own 84-85 C band, which is the
+hottest of any row in the table and not the row's certified value.
+
 ## deepseekocr-3b is a temperature artefact
 
 Its baseline `dsocr-split-clean2` ran at **79.5-82.2 °C**. The 12-row runner cannot reach that band
