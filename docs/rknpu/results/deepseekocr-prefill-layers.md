@@ -333,3 +333,32 @@ structure and the column split. That is a format change with its own numerics ga
 What is established: the target is real (32.6 against 52.2 ms per MoE block on the same board), it is
 CPU-side, and the mechanism is those two things. What is not established: that the 4.73 GB fits
 alongside the rest of this row, which needs a memory check before any of it is built.
+
+## The fp16 port was built and measured: 7.6x slower, because the splitter refuses it
+
+Built as specified: `pack_f16_experts` in the reference layout (experts, columns/16, k, 16), float
+activations, and `q8_grouped_f16` as an outer product with 16-column tiles, four activation rows per
+weight pass and the outer loop over column blocks. Memory was checked first: the row goes from
+~6.7 GiB to ~8.9 GiB with 4.73 GB of fp16 experts, against 14.7 GiB available.
+
+| build | ms / 22 calls | ms per call |
+| --- | --: | --: |
+| shipped int8 `q8_grouped` | **294.80** | **13.40** |
+| fp16 outer product, two nested loops | 2248.76 | 102.22 |
+| fp16, flat job loop | 2238.41 | 101.75 |
+| fp16, flat loop with a literal bound | 2237.66 | 101.71 |
+
+The cause is in the transform log: `transforms applied` never lists `q8_grouped_f16`, so the kernel
+runs on one core while the shipped one is split four ways. Two restructurings (flat job loop, literal
+bound) did not change that. Even divided by four the fp16 kernel would be ~560 ms, still behind the
+int8 path, so the naively ported structure is not the reference's speed even before threading.
+
+What the reference has that this harness does not is an explicit `parallel_fn` pool callback that
+`rockchip_cpu_expert` calls itself. Our kernel parallelism comes from the source splitter, and the
+splitter does not accept this body. A port therefore needs either the splitter taught this kernel or
+the pool callback wired into a generated C body, both of which are changes to the threading path
+rather than to the expert math.
+
+Reverted. Five expert designs have now been measured against the shipped 294.80 ms: row-scale 761.74
+and 850.85, row-scale with inlined loads 851.13, the NPU plan at 294 ms per call, and this fp16 port
+at 2237.66.
