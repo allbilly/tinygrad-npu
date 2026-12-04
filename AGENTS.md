@@ -38,8 +38,9 @@ means a different configuration, not a different machine.
 Source epochs are partly gone: 26-33 source pins per cohort no longer reproduce, so the command is exact
 but the tree it pinned is not on disk. The archive's Qwen3.5 gate is 52-55 C and **fails by being too
 cold** (the board idles at 51.8, and its own 0.8B attempt timed out with zero in-band samples): warm the
-board into the band before starting, and do not read that timeout as "impossible". Protocols differ per cohort (3+10, 1+3, 3+3) - always quote the
-protocol with the number. Per-model detail: `docs/rknpu/results/repro-paths-{a,b,c}.md`.
+board into the band before starting, and do not read that timeout as "impossible". Protocols differ per
+cohort (3+10, 1+3, 3+3) - always quote the protocol with the number. Per-model detail:
+`docs/rknpu/results/repro-paths-{a,b,c}.md`.
 
 ## Running
 
