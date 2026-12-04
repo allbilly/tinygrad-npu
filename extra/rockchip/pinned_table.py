@@ -93,6 +93,7 @@ def facts(d: dict) -> tuple[str, str, str]:
 
 def main() -> int:
   prefix = "pinned"
+  fresh = "--fresh" in sys.argv
   for i, a in enumerate(sys.argv[1:]):
     if a == "--prefix" and i + 2 <= len(sys.argv[1:]):
       prefix = sys.argv[i + 2]
@@ -103,11 +104,14 @@ def main() -> int:
   both_r = both_o = 0
   missing = []
   for name, (rp, rd, op, od) in REF.items():
-    f = ROOT / f"{SRC.get(name, f'{prefix}-{name}')}" / "report.json"
+    # `--fresh` builds the table from the named prefix alone, ignoring SRC/DEC_SRC: it answers "do all
+    # twelve clean runs pass", not "what is each row's certified artefact".
+    art = f"{prefix}-{name}" if fresh else SRC.get(name, f"{prefix}-{name}")
+    f = ROOT / art / "report.json"
     if not f.exists():
       missing.append(name); continue
     d = json.loads(f.read_text())
-    dec_d = d if name not in DEC_SRC else json.loads((ROOT / DEC_SRC[name] / "report.json").read_text())
+    dec_d = d if (fresh or name not in DEC_SRC) else json.loads((ROOT / DEC_SRC[name] / "report.json").read_text())
     pre, dec = median(d["ttft_ms"]), median(dec_d["decode_tokens_per_second"])
     if len(d["ttft_ms"]) < 3:
       missing.append(f"{name}({len(d['ttft_ms'])} trials)"); continue
@@ -121,7 +125,7 @@ def main() -> int:
     print(f"{name:17}{pre:9.1f}{rp:9.1f}{100*(pre/rp-1):+6.1f}%{op:9.1f}{100*(pre/op-1):+6.1f}%"
           f"{dec:9.2f}{rd:8.2f}{100*(dec/rd-1):+6.1f}%{od:8.2f}{100*(dec/od-1):+6.1f}%"
           f"{band:>10}{100*(max(ts)/min(ts)-1):7.1f}%  {clk}{' ' + warn if warn else ''}"
-          f"  [{SRC.get(name, f'{prefix}-{name}')}{'+' + DEC_SRC[name] if name in DEC_SRC else ''}]")
+          f"  [{art}{'+' + DEC_SRC[name] if (name in DEC_SRC and not fresh) else ''}]")
   print(f"\nrows measured {rows}/12   ahead of RKLLM on both {both_r}/{rows}   ahead of oNPU on both {both_o}/{rows}")
   if missing:
     print(f"missing or incomplete: {', '.join(missing)}")

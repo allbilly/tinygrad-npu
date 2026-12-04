@@ -18,8 +18,8 @@ set -u
 cd /home/orangepi/pr/tinygrad || exit 1
 CK=/home/orangepi/vlm-bench/baseline-20261021/checkpoints
 OUT=docs/rknpu/results
-PREFIX=regress
-LOG=$OUT/pinned12-regress.log
+PREFIX=${PREFIX:-regress}
+LOG=${LOG:-$OUT/pinned12-regress.log}
 : > "$LOG"
 
 say() { echo "$*" | tee -a "$LOG"; }
