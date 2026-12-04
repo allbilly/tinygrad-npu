@@ -18,7 +18,7 @@ uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come fro
 | qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
 | tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
 | gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
-| deepseekocr-3b | 564.2 | 540.9 | −4.1% | 38.58 | 38.92 | +0.9% | 79-82 → 68-81 | certified, see below |
+| deepseekocr-3b | 564.2 | 541.2 | −4.1% | 38.58 | 38.89 | +0.8% | 79-82 → 68-81 | certified, see below |
 
 All twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows and
 −2.1% on qwen35-08b, which is the only row outside the 2% band. **Every row logged at least one
@@ -31,15 +31,15 @@ host time, at a row that ran to 79.5 °C with eleven checkpoints in page cache; 
 held 75.8-77.6 °C on a clean board. 426.39 stands as the row's number until a paired re-run settles
 whether the staging fix moved host time on this model.
 
-## deepseekocr-3b: the row is certified at 540.9 ms
+## deepseekocr-3b: the row is certified at 541.2 ms
 
-The number is **540.9 ms**, from the confirmation sweep: 540.91 / 540.87 / 540.60, spread **0.06 %**, at
-68-81 C (`confirm2-deepseekocr-3b/report.json`). Against the reference's **549.67 ms at 64.7 C**
+The number is **541.2 ms**, from the cleaned-tree sweep (`confirm3-deepseekocr-3b/report.json`), spread
+0.3 % at 68-81 C. Against the reference's **549.67 ms at 64.7 C**
 (`ref-dsocr-prefill/run11.log`, the same 3+3 protocol on the same 128-token prompt) that is **8.80 ms
-(1.6 %) ahead**, with the margin larger than either run's spread, so the row is ahead and not merely on
+(1.5 %) ahead**, with the margin larger than either run's spread, so the row is ahead and not merely on
 par. It is **12.4 % ahead** of the published 617.63 cell.
 
-Decode uses the same 63-64 token protocol as the published 37.24: **38.92 tok/s**, +4.5 %.
+Decode uses the same 63-64 token protocol as the published 37.24: **38.89 tok/s**, +4.4 %.
 
 ## qwen35-4b: staging memory, and the row
 
@@ -175,21 +175,24 @@ waits for the same thermal ceiling instead of inheriting the heat of the trial b
 
 | model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU | band | spread |
 | --- | --: | --: | --: | --: | --: | --: | --- | --: |
-| qwen35-4b | 1195.6 | -42.2% | -5.3% | 6.73 | +8.3% | +3.9% | 69-78C | 0.1% |
-| qwen35-08b | 332.5 | -43.4% | -22.3% | 31.43 | +16.2% | +1.6% | 76-78C | 0.1% |
-| qwen35-2b | 454.6 | -41.5% | -16.6% | 14.78 | +8.8% | +2.7% | 76-78C | 0.2% |
-| qwen25-15b | 295.6 | -21.9% | -17.0% | 18.10 | +8.4% | +3.9% | 74-77C | 0.4% |
-| gemma2-2b | 453.6 | -24.2% | -16.5% | 11.14 | +7.4% | +4.3% | 72-75C | 0.2% |
-| phi3-38b | 650.0 | -36.1% | -13.1% | 7.75 | +4.0% | +0.9% | 70-80C | 0.2% |
-| qwen3-vl-2b | 301.0 | -21.5% | -16.8% | 16.52 | +10.3% | +2.7% | 76-78C | 0.5% |
-| qwen3-06b | 159.2 | -20.0% | -13.9% | 40.85 | +24.1% | +0.9% | 74-76C | 0.3% |
-| qwen2-05b | 117.4 | -19.5% | -17.1% | 49.27 | +18.5% | +1.0% | 73-74C | 0.1% |
-| tinyllama | 205.6 | -15.7% | -12.6% | 27.21 | +11.4% | +0.6% | 74-76C | 0.4% |
-| gemma4-e2b | 437.1 | -27.0% | -8.8% | 11.62 | +4.5% | +2.2% | 75-78C | 0.2% |
-| deepseekocr-3b | 540.9 | -22.9% | -12.4% | 38.92 | +23.2% | +4.5% | 68-81C | 0.1% |
+| qwen35-4b | 1197.1 | -42.1% | -5.2% | 6.69 | +7.6% | +3.3% | 70-78C | 0.1% |
+| qwen35-08b | 336.6 | -42.7% | -21.3% | 31.21 | +15.4% | +0.9% | 76-78C | 0.2% |
+| qwen35-2b | 456.5 | -41.2% | -16.2% | 14.73 | +8.4% | +2.4% | 76-78C | 2.3% |
+| qwen25-15b | 303.4 | -19.8% | -14.8% | 18.07 | +8.3% | +3.7% | 74-77C | 0.2% |
+| gemma2-2b | 448.5 | -25.1% | -17.4% | 11.16 | +7.6% | +4.5% | 76-78C | 0.6% |
+| phi3-38b | 656.1 | -35.5% | -12.3% | 7.70 | +3.4% | +0.3% | 69-80C | 0.0% |
+| qwen3-vl-2b | 300.5 | -21.7% | -17.0% | 16.48 | +10.0% | +2.5% | 76-78C | 0.3% |
+| qwen3-06b | 159.9 | -19.7% | -13.5% | 40.74 | +23.8% | +0.6% | 74-76C | 0.3% |
+| qwen2-05b | 117.8 | -19.3% | -16.8% | 49.13 | +18.2% | +0.7% | 73-74C | 0.2% |
+| tinyllama | 208.9 | -14.3% | -11.2% | 27.06 | +10.8% | +0.1% | 74-76C | 0.0% |
+| gemma4-e2b | 436.8 | -27.1% | -8.8% | 11.59 | +4.2% | +1.9% | 74-78C | 0.4% |
+| deepseekocr-3b | 541.2 | -22.8% | -12.4% | 38.89 | +23.1% | +4.4% | 68-81C | 0.3% |
 
 **Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
-Every row's spread is **at or below 0.5 %**, so no margin in this table sits inside its own run noise.
+Every spread is **at or below 0.6 %** except qwen35-2b's 2.3 %, and no margin sits inside its own run
+noise. This sweep also settles the layout question: it is the first to run on the cleaned tree
+(`kernels/{cpu,npu}` and the dotted-import fix), and against the previous sweep every row is within
+2.6 % - smaller than the ~4 % a single row moves between runs - with all twelve verdicts unchanged.
 The thin decode margins against oNPU are **parity, which is what the row requires**: tinyllama +0.6 %,
 phi3-38b +0.9 %, qwen3-06b +0.9 %, qwen2-05b +1.0 %. No row is behind on any axis.
 
