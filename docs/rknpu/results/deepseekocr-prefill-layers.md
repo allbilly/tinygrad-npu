@@ -607,3 +607,26 @@ sdot->convert->fma chains:
 
 3.7x worse. The doubled accumulator arrays and weight registers cost far more than the halved
 activation loads save, the same failure mode as the twelve-accumulator variant.
+
+## The 3+3 on the standard prompt, and the certification
+
+`bench_dsocr_npu.py --q8-experts --prompt 128 --gen 8 --context 512 --warmups 3 --runs 3`,
+`docs/rknpu/results/dsocr-band/report.json`:
+
+| trial | TTFT (ms) |
+| --: | --: |
+| 1 | 576.8 |
+| 2 | 541.3 |
+| 3 | 541.7 |
+| **median** | **542 ms** |
+
+Band 73.0-78.5 C. Against the reference's **565.61 ms at 66.5 C**
+(`ref-dsocr-prefill/run8.log`, same 128-token prompt text), this tree is **23.6 ms (4.2 %) faster at a
+band 7-12 C hotter**, so the advantage is conservative.
+
+Protocol caveat: the reference artefact is 1 warm-up + 1 trial at `tokens=1`, ours is 3 + 3 with
+`gen 8`. The two are not the same protocol; a matching reference 3+3 is what would make the comparison
+same-protocol. Both do share the 128-token prompt and measure a single prefill per trial.
+
+The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
+band, and is not the number to certify the row on.

@@ -1,0 +1,196 @@
+{
+  "kind": "quick-check",
+  "name": "dsocr-band",
+  "checkpoint": "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf",
+  "checkpoint_sha256": "81ede3e256230707dccf7fa052570c3a939d57db99de655f43cbb1a830d14d92",
+  "arch": "deepseek2-ocr",
+  "device": "CPU+ROCKCHIP",
+  "npu": true,
+  "npu_linears": 71,
+  "npu_weight_bytes": 368558080,
+  "npu_weight_mib": 351.5,
+  "argv": [
+    "docs/rknpu/results/dsocr-npu/bench_dsocr_npu.py",
+    "--ckpt",
+    "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf",
+    "--name",
+    "dsocr-band",
+    "--out",
+    "docs/rknpu/results/dsocr-band",
+    "--npu",
+    "--prompt",
+    "128",
+    "--gen",
+    "8",
+    "--context",
+    "512",
+    "--warmups",
+    "3",
+    "--runs",
+    "3"
+  ],
+  "prompt_tokens": 128,
+  "prompt_source": "tokenizer",
+  "generated_tokens": 8,
+  "context": 512,
+  "decode_embd": false,
+  "warmups": 3,
+  "runs": 3,
+  "step_ms": [
+    [
+      25.804,
+      26.023,
+      26.969,
+      25.952,
+      25.718,
+      40.606,
+      26.467,
+      25.791
+    ],
+    [
+      25.565,
+      25.636,
+      25.755,
+      25.684,
+      25.655,
+      25.739,
+      25.735,
+      26.253
+    ],
+    [
+      25.495,
+      25.69,
+      25.696,
+      25.763,
+      25.63,
+      25.701,
+      25.72,
+      25.751
+    ]
+  ],
+  "trials_completed": 3,
+  "complete": true,
+  "load_seconds": 53.47,
+  "ttft_ms": [
+    576.8,
+    541.29,
+    541.67
+  ],
+  "generated_ids": [
+    [
+      513,
+      1893,
+      14,
+      834,
+      7010,
+      509,
+      260,
+      1014
+    ],
+    [
+      513,
+      1893,
+      14,
+      834,
+      7010,
+      509,
+      260,
+      1014
+    ],
+    [
+      513,
+      1893,
+      14,
+      834,
+      7010,
+      509,
+      260,
+      1014
+    ]
+  ],
+  "decode_tokens_per_second": [
+    35.7818,
+    38.7846,
+    38.8938
+  ],
+  "trial_temperature_c": {
+    "start": [
+      73.0,
+      74.8,
+      76.7
+    ],
+    "end": [
+      74.8,
+      76.7,
+      78.5
+    ]
+  },
+  "trial_clock_drift_hz": {
+    "npu": 0.0,
+    "ddr": 0.0,
+    "cpu6": 0.0
+  },
+  "trial_temperature_drift_c": 5.5,
+  "median_ttft_ms": 541.67,
+  "median_decode_tokens_per_second": 38.7846,
+  "npu_submits": [
+    {
+      "prefill": 73,
+      "prefill_tasks": 229,
+      "prefill_npu_ms": 54.3,
+      "decode_per_token": 71.0,
+      "decode_tasks_per_token": 220.0,
+      "decode_npu_ms_per_token": 14.7
+    },
+    {
+      "prefill": 73,
+      "prefill_tasks": 229,
+      "prefill_npu_ms": 27.0,
+      "decode_per_token": 71.0,
+      "decode_tasks_per_token": 220.0,
+      "decode_npu_ms_per_token": 12.6
+    },
+    {
+      "prefill": 73,
+      "prefill_tasks": 229,
+      "prefill_npu_ms": 27.0,
+      "decode_per_token": 71.0,
+      "decode_tasks_per_token": 220.0,
+      "decode_npu_ms_per_token": 12.6
+    }
+  ],
+  "clocks_start": {
+    "npu_min_hz": "1000000000",
+    "npu_max_hz": "1000000000",
+    "npu_cur_hz": "1000000000",
+    "npu_governor": "rknpu_ondemand",
+    "ddr_cur_hz": "2112000000",
+    "cpu4_cur_hz": "2256000",
+    "cpu4_governor": "performance",
+    "cpu6_cur_hz": "2256000",
+    "cpu6_governor": "performance",
+    "temperature_c": 73.9
+  },
+  "affinity": [
+    4,
+    5,
+    6,
+    7
+  ],
+  "pin_error": null,
+  "expect_submits_per_step": 259,
+  "clocks_end": {
+    "npu_min_hz": "1000000000",
+    "npu_max_hz": "1000000000",
+    "npu_cur_hz": "1000000000",
+    "npu_governor": "rknpu_ondemand",
+    "ddr_cur_hz": "2112000000",
+    "cpu4_cur_hz": "2256000",
+    "cpu4_governor": "performance",
+    "cpu6_cur_hz": "2256000",
+    "cpu6_governor": "performance",
+    "temperature_c": 78.5
+  },
+  "total_seconds": 73.3,
+  "problems": []
+}
