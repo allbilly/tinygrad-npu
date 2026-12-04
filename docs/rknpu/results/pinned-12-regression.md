@@ -92,6 +92,12 @@ What it buys: the forward now starts from 5.5 GiB resident instead of 9.7, so th
 a freshly booted board. Freeing once at the end of packing leaves the packing peak unchanged, so a
 board whose page cache is full can still evict during load; only the steady state moved.
 
+Numerics are unchanged: `logits_hash.py` returns `36d21772fbda7ad5` on this checkpoint with the fix
+and with it stashed, so the change is bitwise. The row itself is still unmeasured on the fixed tree.
+The board rebooted during that gate, which resets DDR to 528 MHz and every CPU to `ondemand`; the
+row and the eleven-row sweep must wait for `prepare_clocks_rk3588.sh` to be run as root, and their
+numbers are not valid before that.
+
 ## What the changes should and should not touch
 
 Only two changed code paths can reach a non-gemma4 row: `EMBED_PACKED`, which switches the
