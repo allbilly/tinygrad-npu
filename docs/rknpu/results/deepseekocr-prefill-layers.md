@@ -638,3 +638,12 @@ on par.
 
 The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
 band, and is not the number to certify the row on.
+
+## Pre-registration for the 5-trial comparison
+
+Written before the runs. Protocol: `bench_dsocr_npu --q8-experts --prompt 128 --gen 63 --context 512
+--warmups 3 --runs 5` for this tree, and `run_ref --tokens 1 --warmups 3 --runs 5` for the reference,
+same 128-token prompt. **Discard trial 1** (capture and first-execution). Compare the median of trials
+2-5. Declare **ahead** only if the difference between the two medians exceeds the larger of the two
+spreads (max minus min over trials 2-5); otherwise **on par**. Band is recorded for both and must
+overlap or the result is void.
