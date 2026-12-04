@@ -41,21 +41,14 @@ DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
   --out "$OUT/verify437-gemma4" --npu --prompt 128 --gen 63 --context 512 \
   --warmups 3 --runs 3 2>&1 | grep -E "median ttft|wrote report" | tail -2 | tee -a "$LOG"
 
-# Qwen3.5-4B runs last here and unconditionally. It was gated behind `--with-4b` while its staging
-# cost 9.76 GiB and the row died with exit 137 behind a full page cache; `prepare_linears` now frees
-# the 4249 MiB of dead staging buffers, so it stages at 5508 MiB and completes in about 175 s with
-# one flagged reset (M621). The MemAvailable check below is a memory precondition, not a hiding
-# place: it names the remedy (drop the page cache) instead of skipping silently.
-avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
-say "MemAvailable ${avail} MB before qwen35-4b"
-if [ "$avail" -lt 9000 ]; then
-  say "SKIP qwen35-4b: needs the page cache dropped first (sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches')"
-else
-  wait_cool
-  say "=== qwen35-4b $(date -u +%H:%M:%S)"
-  DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
-    --ckpt "$CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf" --name verify437-qwen35-4b \
-    --out "$OUT/verify437-qwen35-4b" --npu --prompt 128 --gen 63 --context 512 \
-    --warmups 3 --runs 3 2>&1 | grep -E "median ttft|wrote report|Killed" | tail -2 | tee -a "$LOG"
-fi
+# Qwen3.5-4B runs last here and unconditionally, like any other row. It was gated behind `--with-4b`
+# while its staging cost 9.76 GiB and the row died with exit 137 behind a full page cache;
+# `prepare_linears` now frees the 4249 MiB of dead staging buffers, so it stages at 5508 MiB and
+# completed in 175 s at the end of a twelve-row sweep with the cache full (M621).
+wait_cool
+say "=== qwen35-4b $(date -u +%H:%M:%S)"
+DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
+  --ckpt "$CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf" --name verify437-qwen35-4b \
+  --out "$OUT/verify437-qwen35-4b" --npu --prompt 128 --gen 63 --context 512 \
+  --warmups 3 --runs 3 2>&1 | grep -E "median ttft|wrote report|Killed" | tail -2 | tee -a "$LOG"
 say "done $(date -u +%H:%M:%S)"

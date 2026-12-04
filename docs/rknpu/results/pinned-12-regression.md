@@ -36,15 +36,16 @@ whether the staging fix moved host time on this model.
 
 Its baseline `dsocr-split-clean2` ran at **79.5-82.2 °C**. The 12-row runner cannot reach that band
 for this row: it heats to 84-85 °C itself, and the previous sweep under the same script
-(`clean-deepseekocr-3b`) read 765 / 776 / 729 ms at 84.1-85.0 °C. Today's row read 692 / 683 / 691
-at the same 84.1-85.0 °C, so the same-protocol comparison is **765 → 691, 9.7% faster**, and the
-+22.5% is the 79 °C baseline against an 85 °C run. Clock drift is zero on all three domains in
-both.
+(`clean-deepseekocr-3b`) read 765 / 776 / 729 ms at 84.1-85.0 °C. This sweep read **720.2 ms** at the
+same 84.1-85.0 °C, so the same-protocol comparison is **765 → 720, 5.9% faster**, and the +27.6% in
+the table is the 79 °C baseline (564.2 ms) against an 85 °C run. Temperature drift was 0.9 °C and
+clock drift zero on all three domains.
 
-## qwen35-4b: the row that could not be measured
+## qwen35-4b: staging memory, and the row
 
-Its sweep row and a retry both died with exit 137 (SIGKILL) after eleven checkpoints had filled the
-page cache. The 54.6 s "prefill" in that log is **warmup 2, the capture trial**, not a steady-state
+Its sweep row and a retry died with exit 137 (SIGKILL) after eleven checkpoints had filled the page
+cache, and an earlier pass had completed at 1200.32 ms on a clean board (`M624`). The 54.6 s
+"prefill" in the failure log is **warmup 2, the capture trial**, not a steady-state
 forward: `bench_llm.trial` times every warmup through the same path, and on capture the graph is
 traced and all 249 linears are lowered and compiled. The steady state is **1197.1 ms** from
 `probe_prefill_sites` on the same tree; the row's 3+3 TTFT on that tree is 1213 ms, and the two
@@ -56,10 +57,9 @@ Memory pressure is the documented mode for this row (`prefill_npu_ms` 27.2 -> 84
 when the cache was full), and the row needed 9.76 GB resident before the first submit, which left
 5.2 GB for the forward arena.
 
-It was skipped by default until the staging fix. It is now the **first row of
-`pinned_12_regress.sh`, unconditionally**, and `verify_437.sh` runs it after gemma4 behind a
-`MemAvailable` precondition rather than a flag. The memory defect behind the old requirement is fixed
-and measured below, and the row measures at 1200.32 ms.
+It is now a normal row: the **first of `pinned_12_regress.sh`** and the last of `verify_437.sh`, with
+no flag and no memory precondition in either. The defect behind the old gate is fixed and measured
+below, and the row measures at 1200.32 ms.
 
 ### Where its memory actually goes
 
