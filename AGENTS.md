@@ -74,9 +74,9 @@ cohort (3+10, 1+3, 3+3) - always quote the protocol with the number. Per-model d
 - **After any wedge or reboot: check orphans and the lock before starting again**, and re-pin the clocks
   (a reboot resets all three domains to `ondemand` / 528 MHz / 300 MHz). `fuser /tmp/rk3588_npu_submit.lock`
   and `pgrep -af bench_` first; kill by explicit PID.
-- **Memory is a hazard on this host.** The 4B stages ~5.5 GiB and `sudo -n` is denied, so the page cache
-  cannot be dropped. The sweep gates the 4B at 9216 MB free. When memory is short the fix is a reboot,
-  which costs two minutes against a lost hour.
+- **Memory is a hazard on this host.** The 4B's ~5.5 GiB RSS after packing is not its peak. Release
+  cached CPU buffers between linears during packing. The sweep requires 9216 MiB of `MemAvailable`
+  before the 4B row; that gate alone does not guarantee enough memory throughout the load.
 
 ## Measurement
 
