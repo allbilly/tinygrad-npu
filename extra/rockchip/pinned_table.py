@@ -40,15 +40,24 @@ REF = {
 # Qwen3-0.6B are the cool re-runs that replaced flagged rows: the sweep read 119% and 38% TTFT spread,
 # and both re-ran at 0% spread with zero drift on all three clocks.
 SRC = {
-  "deepseekocr-3b": "dsocr-split-clean2",
+  # DSOCR: the certified prefill is the 3+3 at 73-78 C (542.0), not the 84-85 C sweep row (564.2/720.2).
+  "deepseekocr-3b": "dsocr-band",
   "phi3-38b": "cert-wdma-phi3",
   "qwen3-06b": "qwen3-06b-rmsbaked-cert",
   "qwen2-05b": "qwen2-05b-attnhoist3-replay",
   "tinyllama": "tinyllama-attn-arms",      # 27.1539 at 73.0-74.8 C; V_HOIST + SOFTMAX_VEC, bitwise (M518)
-  "gemma4-e2b": "gemma4-pv8",
+  # The certified gemma4 row is the run after the prompt fix: 426.4 ms / 11.64 tok/s. `gemma4-pv8`
+  # predates it (513.9) and made this row read 7.3% behind oNPU on prefill, which is the fix, not the row.
+  "gemma4-e2b": "verify437-gemma4",
   "qwen25-15b": "qwen25-15b-clean",
   "qwen3-vl-2b": "qwen3vl-2b-f16",
 }
+
+
+# Rows whose decode belongs to a different artefact than their prefill: the certified prefill run and the
+# same-protocol decode run used different `--gen`. DSOCR's prefill is the 3+3 at gen 8; its decode must be
+# gen 63 to be comparable with the published 37.24, so it comes from the 5-trial run.
+DEC_SRC = {"deepseekocr-3b": "dsocr-5t"}
 
 
 def median(xs: list[float]) -> float:
@@ -89,7 +98,7 @@ def main() -> int:
       prefix = sys.argv[i + 2]
   print(f"source: {prefix}-<model>/report.json")
   print(f"{'model':17}{'pre':>9}{'RKLLM':>9}{'vs R':>7}{'oNPU':>9}{'vs O':>7}"
-        f"{'dec':>9}{'RKLLM':>8}{'vs R':>7}{'oNPU':>8}{'vs O':>7}  {'band':>10}{'spread':>8}  state")
+        f"{'dec':>9}{'RKLLM':>8}{'vs R':>7}{'oNPU':>8}{'vs O':>7}  {'band':>10}{'spread':>8}  state  [artefact]")
   rows = 0
   both_r = both_o = 0
   missing = []
@@ -98,7 +107,8 @@ def main() -> int:
     if not f.exists():
       missing.append(name); continue
     d = json.loads(f.read_text())
-    pre, dec = median(d["ttft_ms"]), median(d["decode_tokens_per_second"])
+    dec_d = d if name not in DEC_SRC else json.loads((ROOT / DEC_SRC[name] / "report.json").read_text())
+    pre, dec = median(d["ttft_ms"]), median(dec_d["decode_tokens_per_second"])
     if len(d["ttft_ms"]) < 3:
       missing.append(f"{name}({len(d['ttft_ms'])} trials)"); continue
     rows += 1
@@ -110,7 +120,8 @@ def main() -> int:
     ts = d["ttft_ms"]
     print(f"{name:17}{pre:9.1f}{rp:9.1f}{100*(pre/rp-1):+6.1f}%{op:9.1f}{100*(pre/op-1):+6.1f}%"
           f"{dec:9.2f}{rd:8.2f}{100*(dec/rd-1):+6.1f}%{od:8.2f}{100*(dec/od-1):+6.1f}%"
-          f"{band:>10}{100*(max(ts)/min(ts)-1):7.1f}%  {clk}{' ' + warn if warn else ''}")
+          f"{band:>10}{100*(max(ts)/min(ts)-1):7.1f}%  {clk}{' ' + warn if warn else ''}"
+          f"  [{SRC.get(name, f'{prefix}-{name}')}{'+' + DEC_SRC[name] if name in DEC_SRC else ''}]")
   print(f"\nrows measured {rows}/12   ahead of RKLLM on both {both_r}/{rows}   ahead of oNPU on both {both_o}/{rows}")
   if missing:
     print(f"missing or incomplete: {', '.join(missing)}")

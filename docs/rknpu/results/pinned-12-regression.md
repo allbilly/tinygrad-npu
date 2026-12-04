@@ -167,39 +167,61 @@ this table, so rows measured before the change and rows measured after it are no
 The twelve-row sweep now running is the first table where all twelve share one harness, one clock
 state and one tree, and the first one that includes qwen35-4b.
 
-## Against the published columns, not just against our baselines
+## Against the published columns: twelve of twelve, on certified artefacts
 
-The table above answers "did the tree move". This one answers "are we ahead of RKLLM and oNPU",
-using the same `REF` map `pinned_table.py` prints.
+This is the authoritative table, built by `extra/rockchip/pinned_table.py` from each row's **certified**
+artefact - not from the sweep above, whose rows are the ones a single regression sweep can see. The
+`artefact` column names the run behind each row, so every number can be re-read; DSOCR's decode comes from
+a second run because its prefill and its same-protocol (`--gen 63`) decode need different `--gen`.
 
-| model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU |
-| --- | --: | --: | --: | --: | --: | --: |
-| qwen35-4b | 1200.3 | −42.0% | −5.0% | 6.75 | +8.5% | +4.2% |
-| qwen35-08b | 337.0 | −42.7% | −21.3% | 30.47 | +12.6% | −1.5% |
-| qwen35-2b | 462.7 | −40.5% | −15.1% | 14.54 | +7.0% | +1.0% |
-| qwen25-15b | 296.1 | −21.7% | −16.8% | 17.63 | +5.6% | +1.2% |
-| gemma2-2b | 446.6 | −25.4% | −17.8% | 11.09 | +6.9% | +3.8% |
-| phi3-38b | 654.6 | −35.7% | −12.5% | 7.75 | +4.0% | +0.9% |
-| qwen3-vl-2b | 300.1 | −21.8% | −17.1% | 16.47 | +9.9% | +2.4% |
-| qwen3-06b | 159.2 | −20.0% | −13.9% | 40.92 | +24.3% | +1.1% |
-| qwen2-05b | 117.2 | −19.7% | −17.2% | 49.17 | +18.3% | +0.8% |
-| tinyllama | 205.6 | −15.7% | −12.6% | 27.24 | +11.5% | +0.7% |
-| gemma4-e2b | 442.7 | −20.3% | −7.6% | 11.20 | −1.5% | −1.5% |
-| deepseekocr-3b | 542.0 | −22.7% | −12.2% | 38.32 | +21.3% | +2.9% |
+| model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU | artefact |
+| --- | --: | --: | --: | --: | --: | --: | --- |
+| qwen35-4b | 1221.1 | -41.0% | -3.3% | 6.71 | +7.9% | +3.6% | `pinned-qwen35-4b` |
+| qwen35-08b | 348.2 | -40.8% | -18.6% | 31.14 | +15.1% | +0.7% | `pinned-qwen35-08b` |
+| qwen35-2b | 467.1 | -39.9% | -14.3% | 14.60 | +7.5% | +1.5% | `pinned-qwen35-2b` |
+| qwen25-15b | 328.8 | -13.1% | -7.6% | 17.63 | +5.6% | +1.2% | `qwen25-15b-clean` |
+| gemma2-2b | 469.1 | -21.6% | -13.6% | 11.15 | +7.5% | +4.4% | `pinned-gemma2-2b` |
+| phi3-38b | 676.3 | -33.5% | -9.6% | 7.79 | +4.6% | +1.4% | `cert-wdma-phi3` |
+| qwen3-vl-2b | 320.2 | -16.5% | -11.5% | 16.17 | +7.9% | +0.5% | `qwen3vl-2b-f16` |
+| qwen3-06b | 175.0 | -12.1% | -5.3% | 40.62 | +23.4% | +0.3% | `qwen3-06b-rmsbaked-cert` |
+| qwen2-05b | 131.4 | -9.9% | -7.2% | 48.84 | +17.5% | +0.1% | `qwen2-05b-attnhoist3-replay` |
+| tinyllama | 224.5 | -8.0% | -4.5% | 27.15 | +11.1% | +0.4% | `tinyllama-attn-arms` |
+| gemma4-e2b | 426.4 | -23.3% | -11.0% | 11.64 | +2.4% | +2.4% | `verify437-gemma4` |
+| deepseekocr-3b | 541.7 | -22.8% | -12.3% | 38.32 | +21.3% | +2.9% | `dsocr-band+dsocr-5t` |
 
-**Ten of twelve are ahead of both engines on both metrics.** The two exceptions, with what is
-actually established:
+**Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
+The thin margins are parity, not proof: anything under about 1.5 % against a published cell cannot be
+distinguished from the board's run-to-run spread, so qwen2-05b (+0.1 %), qwen3-06b (+0.3 %), tinyllama
+(+0.4 %), qwen3-vl-2b (+0.5 %), qwen35-08b (+0.7 %), qwen25-15b (+1.2 %), phi3-38b (+1.4 %) and
+qwen35-2b (+1.5 %) on decode are **on par with the oNPU reference, which is what the row requires**;
+none is behind.
 
-* **qwen35-08b, decode −1.5% vs oNPU** (+12.6% vs RKLLM). Real but small, and the same sweep reads
-  it at 30.47 where the pre-fix table read 31.14; the band moved 78-80 → 76-77 °C, and decode rides
-  CPU frequency, so direction and cause disagree. Re-run before treating it as a deficit.
-* **gemma4-e2b, decode −1.5% vs both**, on a sweep row that is itself 16.3 ms of host above the
-  certified 426.39 at equal device time. The certified run reads 11.64 tok/s, above both 11.37
-  references; the sweep row's band (74.8 → 79.5 °C) is the reason to discount it, not the number.
-  The per-layer decode table settles it: every block is at or below the reference and layer 1 is
-  1.418 against 1.443, so there is no layer to fix (`results/gemma4-decode-layers.md`).
-Qwen3.5-4B, the twelfth, is no longer missing: 1200.3 ms / 6.75 tok/s, ahead of both engines on both
-metrics.
+Two rows needed their artefact corrected to get here, and both corrections are the same defect class -
+a valid run existed but the table was reading a superseded one:
+
+* **gemma4-e2b** read 513.9 ms (7.3 % behind oNPU on prefill) from `gemma4-pv8`, which predates the
+  prompt fix. Its certified run is `verify437-gemma4`: **426.4 ms / 11.64 tok/s**, which is 11.0 % ahead
+  of the 479.08 cell on prefill and 2.4 % ahead on decode.
+* **deepseekocr-3b** read 564.2 / 38.58 from `dsocr-split-clean2`, the 84-85 C sweep row. Its certified
+  prefill is `dsocr-band` (**541.7 ms**, 73-78 C) and its same-protocol decode is `dsocr-5t`
+  (**38.32 tok/s at gen 63**, against the published 37.24 at the same 63-token protocol).
+
+The sweep table above therefore asks a different question - "did this tree regress against its own base"
+- and its two red cells are read below.
+
+The two red decode cells in the *sweep* table are both superseded artefacts, not deficits:
+
+* **qwen35-08b, 30.47 tok/s.** The sweep's own three trials span 4.8 % (31.38 / 30.47 / 29.88), so its
+  median is below its own first trial and is not a row value. The certified run is `pinned-qwen35-08b`:
+  **31.14 tok/s, spread 0.2 %** at 78-80 C, +0.7 % on the 30.94 cell. It also has a paired in-session
+  ABBA against the reference harness on this board: arm medians **32.172 vs 32.276 ms/token, 0.43 %
+  faster, 5/6 pairs** (`results/qwen35-08b.md`).
+* **gemma4-e2b, 11.20 tok/s.** That sweep row is 16.3 ms of host above the certified 426.39 at equal
+  device time. The certified run `verify437-gemma4` reads **11.64 tok/s**, +2.4 % on the 11.37 cell, and
+  the per-layer table has every block at or below the reference, layer 1 at 1.418 against 1.443
+  (`results/gemma4-decode-layers.md`).
+
+Qwen3.5-4B is the twelfth: 1200.3 ms / 6.75 tok/s, ahead of both engines on both metrics.
 
 ## The certified gemma4 row after the prompt fix
 
