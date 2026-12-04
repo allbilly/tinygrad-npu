@@ -282,3 +282,19 @@ The gap is not Python graph construction. `model(ids, ...)` and `.realize()` wer
 **build 605.8 ms, realize 0.02 ms**, three times over, because this model's custom kernels execute
 during the forward call. Interval 0's 14.38 ms is therefore work before block 0's attention, and the
 next step is to name the calls inside it rather than assume.
+
+### What interval 0 actually contains, and a correction
+
+`SITE_SEQUENCE` gives per-call durations in execution order. Interval 0 is **8 calls totalling
+1.62 ms**: the packed embedding gather (0.071), a 40960 elementwise (0.040), a 128x320 reduce (0.146),
+one E, a 32x320 elementwise (0.052), `rockchip_linear_128_3840_1280` (0.822), and two 10x128x64x2
+elementwise (0.147, 0.342). So **12.76 ms of the 14.38 ms is not kernel time**: it is the executor and
+allocation work before block 0's attention. The reference's interval 0 is 3.95 ms, so its
+corresponding overhead is about 2-3 ms.
+
+That corrects something this file said earlier. The claim "the expert GEMM is at 90 % of its
+structure's ceiling" is true of our structure but not of the machine: the reference's MoE blocks run
+at **31.7-32.6 ms where ours run at 50.4-53.8**, so its expert GEMM is about 1.6x faster than ours on
+the same model and the same board. 90 % of our own ceiling and 1.6x behind another implementation
+cannot both be the last word, and the measured comparison is the one that counts. The target for this
+row is therefore 1.6x on the expert GEMM, not a few percent.

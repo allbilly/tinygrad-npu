@@ -1,0 +1,21 @@
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+1 warning generated.
+interval 0 ends at call 8 (first attention site: rockchip_attn_128_512)
+ idx       ms  kernel
+   0    0.071  rockchip_q8_embed_128_1280_p
+   1    0.040  E[90m_[0m[31m40960[0m[90m_[0m[33m4[0m
+   2    0.146  r[90m_[0m[31m128[0m[90m_[0m[31m320[0m[90m_[0m[33m4[0m
+   3    0.000  E
+   4    0.052  E[90m_[0m[31m32[0m[90m_[0m[31m320[0m[90m_[0m[33m4[0m[90m_[0m[33m4[0m
+   5    0.822  rockchip_linear_128_3840_1280
+   6    0.147  E[90m_[0m[31m10[0m[90m_[0m[31m128[0m[90m_[0m[31m64[0m[90m_[0m[33m2[0m
+   7    0.342  E[90m_[0m[31m10[0m[90m_[0m[31m128[0m[90m_[0m[31m64[0m[90m_[0m[33m2[0m[90m_[0m[33m2[0m
+interval 0 total 1.620 ms over 8 calls
+
+[thread_split] compile_cached calls 62, names [('qz_row_n_pack', 18), ('E_975360_8_4', 4), ('q8_grouped', 4), ('E_40960_4', 3), ('E_192_4', 3), ('E_2293760_8_4', 2), ('q8_route', 2), ('r_128_320_4', 2), ('r_128_16_4', 2), ('E_57344_4', 2), ('E_128_6', 2), ('E_51200_32_3', 1)]
+[thread_split] transforms applied: {'q8_grouped': 4, 'E_32_320_4_4': 1, 'E_128_320_4': 1, 'E_57344_4': 2, 'E_229376_3': 1, 'E_768_224_4': 1}
