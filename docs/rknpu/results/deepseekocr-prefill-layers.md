@@ -171,3 +171,27 @@ a timing.
 A per-layer reference column therefore needs either an instrument added to the reference's DSOCR
 execution path, or the model run through the replay path it does not use here. Both are reference-side
 work, not a flag, and neither has been done.
+
+## The reference per-block probe, and why its numbers are not a column
+
+The reference's prefill is Python-driven (`for index, block in enumerate(self.blk)`, its
+`tinygrad/llm/model.py`), so its block loop can carry a timer. Done on a copy
+(`cp -a ~/tinygrad/tinygrad /home/orangepi/ref-probe/tinygrad`, never in the archive), realizing each
+block so the timer sees compute rather than graph construction, driven by `run_ref.py --backend
+/home/orangepi/ref-probe`. Two calls, stderr:
+
+```
+call 1: [1504.97, 3271.17, 365.75, 366.52, 366.89, 366.57, 366.25, 366.48, 367.11, 366.56, 367.07, 366.81]
+call 2: [ 550.71, 2594.53, 173.94, 174.02, 173.32, 173.74, 173.91, 174.14, 173.85, 173.85, 173.96, 174.20]
+```
+
+Blocks 2-11 are flat, which is what a homogeneous MoE stack should look like. Blocks 0 and 1 are
+dominated by compilation and first execution: 1.5 s and 3.3 s on the first call, and block 1 still
+2.6 s on the second. A column built from this would report that the model's cost is in block 1, which
+is a compile artefact. Realizing per block also breaks the captured execution the shipped path uses,
+so the shares are of an eager forward, not of the 564.2 ms cell.
+
+A usable reference column needs the timer inside the mechanism that actually runs its prefill. Its
+`ONPU_REPLAY_CALLS_OUT` ledger is that mechanism for the gemma4 rows, and the DSOCR path does not use
+it. Producing the column therefore needs a reference-side port of that ledger onto the DSOCR path,
+which is not a flag and has not been done.

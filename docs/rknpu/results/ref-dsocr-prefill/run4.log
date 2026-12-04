@@ -1,0 +1,7 @@
+launching: /home/orangepi/tinygrad/.venv/bin/python -m onpu.worker --model /home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf --context ...
+ready: DeepSeek OCR context=512 device=CPU after 94.7s
+trial 1: ttft_ms=46548.70 prefill_tps=2.75 decode_tps=1.67 prompt=128 temp=64.7C
+
+REFERENCE ttft [46548.7] median 46548.70 ms
+REFERENCE decode [1.671] median 1.671 tok/s
+prompt_tokens 128 tokens 2
