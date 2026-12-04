@@ -31,21 +31,66 @@ at the same 84.1-85.0 °C, so the same-protocol comparison is **765 → 691, 9.7
 +22.5% is the 79 °C baseline against an 85 °C run. Clock drift is zero on all three domains in
 both.
 
-## qwen35-4b could not be measured, and it wedged the board
+## qwen35-4b could not be measured
 
-Its sweep row and a retry both died with exit 137 (SIGKILL) while loading or running, after the
-page cache held eleven checkpoints. That row is the only one that needs a cache drop, and
-`sudo -n` is denied on this host, so the runner's own mitigation was unavailable.
+Its sweep row and a retry both died with exit 137 (SIGKILL) after eleven checkpoints had filled the
+page cache. The 54.6 s "prefill" in that log is **warmup 2, the capture trial**, not a steady-state
+forward: `bench_llm.trial` times every warmup through the same path, and on capture the graph is
+traced and all 249 linears are lowered and compiled. The steady state is **1197.1 ms** from
+`probe_prefill_sites` on the same tree, which matches its 1213 ms baseline. There is no 45x prefill
+regression in this row.
 
-The previous boot's kernel log shows nine `RKNPU: soft reset, num: 6` between 23:13 and 23:56 local,
-clustered on this row's attempts, and the board rebooted at the end of them. That is the driver
-timing out a submit that blocked on page reclaim, which is the failure mode this runner's header
-already records for this model (`prefill_npu_ms` 27.2 -> 84.1 on the same argv). The reset is a
-consequence of memory pressure, not of a changed NPU task: none of the changed code paths reach
-this model's submits.
+What fails is everything after capture. The boot that ended with the crash logged nine
+`RKNPU: soft reset, num: 6` and **no OOM-killer line**, so the reset's cause is not established.
+Memory pressure is the documented mode for this row (`prefill_npu_ms` 27.2 -> 84.1 on the same argv
+when the cache was full), and the row needed 9.76 GB resident before the first submit, which left
+5.2 GB for the forward arena.
 
-Re-run it alone on a freshly booted board, with the cache dropped by an operator who has root, and
-with the clocks re-pinned first.
+So it was skipped by default in `pinned_12_regress.sh` and run only with `--with-4b`, on a freshly
+booted board, after the page cache had been dropped by an operator with root, with the clocks
+re-pinned first. The memory defect behind that requirement is fixed and measured below; the row
+itself has not yet been re-measured on the fixed tree.
+
+### Where its memory actually goes
+
+The IOVA split is already correct. `_Domains` places the packed weights with a 3 GiB budget, and for
+this model it lands where the reference's resident bytes land:
+
+| | domain 0 | domain 1 |
+| --- | --: | --: |
+| ours | 2.99 GiB | 0.92 GiB |
+| reference (`npu_domain_resident_bytes_final`) | 3.01 GiB | 0.93 GiB |
+
+That is the fix recorded in `M6` and it is still in place. The remaining cost was host memory, and it
+was not a live tensor:
+
+| stage | live Tensor bytes | RSS | live `mmap` objects |
+| --- | ---: | --: | ---: |
+| after load | CPU 644 MiB | 5015 MiB | 434 objects, 4908 MiB |
+| after packing, before the fix | CPU 652 + ROCKCHIP 3066 + ROCKCHIP:1 944 = 4.6 GiB | 9759 MiB | 851 objects, 5549 MiB |
+| after packing, after the fix | 4.6 GiB | **5508 MiB** | — |
+
+The holder is the host allocator's **cache**, not the checkpoint and not the packed arena. Every
+`Tensor` that packing reads leaves its `BufferStorage` in `HostAllocator.cache`, and a cached storage
+holds the `mmap` that `_alloc` created for it. Measured at the packing boundary: **270 cached
+storages on the CPU allocator, 4249 MiB**, against 652 MiB of live CPU Tensors.
+
+Two defects combined, and either alone is harmless:
+
+- `Allocator.free` caches the storage instead of freeing it, and nothing called `free_cache()` after
+  packing. Earlier probes that "tried `free_cache()` and saw nothing" iterated `Device._devices`,
+  which yields runtime *names*, so `hasattr(name, "allocator")` was false and the call never ran.
+- `HostAllocator._free` handled only the remote case, so even a real `free_cache()` left the local
+  mapping open.
+
+The fix is one line in each place: `HostAllocator._free` closes `storage.meta` when it is an `mmap`,
+and `prepare_linears` calls `Device["CPU"].allocator.free_cache()` after the walk. Measured on this
+row: **9759 -> 5508 MiB**. It is not the loader rewrite (`--file-backed-cpu-weights` plus deferred
+weight realisation) that the reference uses; it is removing the copies that were never released.
+
+What it buys: the forward now starts from 5.5 GiB resident instead of 9.7, so the row no longer needs
+a freshly booted board. Freeing once at the end of packing leaves the packing peak unchanged, so a
+board whose page cache is full can still evict during load; only the steady state moved.
 
 ## What the changes should and should not touch
 

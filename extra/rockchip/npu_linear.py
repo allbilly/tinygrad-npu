@@ -3025,7 +3025,14 @@ def prepare_linears(model) -> int:
         if isinstance(linear, NPULinear):
             linear.prepare(_DOMAINS)
         return linear
-    return _walk(model, prepare)
+    n = _walk(model, prepare)
+    # Packing reads each Q8 weight on the CPU and leaves the source in the host allocator's cache, so
+    # the pages survive the Tensor that owned them. qwen35-4b held 4249 MiB that way, 270 cached
+    # storages against 652 MiB of live CPU Tensors, and the row's forward then had no headroom
+    # (9759 MiB resident, exit 137 in warmup). `free_cache` drops the storages and `HostAllocator._free`
+    # closes their mappings: measured 9759 -> 5509 MiB after packing this model.
+    Device["CPU"].allocator.free_cache()
+    return n
 
 
 def packed_weight_bytes(model) -> int:

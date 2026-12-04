@@ -300,6 +300,11 @@ class HostAllocator(Allocator):
     if (remote:=getattr(self.dev, "remote", None)) is not None:
       self.dev.synchronize()
       remote.free_sysmem(storage.host)
+    elif isinstance(storage.meta, mmap.mmap):
+      # `_alloc` makes an anonymous `/dev/zero` mapping for a local host buffer and stores it in `meta`.
+      # Nothing closed it, so a cached storage kept its pages: the 4B held 4.9 GiB of loader buffers
+      # against 644 MiB of live Tensors (M621). Closing it returns the pages to the kernel.
+      storage.meta.close()
 
   def _view(self, addr:int, size:int) -> MMIOInterface:
     return remote.cpu_view(addr, size) if (remote:=getattr(self.dev, "remote", None)) is not None else MMIOInterface(addr, size, fmt='B')
