@@ -491,3 +491,34 @@ target was never established at the GEMM level; it was inferred from block total
 differently.
 
 Reverted.
+
+## Equal work, checked from the reference's own bindings
+
+The four "expert calls" per block were a segmentation artefact. The reference's own profile records
+each prefill program's bindings, and the two shapes that matter carry:
+
+| program | output | weight buffer | count | MACs |
+| --- | --- | --- | --: | --: |
+| `r_toks_896_6_320_4` | 688,128 f32 = 768x896 | 73,400,320 f16 = 64x896x1280 | 22 | 0.881 G each |
+| `r_toks_320_6_4_224_4` | 983,040 f32 = 768x1280 | 73,400,320 f16 = 64x1280x896 | 11 | 0.881 G each |
+
+22 gate/up and 11 down calls is two and one per layer, and 3 x 0.881 G = **2.642 G MAC per block**,
+exactly what our `q8_grouped` calls compute. The work is identical, so the comparison is like-for-like
+at the GEMM level and the block window was simply cutting across calls.
+
+| GEMM | ours (ms, 4 threads) | reference (ms) | ratio |
+| --- | --: | --: | --: |
+| gate + up, each | 13.40 | 13.46 | **1.00x** |
+| down | **14.54** | **8.91** | **1.63x** |
+| three GEMMs per block | 41.34 | 35.83 | 1.15x |
+
+So the expert GEMM is at parity for two of the three calls, and the whole gap on this class is the
+**down projection**, worth 5.6 ms per block and about 62 ms of the 605.3. The block totals of 52.2
+against 32.6 were not comparable: the reference's 32.6 ms window contains only 22.4 ms of the 35.8 ms
+of expert work, because the interval boundary at its attention call falls between the gate and up
+calls.
+
+Also worth noting in the same table: our down GEMM is 8 % slower than our own up GEMM (14.54 against
+13.40) for identical MACs, while the reference's down is 34 % *faster* than its up (8.91 against
+13.46). Whatever favours n=1280, k=896 in their layout is absent from ours, and that asymmetry is the
+concrete target.
