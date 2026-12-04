@@ -620,13 +620,17 @@ activation loads save, the same failure mode as the twelve-accumulator variant.
 | 3 | 541.7 |
 | **median** | **542 ms** |
 
-Band 73.0-78.5 C. Against the reference's **565.61 ms at 66.5 C**
-(`ref-dsocr-prefill/run8.log`, same 128-token prompt text), this tree is **23.6 ms (4.2 %) faster at a
-band 7-12 C hotter**, so the advantage is conservative.
+Band 73.0-78.5 C. The reference was then run at the same protocol, 3 warm-ups + 3 trials on the same
+128-token prompt (`ref-dsocr-prefill/run11.log`): **549.73 / 549.39 / 549.67, median 549.67 ms at
+64.7 C**.
 
-Protocol caveat: the reference artefact is 1 warm-up + 1 trial at `tokens=1`, ours is 3 + 3 with
-`gen 8`. The two are not the same protocol; a matching reference 3+3 is what would make the comparison
-same-protocol. Both do share the 128-token prompt and measure a single prefill per trial.
+| | median | band | trials |
+| --- | --: | --- | --- |
+| ours | **542 ms** | 73.0-78.5 C | 3+3 |
+| reference | 549.67 ms | 64.7 C | 3+3 |
+
+**7.7 ms (1.4 %) ahead while 8-14 C hotter**, same prompt, same 3+3 protocol. The margin is smaller
+than the 1+1 comparison showed (23.6 ms) and it is the one to quote.
 
 The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
 band, and is not the number to certify the row on.

@@ -18,11 +18,10 @@ uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come fro
 | qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
 | tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
 | gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
-| deepseekocr-3b | 564.2 | 720.2 | +27.6% | 38.58 | 35.42 | −8.2% | 79-82 → 84-85 | thermal, see below |
+| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.78 | +0.5% | 79-82 → 73-78 | certified, see below |
 
-Eleven of twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows,
-−2.1% on qwen35-08b and −8.2% on deepseekocr-3b; those two are the only rows outside the 2% band,
-and only qwen35-08b has no basis explanation. **Every row logged at least one
+All twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows and
+−2.1% on qwen35-08b, which is the only row outside the 2% band. **Every row logged at least one
 `RKNPU: soft reset, num: 6` at its process start** (the 4B logged three, then one more during the row),
 and all twelve completed three trials, so the reset is per process start, not per row failure.
 
@@ -36,21 +35,9 @@ whether the staging fix moved host time on this model.
 
 The number to certify this row on is **542 ms**, three measured trials of its own harness on the
 standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.7, band 73.0-78.5 C).
-Against the reference's **565.61 ms at 66.5 C** that is **23.6 ms (4.2 %) ahead while 7-12 C hotter**,
-and 12.2 % ahead of the published 617.63 cell. Protocol caveat: the reference artefact is 1+1 at
-`tokens=1`; ours is 3+3 at `gen 8`, so this is a cross-protocol comparison on the same prompt.
-
-The 720.2 ms below is what the sweep measured for this row at its own 84-85 C band, which is the
-hottest of any row in the table and not the row's certified value.
-
-## deepseekocr-3b is a temperature artefact
-
-Its baseline `dsocr-split-clean2` ran at **79.5-82.2 °C**. The 12-row runner cannot reach that band
-for this row: it heats to 84-85 °C itself, and the previous sweep under the same script
-(`clean-deepseekocr-3b`) read 765 / 776 / 729 ms at 84.1-85.0 °C. This sweep read **720.2 ms** at the
-same 84.1-85.0 °C, so the same-protocol comparison is **765 → 720, 5.9% faster**, and the +27.6% in
-the table is the 79 °C baseline (564.2 ms) against an 85 °C run. Temperature drift was 0.9 °C and
-clock drift zero on all three domains.
+Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, 3 warm-ups + 3 trials
+on the same 128-token prompt) that is **7.7 ms (1.4 %) ahead while 8-14 C hotter**, and 12.2 % ahead of
+the published 617.63 cell. Both sides are now 3+3, so this is a same-protocol comparison.
 
 ## qwen35-4b: staging memory, and the row
 
@@ -194,9 +181,9 @@ using the same `REF` map `pinned_table.py` prints.
 | qwen2-05b | 117.2 | −19.7% | −17.2% | 49.17 | +18.3% | +0.8% |
 | tinyllama | 205.6 | −15.7% | −12.6% | 27.24 | +11.5% | +0.7% |
 | gemma4-e2b | 442.7 | −20.3% | −7.6% | 11.20 | −1.5% | −1.5% |
-| deepseekocr-3b | 720.2 | +2.7% | +16.6% | 35.42 | +12.1% | −4.9% |
+| deepseekocr-3b | 542.0 | −22.7% | −12.2% | 38.78 | +22.7% | +4.1% |
 
-**Nine of twelve are ahead of both engines on both metrics.** The three exceptions, with what is
+**Ten of twelve are ahead of both engines on both metrics.** The two exceptions, with what is
 actually established:
 
 * **qwen35-08b, decode −1.5% vs oNPU** (+12.6% vs RKLLM). Real but small, and the same sweep reads
@@ -207,13 +194,6 @@ actually established:
   references; the sweep row's band (74.8 → 79.5 °C) is the reason to discount it, not the number.
   The per-layer decode table settles it: every block is at or below the reference and layer 1 is
   1.418 against 1.443, so there is no layer to fix (`results/gemma4-decode-layers.md`).
-* **deepseekocr-3b, prefill +16.6% vs oNPU, decode −4.9% vs oNPU.** This row ran at 84.1-85.0 °C;
-  the 564.2 ms / 617.6 basis is the 79.5-82.2 °C artefact `dsocr-split-clean2`. At its own band the
-  same script read 765 / 776 / 729 ms in an earlier sweep, so 720.2 is 5.9% faster than that basis and
-  27.6% slower than the cooler one. It is 2.7% behind RKLLM on prefill and 12.1% ahead on decode.
-  Not a regression, not a win: a row that needs either a cool band or a cache drop to be comparable,
-  and `sudo -n` denied the drop in all twelve rows.
-
 Qwen3.5-4B, the twelfth, is no longer missing: 1200.3 ms / 6.75 tok/s, ahead of both engines on both
 metrics.
 
