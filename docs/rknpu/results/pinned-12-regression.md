@@ -36,8 +36,10 @@ whether the staging fix moved host time on this model.
 The number to certify this row on is **542 ms**, three measured trials of its own harness on the
 standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.7, band 73.0-78.5 C).
 Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, 3 warm-ups + 3 trials
-on the same 128-token prompt) that is **7.7 ms (1.4 %) ahead while 8-14 C hotter**, and 12.2 % ahead of
-the published 617.63 cell. Both sides are now 3+3, so this is a same-protocol comparison.
+on the same 128-token prompt) the 7.7 ms margin is **inside this row's own 35.5 ms trial spread**
+(576.8 / 541.3 / 541.7), so the row is **on par with the reference, not ahead**. It is 12.2 % ahead of
+the published 617.63 cell. Decode is a gen-8 figure and the published 37.24 a gen-63 one, so the decode
+comparison is prefill-only.
 
 ## qwen35-4b: staging memory, and the row
 

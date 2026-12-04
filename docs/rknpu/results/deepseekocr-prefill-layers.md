@@ -249,7 +249,7 @@ pid, with a flush, produces a ledger:
 | unwarmed (`--warmups 0`) | 6559 | TTFT 46.7 s, compile-dominated |
 | warmed (`--warmups 1`) | 6666 | warmup 46.6 s, **trial 565.61 ms** |
 
-That warm trial is the reference reproducing its own cell: **565.61 ms against the published 564.2**,
+That run is the reference reproducing its own cell: **549.67 ms at 3+3 against the published 564.2**,
 on this board, with `--recipe auto` leaving its per-checksum recipe intact.
 
 The block split is not yet available. `E_20480_4` appears **11 times with a perfect period of 25**,
@@ -629,8 +629,9 @@ Band 73.0-78.5 C. The reference was then run at the same protocol, 3 warm-ups + 
 | ours | **542 ms** | 73.0-78.5 C | 3+3 |
 | reference | 549.67 ms | 64.7 C | 3+3 |
 
-**7.7 ms (1.4 %) ahead while 8-14 C hotter**, same prompt, same 3+3 protocol. The margin is smaller
-than the 1+1 comparison showed (23.6 ms) and it is the one to quote.
+**On par.** The 7.7 ms (1.4 %) margin sits inside our own trial spread of 35.5 ms (576.8 / 541.3 /
+541.7), so the row is not ahead by the project's rule; the first trial is the outlier and the other two
+are within 0.4 ms of each other. Same prompt, same 3+3 protocol, ours 8-14 C hotter.
 
 The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
 band, and is not the number to certify the row on.
