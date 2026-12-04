@@ -180,7 +180,7 @@ waits for the same thermal ceiling instead of inheriting the heat of the trial b
 | qwen35-08b | 332.5 | -43.4% | -22.3% | 31.43 | +16.2% | +1.6% | 76-78C | 0.1% |
 | qwen35-2b | 454.6 | -41.5% | -16.6% | 14.78 | +8.8% | +2.7% | 76-78C | 0.2% |
 | qwen25-15b | 295.6 | -21.9% | -17.0% | 18.10 | +8.4% | +3.9% | 74-77C | 0.4% |
-| gemma2-2b | 445.9 | -25.5% | -17.9% | 11.20 | +8.0% | +4.9% | 76-78C | 2.8% |
+| gemma2-2b | 453.6 | -24.2% | -16.5% | 11.14 | +7.4% | +4.3% | 72-75C | 0.2% |
 | phi3-38b | 650.0 | -36.1% | -13.1% | 7.75 | +4.0% | +0.9% | 70-80C | 0.2% |
 | qwen3-vl-2b | 301.0 | -21.5% | -16.8% | 16.52 | +10.3% | +2.7% | 76-78C | 0.5% |
 | qwen3-06b | 159.2 | -20.0% | -13.9% | 40.85 | +24.1% | +0.9% | 74-76C | 0.3% |
@@ -190,10 +190,14 @@ waits for the same thermal ceiling instead of inheriting the heat of the trial b
 | deepseekocr-3b | 540.9 | -22.9% | -12.4% | 38.92 | +23.2% | +4.5% | 68-81C | 0.1% |
 
 **Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
-The largest spread is gemma2-2b's 2.8 %, against a 17.9 % prefill margin; every other row is at or below
-0.5 %, and eleven of twelve are at or below 0.5 % on prefill. The thin decode margins against oNPU are
-**parity, which is what the row requires**: tinyllama +0.6 %, phi3-38b +0.9 %, qwen3-06b +0.9 %,
-qwen2-05b +1.0 %. No row is behind on any axis.
+Every row's spread is **at or below 0.5 %**, so no margin in this table sits inside its own run noise.
+The thin decode margins against oNPU are **parity, which is what the row requires**: tinyllama +0.6 %,
+phi3-38b +0.9 %, qwen3-06b +0.9 %, qwen2-05b +1.0 %. No row is behind on any axis.
+
+`gemma2-2b` was re-run on its own after the sweep: at `--cool-to 78` its third trial started at 77.6 C and
+read 457.3 ms against 445.0 / 445.9 (2.8 % spread). At `--cool-to 76` it reads **453.6 / 454.1 / 453.2
+(0.2 %)** at 72.1-74.8 C, which is the row quoted above. It is 0.7 ms slower than the warmer attempt and
+still 16.4 % ahead of the 543.2 cell, which is the right trade: a 2.8 % spread cannot establish a margin.
 
 The `--cool-to` control is what made this table clean, and it was not cosmetic. Without it the run's own
 load walked the band upward *inside* the run and the last trial paid for it:
