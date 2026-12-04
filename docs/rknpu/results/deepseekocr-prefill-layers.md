@@ -422,3 +422,26 @@ Reverted. With the format, the threading, the scale handling and the accumulator
 measured and excluded, the 1.44x per-core gap has no remaining single-mechanism explanation that can be
 tested without cycle counters, and `perf` is unavailable on this kernel (`perf_event_paranoid=2`, no
 root).
+
+## The reference's four-row tiling, transferred to the block format, also loses
+
+`q8_grouped4` enumerates (expert, four-row tile) in one flat job loop, so every job owns disjoint
+output rows and the split cannot race or split an accumulation. `transforms applied` confirms
+`q8_grouped4: 4`, and the split is on the job loop by registration.
+
+| build | up GEMM, 22 calls | down GEMM, 11 calls | wall |
+| --- | --: | --: | --: |
+| shipped `q8_grouped` | **294.80 ms** | 158.33 ms | 605.3 ms |
+| `q8_grouped4`, four-row tiles | 313.00 ms | 156.59 ms | 618.5 ms |
+
+Six percent worse on the up projection and level on the down one. The reason is in the traffic: a
+four-row tile re-reads the expert's whole weight row set once per tile, so the up GEMM reads three
+times what the twelve-row loop reads, and in the block format that cost is larger than the working-set
+gain. The reference can afford it because its fp16 outer product carries sixteen columns per pass, so
+its per-byte arithmetic is higher.
+
+Reverted. Every mechanism that could be tested inside the block format has now been measured against
+294.80 ms: row-scale 761.74 / 850.85 / 851.13, fp16 2237.66, register-resident accumulators 400.95,
+four-row tiling 313.00. The NPU plan was 294 ms per call. The per-core gap of 1.44x has no tested
+mechanism left that does not start from the fp16 format, and the fp16 format's own port needs the
+reference's pool callback rather than the source splitter.
