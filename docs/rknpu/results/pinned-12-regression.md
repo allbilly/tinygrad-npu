@@ -18,7 +18,7 @@ uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come fro
 | qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
 | tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
 | gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
-| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.78 | +0.5% | 79-82 → 73-78 | certified, see below |
+| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.32 | −0.7% | 79-82 → 73-78 | certified, see below |
 
 All twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows and
 −2.1% on qwen35-08b, which is the only row outside the 2% band. **Every row logged at least one
@@ -38,8 +38,10 @@ standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.
 Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, 3 warm-ups + 3 trials
 on the same 128-token prompt) the 7.7 ms margin is **inside this row's own 35.5 ms trial spread**
 (576.8 / 541.3 / 541.7), so the row is **on par with the reference, not ahead**. It is 12.2 % ahead of
-the published 617.63 cell. Decode is a gen-8 figure and the published 37.24 a gen-63 one, so the decode
-comparison is prefill-only.
+the published 617.63 cell. Decode is now a same-protocol figure too: the 5-trial `--gen 63` run
+(`dsocr-5t/report.json`) reads 38.95 / 38.87 / 38.32 / 37.73 / 33.68 tok/s, median **38.32**, band
+79.5-84.1 C, which is +2.9 % on the published 37.24 (and +4.4 % on the median of its three in-band
+trials). The last two trials are thermally capped and drag the median down, so the margin is conservative.
 
 ## qwen35-4b: staging memory, and the row
 
@@ -183,7 +185,7 @@ using the same `REF` map `pinned_table.py` prints.
 | qwen2-05b | 117.2 | −19.7% | −17.2% | 49.17 | +18.3% | +0.8% |
 | tinyllama | 205.6 | −15.7% | −12.6% | 27.24 | +11.5% | +0.7% |
 | gemma4-e2b | 442.7 | −20.3% | −7.6% | 11.20 | −1.5% | −1.5% |
-| deepseekocr-3b | 542.0 | −22.7% | −12.2% | 38.78 | +22.7% | +4.1% |
+| deepseekocr-3b | 542.0 | −22.7% | −12.2% | 38.32 | +21.3% | +2.9% |
 
 **Ten of twelve are ahead of both engines on both metrics.** The two exceptions, with what is
 actually established:
