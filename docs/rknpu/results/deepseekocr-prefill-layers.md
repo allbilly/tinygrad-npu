@@ -51,15 +51,37 @@ the same cost.
 
 ## The reference column does not exist for this model
 
-Its profile JSON (`benchmark-deepseek-cpu-experts-profile-v1.json`) carries 1056 `CPU_programs`
-entries with `phase`, `call_index`, `label`, `source_sha256` and `bindings`, and its
-`native_execution.prefill.profile` is empty. There are durations nowhere, and no ordered call ledger
-for this model exists on disk. A per-layer reference column would need its stack run with
-`ONPU_REPLAY_CALLS_OUT`, which is a separate job and has not been done.
+This is a property of the record, not a gap in the search. Every deepseek benchmark JSON in the
+reference archive was checked for a prefill call profile:
 
-What can be compared is the total. Ours 605.3 ms against the reference's measured **564.2 ms** at
-79.5-82.2 °C and its published **617.6 ms**; so the row is 7.3 % behind the reference's best and
-2.0 % ahead of its published cell, with our run at 77.6 °C.
+```
+benchmark-deepseek-cpu-experts-candidate-v1.json   prefill_runs=3  profile_entries=0
+benchmark-deepseek-cpu-experts-control-v1.json     prefill_runs=3  profile_entries=0
+benchmark-deepseek-cpu-experts-profile-v1.json     prefill_runs=1  profile_entries=0
+benchmark-deepseek-cpu-prefill-r6-candidate-v1.json prefill_runs=3 profile_entries=0
+... 25 files, every one prefill profile_entries=0
+```
+
+Its profiler ran on **decode** only (`deepseekocr-profile-v1.json` has `decode.profile` with 35
+entries and `prefill.profile` empty), its `CPU_programs` carry labels and bindings without durations,
+and no ordered call ledger for this model exists on disk. A per-layer reference column would need its
+stack run with `ONPU_REPLAY_CALLS_OUT`, which has not been done.
+
+So the layer-by-layer comparison the method calls for cannot be made against this reference. What can
+be compared is the total, and one derived average: 564.2 ms over 12 blocks is **47.0 ms per block**,
+which is an average and not a layer. Against it, blocks 1-11 at 50.4-53.8 are 3.4-6.8 ms above the
+average each, and intervals 0 and 1 at 14.21 and 8.26 are well inside it. Ours totals 605.3 against
+the reference's measured **564.2 ms** at 79.5-82.2 °C and its published **617.6 ms**, so the row is
+7.3 % behind the reference's best and 2.0 % ahead of its published cell, our run at 77.6 °C.
+
+## Where the 457 ms sits, and why tuning cannot close it
+
+The expert GEMM runs at 65 G MAC/s (29 G MAC in 457 ms). The kernel is not naive: it uses `sdot` with
+four independent chains, a prefetch of the next block group, and per-lane f32 accumulation, and its
+own comment records the stream at 2.0 GB/s with the core at 30 % of sdot peak, waiting on loads.
+Twelve activation rows per expert is the arithmetic intensity, so the ceiling is the load-to-compute
+mix, not a missing instruction. Closing the 5 ms per block against the reference average means
+rewriting the grouped inner loop, not changing a flag or a call site.
 
 ## The NPU expert plan, measured and rejected
 
