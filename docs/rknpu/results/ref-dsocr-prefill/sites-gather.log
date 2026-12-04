@@ -1,0 +1,41 @@
+q8 experts on 11 blocks, shipped segmentation (MAX_CALLS_PER_SEG=64)
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+1 warning generated.
+wall 42041.0 ms | attributed 42028.3 ms (100%) over 418 calls
+
+kernel                                         ms  calls   us/call      %
+r_256_224_3_4_192_4                      41424.16     11 3765832.8  98.6%
+q8_grouped_768_896_1280                    317.97     22   14453.1   0.8%
+q8_grouped_768_1280_896                    156.99     11   14271.5   0.4%
+r_128_16_4_16_4                             23.33     11    2121.0   0.1%
+r_768_224_4                                 13.46     11    1223.9   0.0%
+rockchip_linear_128_3840_1280               10.89     12     907.7   0.0%
+rockchip_attn_128_512                       10.34     12     861.7   0.0%
+rockchip_linear_128_1792_1280                9.53     22     433.2   0.0%
+E_768_224_4                                  8.32     11     756.4   0.0%
+E_57344_4                                    8.17     22     371.4   0.0%
+r_128_320_4                                  6.71     35     191.6   0.0%
+rockchip_linear_1_129280_1280                5.39      1    5386.4   0.0%
+r_128_320_4_6                                5.01     11     455.9   0.0%
+rockchip_linear_128_1280_2048                4.85     11     440.8   0.0%
+rockchip_linear_128_1280_1280                4.42     12     368.2   0.0%
+E_10_128_64_2_2                              3.92     12     326.5   0.0%
+
+replay stats: compiled 1 | calls_c 418 | calls_py 0 | fell_back 0
+  envelope c_ms 0.0 | sites 42028.3 | arr_ms 0.2 | py_ms 0.0 | segs 0 | wall 42041.0
+
+class                  ms  calls      %
+reduction/norm   41473.85    102  98.7%
+GEMM               515.89    106   1.2%
+elementwise         27.93    162   0.1%
+attention           10.34     12   0.0%
+other                0.27     36   0.0%
+wrote /home/orangepi/pr/tinygrad/docs/rknpu/results/dsocr-sites.json (35 sites)
+
+[thread_split] compile_cached calls 61, names [('qz_row_n_pack', 18), ('E_975360_8_4', 4), ('q8_grouped', 4), ('E_40960_4', 3), ('E_2293760_8_4', 2), ('q8_route', 2), ('r_128_320_4', 2), ('E_192_4', 2), ('r_128_16_4', 2), ('E_57344_4', 2), ('E_128_6', 2), ('E_51200_32_3', 1)]
+[thread_split] transforms applied: {'q8_grouped': 4, 'E_32_320_4_4': 1, 'E_128_320_4': 1, 'E_57344_4': 2, 'E_768_224_4': 1}

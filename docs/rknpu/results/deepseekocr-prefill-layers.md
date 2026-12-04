@@ -562,3 +562,22 @@ Every structural hypothesis for the down GEMM's 1.63x has now been measured and 
 accumulator residency, four-row tiling, weight format, threading through the splitter and through the
 reference's pool, the verbatim transcription, prefetch distance, and row alignment. What is left needs
 per-instruction attribution the harness cannot give without cycle counters.
+
+### The pair-gather explanation was tested and is not it
+
+The reference reads pre-gathered contiguous pair rows (its input tensors are exactly 768 x k), while
+this path indexes token rows through `rowmap`. Gathering `x[rowmap]` and passing an identity `rowmap`
+made the rows contiguous without touching the kernel:
+
+| build | up GEMM | down GEMM | wall |
+| --- | --: | --: | --: |
+| shipped | **294.80 ms** | **159.80 ms** | 605.3 ms |
+| pair-gathered input | 317.97 ms | 156.99 ms | **42,041 ms** |
+
+The gather itself fell into a slow path (42 s), and with the input contiguous the kernel did not
+improve: 317.97 and 156.99, inside the shipped band. So the rowmap indirection is not the 2x, and this
+test cannot even be run cheaply in this tree. Reverted.
+
+With the corrected 2x target recorded, the mechanisms excluded are now: weight format, threading
+(splitter and pool), loop nest, branch specialisation, accumulator residency, row tiling, prefetch
+distance, row alignment, and now activation gather order. None of them is the 2x.
