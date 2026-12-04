@@ -1,7 +1,7 @@
 # RK3588 parity with the published oNPU cells
 
 Gemma4-E2B is now ahead of its published cell on both metrics. **TinyLlama-1.1B** is ahead on
-prefill and 1.1 % behind on decode. **DeepSeekOCR-3B** stays on a separate recovery track: it is a
+prefill, and now ahead on decode too (27.24 against a published 27.04). **DeepSeekOCR-3B** stays on a separate recovery track: it is a
 current-tree correctness question, and its old passing report is evidence for a working
 configuration, not a certificate for the current path.
 

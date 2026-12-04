@@ -10,7 +10,7 @@ Targets, controls and promotion gates live in [the parity plan](../plan-to-parit
 | item | state |
 | --- | --- |
 | gemma4-e2b prefill | **certified 426.39 ms** (426.4 / 425.9 / 426.5, spread 0.1%), 10.97 ms ahead of the 437.36 wall, 52.7 ahead of published 479.08; `verify437-gemma4/report.json` |
-| twelve-row table | being re-measured on this tree, all twelve rows including qwen35-4b, clocks pinned, one row at a time |
+| twelve-row table | **done** on this tree, clocks pinned, all twelve rows: 9 ahead of both engines on both metrics; `pinned-12-regression.md` |
 | qwen35-4b row | **1200.32 ms / 6.749 tok/s** (3 trials, spread 1.0 ms, one flagged soft reset) on the fixed tree; ahead of oNPU 1263.09 / 6.48 and RKLLM 2068.88 / 6.22 |
 | qwen35-4b memory | fixed and bitwise: **9759 → 5508 MiB** staged; see below |
 | DeepSeekOCR-3B | separate correctness track; its old passing report is not a certificate for the current path |
