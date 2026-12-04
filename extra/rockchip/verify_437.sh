@@ -41,11 +41,11 @@ DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
   --out "$OUT/verify437-gemma4" --npu --prompt 128 --gen 63 --context 512 \
   --warmups 3 --runs 3 2>&1 | grep -E "median ttft|wrote report" | tail -2 | tee -a "$LOG"
 
-# Qwen3.5-4B is the row that OOMed with eleven checkpoints in page cache. It runs last, alone, and
-# only if the board has room: the OOM killed the process and the driver then timed out submits.
-# Off by default: this row OOMed and took the board down once (nine RKNPU soft resets on submits
-# that blocked in reclaim). Run it deliberately with `--with-4b`, with the page cache dropped.
-if [ "${1:-}" != "--with-4b" ]; then say "skip qwen35-4b (pass --with-4b to include it)"; say "done $(date -u +%H:%M:%S)"; exit 0; fi
+# Qwen3.5-4B runs last here and unconditionally. It was gated behind `--with-4b` while its staging
+# cost 9.76 GiB and the row died with exit 137 behind a full page cache; `prepare_linears` now frees
+# the 4249 MiB of dead staging buffers, so it stages at 5508 MiB and completes in about 175 s with
+# one flagged reset (M621). The MemAvailable check below is a memory precondition, not a hiding
+# place: it names the remedy (drop the page cache) instead of skipping silently.
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 say "MemAvailable ${avail} MB before qwen35-4b"
 if [ "$avail" -lt 9000 ]; then

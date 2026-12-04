@@ -36,6 +36,23 @@ say "clocks: cpu6=$gov6 ddr=$ddr npu_min=$npu_min"
 # (measured: Gemma4 11.36 tok/s at 68-71 C vs 10.98 at 78-81 C). The board cools from 84 C to 64 C in
 # about five minutes when idle, so waiting costs little and removes the drift instead of recording it.
 T_START=${T_START:-65}
+T_MIN=${T_MIN:-58}
+
+# A soft reset is the driver timing out a submit. Counting it before and after a row turns a wedged
+# row into a named stop instead of a 30-minute timeout (qwen35-2b burned 25 minutes this way).
+resets() { dmesg 2>/dev/null | grep -c 'soft reset'; }
+
+# The gate used to be one-sided: a 45 C cold start passed it and produced a 45% spread. Warm the
+# board with the smoke matmul rather than waiting, since idle does not warm it at all.
+warm_board() {
+  local t cap=$((SECONDS + 900))
+  t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
+  while [ "$t" -lt "$T_MIN" ] && [ "$SECONDS" -lt "$cap" ]; do
+    timeout 120 .venv/bin/python extra/rockchip/smoke_matmul.py >/dev/null 2>&1
+    t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
+  done
+  say "  warm start: ${t}C (floor ${T_MIN}C)"
+}
 
 wait_cool() {
   local t
@@ -60,16 +77,36 @@ run() { # name ckpt [extra args...]
   fi
   [ -f "$ck" ] || { say "=== $name MISSING CHECKPOINT $ck"; return; }
   wait_cool
+  warm_board
+  local r0; r0=$(resets)
   drop_caches
   say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
     --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 "$@" 2>&1 \
     | grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" | tail -2 | tee -a "$LOG"
+  local r1; r1=$(resets)
+  if [ "$r1" -gt "$r0" ]; then
+    # A reset that still finishes three trials is a recovered device, not a wedged row: measured
+    # qwen3-06b at 159 ms with one reset (55 -> 56). Only a row that produced no report stops the
+    # sweep, which is the case that used to burn 25 minutes.
+    trials=$(.venv/bin/python -c "import json,sys;print(len(json.load(open('$dir/report.json'))['ttft_ms']))" 2>/dev/null || echo 0)
+    if [ "${trials:-0}" -ge 3 ]; then
+      say "WARN $name: $((r1 - r0)) NPU soft reset(s) during the row; it completed $trials trials and is flagged"
+    else
+      say "RESET during $name: NPU soft resets $r0 -> $r1 and only ${trials:-0} trials; stopping the sweep"
+      exit 3
+    fi
+  fi
   say "DONE $name $(date -u +%H:%M:%S)"
 }
 
-run qwen35-4b   $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
+# A normal row, and first because it is the largest. It was opt-in while its staging cost 9.76 GiB
+# and the row died with exit 137 behind a full page cache. `prepare_linears` now releases the 4249 MiB
+# of dead staging buffers, so it stages at 5508 MiB and completes: 1200.32 ms / 6.749 tok/s in three
+# trials with one flagged reset (M621, M624). The 54.6 s "prefill" the old comment quoted is warmup 2,
+# the capture trial, not steady state.
+run qwen35-4b $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
 run qwen35-08b  $CK/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf
 run qwen35-2b   $CK/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf
 run qwen25-15b  $CK/Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf

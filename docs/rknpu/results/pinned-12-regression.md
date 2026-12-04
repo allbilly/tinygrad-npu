@@ -46,10 +46,10 @@ Memory pressure is the documented mode for this row (`prefill_npu_ms` 27.2 -> 84
 when the cache was full), and the row needed 9.76 GB resident before the first submit, which left
 5.2 GB for the forward arena.
 
-So it was skipped by default in `pinned_12_regress.sh` and run only with `--with-4b`, on a freshly
-booted board, after the page cache had been dropped by an operator with root, with the clocks
-re-pinned first. The memory defect behind that requirement is fixed and measured below; the row
-itself has not yet been re-measured on the fixed tree.
+It was skipped by default until the staging fix. It is now the **first row of
+`pinned_12_regress.sh`, unconditionally**, and `verify_437.sh` runs it after gemma4 behind a
+`MemAvailable` precondition rather than a flag. The memory defect behind the old requirement is fixed
+and measured below, and the row measures at 1200.32 ms.
 
 ### Where its memory actually goes
 
