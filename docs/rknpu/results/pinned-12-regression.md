@@ -18,7 +18,7 @@ uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come fro
 | qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
 | tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
 | gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
-| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.32 | −0.7% | 79-82 → 73-78 | certified, see below |
+| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.78 | +0.5% | 79-82 → 73-78 | certified, see below |
 
 All twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows and
 −2.1% on qwen35-08b, which is the only row outside the 2% band. **Every row logged at least one
