@@ -33,10 +33,10 @@ The measured device share of prefill, `confirm2-*/report.json` (`prefill_npu_ms`
 Median 46 %. The reference trees place the same work the same way - their prefill is CPU for every
 model except the expert blocks - so this is the SoC, not a missed optimisation.
 
-What that PR does have, and we do not, is a **single declarative dispatcher**: `_b_gemv`, `_b_qgemv`,
-`_b_gemm`, `_b_flash_decode` return a tree of `Ops.WHERE` nodes over symbolic shapes, so "which kernel
-runs for this shape" is one expression in one file. Ours is Python branching inside `npu_linear`,
-`q8_experts` and `moe_npu`.
+What that PR does have, and we do not, is a **single declarative template**: `_b_gemv`, `_b_qgemv`,
+`_b_gemm`, `_b_flash_decode` build static `.uir` templates whose `Ops.WHERE` nodes select the variant, so
+"which kernel runs for this shape" is one expression in one file, evaluated inside the generated kernel.
+Ours is Python branching inside `npu_linear`, `q8_experts` and `moe_npu`.
 
 ## C is not the difference
 
@@ -141,11 +141,39 @@ with generated tokens, which sample.
 **C. Name the kernels.** `KernelInfo(name=...)` where the replay emitter can carry it. `E_524288_8_4`
 cost a session's worth of inferring what a call is; `linear_f16_gemv` would not have.
 
+## What `slopkernels` actually is, and what to copy
+
+Corrected from the first pass, which described it as a runtime dispatcher. Its own README
+(`slopkernels/README.md`) states the opposite:
+
+- `slopkernels` is an **offline generator**, not part of runtime dispatch. Its whole public API is
+  `get(name)` and `generate_all()`; `tinygrad/llm/model.py` may only import `from slopkernels import get`,
+  and in a release build the package is absent and the static `.uir` files are loaded instead.
+- Shape routing is baked into a **static templated `.uir`** as `Ops.WHERE` nodes over `TEMPLATE`
+  parameters, which the caller resolves with `.specialize(...)`. There is no Python-side shape dispatch at
+  runtime and no runtime UIR editing.
+- `src/*.py` must be **pure UOp builders** - no `Tensor`, `Buffer`, `Device`, `getenv`, `nn` or dispatch.
+- Generated `.uir` is gitignored, total under 1 MB, and a test (`test_narrow_api_and_purity_boundary`)
+  enforces the API and purity boundary. CI for all slopkernels jobs stays under two minutes.
+
+That is a cleaner boundary than ours in three specific ways, and each is adoptable without copying their
+GPU work:
+
+| their rule | what we would copy | why it matters here |
+| --- | --- | --- |
+| only `{get, generate_all}` cross the boundary | `kernels/registry.py` with `get(name)`, so the call sites name a kernel instead of importing a module | after a move, the bare name, the dotted path and the `importlib` string are three different module objects (`M103`); a registry has one answer |
+| purity test on the kernel package | a null test that `kernels/{cpu,npu}` import no `bench_*`, `probe_*` or `tinygrad.llm` module, and that every `extra.rockchip.<mod>` reference in `tinygrad/` resolves | the refactor's own bug was a dotted path that fell into an `except ImportError` and silently degraded |
+| benchmark entry point with `--json` / `--compare` | nothing new: `extra/rockchip/ab_fused_host.py` already does paired ABBA, which is the stronger form | their bench compares arms across processes; ours interleaves in one |
+
+What we should not copy: `SLOP=0`. Their switch works because the release build simply omits the package,
+which is a packaging property, not an env flag; here a config flag is forbidden by `AGENTS.md` ("never hide
+it behind an env var") because it lets a run measure a configuration its report does not name.
+
 ## Not doing
 
 - Merging `replay_c.py` into the dispatcher: it is codegen plus segment replay, not a kernel.
-- Copying the single-expression dispatch style: it is one ~600-line nested `WHERE` tree, and a wrong
-  predicate silently selects the slower kernel.
+- Offline-generated binary templates: our CPU kernels are already static C compiled at install, and our NPU
+  path is a register program built from constants, so there is no per-run generation to hoist out.
 
 ## Open decision: evidence tracking
 
