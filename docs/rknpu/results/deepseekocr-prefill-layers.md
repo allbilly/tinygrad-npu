@@ -465,3 +465,29 @@ transcription of their loop, with our row grouping, reads the weight row set thr
 where their 16-column outer product amortises it.
 
 Reverted. The combination is measured, not assumed, and it loses.
+
+## The verbatim transcription also loses, which questions the target itself
+
+The reference's loop was transcribed line for line: expert, column block, four-row tile, k; the
+`count == 4` specialisation with no per-k branches and a guarded tail otherwise; the inline 16-column
+fp16 conversion; and its own `rk_run` pool call.
+
+| build | ms / 22 calls | per call |
+| --- | --: | --: |
+| shipped int8 `q8_grouped` | **294.80** | 13.40 |
+| fp16, self-called pool, guarded loop | 574.63 | 26.12 |
+| fp16, pool plus the `count == 4` fast path | 565.87 | 25.72 |
+
+1.5 % better than the previous fp16 build and still 1.92x slower. With the loop nest, the branch
+specialisation, the conversion and the threading all matching the reference, its speed does not
+reproduce here.
+
+That forces a question about the 32.6-vs-52.2 ms per-block figure this whole line of work started
+from. Its expert share is four calls of different shapes (`r_toks_896_6_320_4` 13.46,
+`r_toks_320_6_4_224_4` 8.91, `r_toks_448_4_320_4` 3.01, `r_toks_320_4_6_448_4` 1.78), while ours is
+three GEMMs. Those are not the same decomposition, so "1.6x" and the 1.44x per core derived from it may
+be comparing a different amount of work, not the same work done faster. The honest reading is that the
+target was never established at the GEMM level; it was inferred from block totals that segment
+differently.
+
+Reverted.
