@@ -37,7 +37,11 @@ def main() -> int:
   model, _ = Transformer.from_gguf(CKPT, max_context=512)
   NL.fuse_linears(model); NL.replace_linears(model); NL.prepare_linears(model)
   q8_experts.install_q8_experts(model)
-  ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128)
+  # The input must be a realized contiguous buffer, as `bench_llm` builds it. A lazy view is staged on
+  # every forward and the JIT realizes that stage through `Tensor.export`, which substitutes into every
+  # in-scope Tensor: measured 12.1 ms per prefill here, and it lands entirely in interval 0 (M619 fixed
+  # this in the harness; this probe and its siblings still had the lazy input).
+  ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128).contiguous().realize()
   tp, vs = Tensor([0.0]), UOp.variable("start_pos", 0, 511).bind(0)
   model(ids, (vs,), tp).realize()
   model(ids, (vs,), tp).realize()   # warm replay, populate the site table

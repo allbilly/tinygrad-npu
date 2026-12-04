@@ -647,3 +647,80 @@ same 128-token prompt. **Discard trial 1** (capture and first-execution). Compar
 2-5. Declare **ahead** only if the difference between the two medians exceeds the larger of the two
 spreads (max minus min over trials 2-5); otherwise **on par**. Band is recorded for both and must
 overlap or the result is void.
+
+## L0 was never behind: the probe re-realized its own input
+
+The verdict in this file said interval 0 was the one layer behind (+10.43 ms against a 0.56 ms spread) and
+that its 12.76 ms of non-kernel time was Python graph construction. That was wrong, and the cause was the
+probe, not the model.
+
+`bench_llm` builds its prompt as a realized contiguous buffer (`prompt_tensor = Tensor(ids)...contiguous()
+.realize()`, with `M619` recording 21-22 ms per call for the lazy form). `dsocr_prefill_layers.py` passed a
+lazy `Tensor(...).reshape(1, 128)` that is never realized: `Tensor.contiguous()` then stages it on every
+forward, and `_prepare_jit_inputs` realizes that stage. The realize runs `Tensor.export`, which substitutes
+the new storage into **every in-scope Tensor** through `_apply_map_to_tensors`, so a 128-element input paid
+the same cost as the whole model's bookkeeping.
+
+Same process, same model, same ids, only that difference:
+
+| input | `_prepare_jit_inputs` |
+| --- | --: |
+| lazy `reshape(1, 128)` | 12.45 / 12.58 / 12.68 / 13.98 ms |
+| realized once beforehand | 0.24 / 0.33 / 0.34 / 0.35 ms |
+
+So `_prepare_jit_inputs` is O(live tensors), not O(input). Microbenchmark on a fixed 128-element lazy
+input, varying only how many Tensors are alive:
+
+| live Tensors | realize |
+| --: | --: |
+| 1 | 1.34 ms |
+| 251 | 1.63 ms |
+| 1001 | 2.94 ms |
+| 4001 | 8.33 ms |
+
+It is a tinygrad engine inefficiency (a realize that should cost microseconds walks the process), but it
+is caller-avoidable: a JIT input is meant to be a buffer. `M619` fixed it in the harness; this probe and
+`dsocr_prologue_calls.py`, `dsocr_prefill_sites.py` and `dsocr_prefill_ledger.py` still passed lazy input
+and are now fixed the same way. An engine-side attempt (skip re-realizing an input already realized) does
+not work: `tokens.contiguous()` inside `Model.__call__` produces a fresh uop every forward, so there is no
+stable key to cache on, and the change was reverted rather than shipped unverified.
+
+With the probe fixed, interval 0 is **1.93 ms (spread 0.36)** instead of 14.11.
+
+## The reference marker, and the table on matched input
+
+The reference column in the earlier table segmented at `CPU:r_toks_320_4_10_32_4` but the artefact behind
+it was not stated. That call is the attention scores (`q @ k^T`: 10 heads x 32 x 320, 1.26 ms), once per
+layer, 12 occurrences in the prefill cluster - so it is the same boundary this probe uses: the start of the
+layer's attention. In cluster `386` of `calls-npu.jsonl.36811` (405 calls, 557.0 ms span) it sits at indices
+17, 40, 74, 108, ... 380.
+
+Both sides now use the same input (the reference's 128 tokenizer ids, sha256_16 `afc4bf647d4ab5f3`, first8
+`[671, 3980, 294, 270, 20746, 3333, 12600, 418]`, no BOS) and the same boundary:
+
+| interval | covers | reference (ms) | ours (ms) | gap | our spread |
+| --: | --- | --: | --: | --: | --: |
+| 0 | prologue (embedding + blk 0 attention) | 6.89 | 1.93 | **-4.96** | 0.36 |
+| 1 | blk 0 rest + blk 1 head | 24.85 | 8.26 | -16.59 | 0.05 |
+| 2 | blk 1 rest + blk 2 head | 37.29 | 48.03 | +10.74 | 0.20 |
+| 3 | blk 2 rest + blk 3 head | 37.94 | 48.08 | +10.14 | 0.08 |
+| 4 | blk 3 rest + blk 4 head | 37.93 | 47.91 | +9.98 | 0.31 |
+| 5 | blk 4 rest + blk 5 head | 38.18 | 48.56 | +10.38 | 0.17 |
+| 6 | blk 5 rest + blk 6 head | 37.85 | 47.93 | +10.08 | 0.21 |
+| 7 | blk 6 rest + blk 7 head | 38.08 | 47.81 | +9.73 | 0.13 |
+| 8 | blk 7 rest + blk 8 head | 38.09 | 47.92 | +9.83 | 0.27 |
+| 9 | blk 8 rest + blk 9 head | 37.97 | 47.95 | +9.98 | 0.30 |
+| 10 | blk 9 rest + blk 10 head | 37.92 | 48.11 | +10.19 | 0.13 |
+| 11 | blk 10 rest + blk 11 head | 38.23 | 48.44 | +10.20 | 0.42 |
+| 12 | blk 11 rest + head | 145.79 | 52.33 | **-93.46** | 1.07 |
+| **total** | | **557.0** | **543.3** | **-13.7** | |
+
+Ours: 5 trials, wall median 543.3 ms, 75.8 -> 82.2 C, `dsocr-layers-refprompt.json`. Reference: one measured
+trial (cluster `386`, `run10.log` TTFT 565.27 ms, 65.6 C), so its column is one sample and carries no spread.
+
+L0 is therefore **4.96 ms ahead**, the opposite of what this file said before the probe was fixed. What
+remains behind is uniform and summary-level: each of the ten MoE intervals is +10.1 ms (379.5 against
+480.7 over intervals 2-11), which the offsetting head interval (-93.5) more than repays. That is the next
+target if this row is ever pushed past parity, and it is a summary-level difference, not a per-layer one:
+no single block stands out, which is what a routing or layout difference between two MoE implementations
+looks like rather than a defect in one layer.

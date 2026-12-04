@@ -47,7 +47,7 @@ def read_sites() -> tuple[list[int], list[int]]:
   nslots = len(RC.SITE_SLOTS)
   ns, n = (ctypes.c_uint64 * nslots)(), (ctypes.c_uint64 * nslots)()
   for lib in (ctypes.CDLL(c.lib_path) for c in RC.COMPILED):
-    lib.replay_times(ns, n)
+    lib.replay_times(ns, n, nslots)
   return list(ns), list(n)
 
 
@@ -60,7 +60,25 @@ def main() -> int:
   print(f"q8 experts on {n_q8} blocks, shipped segmentation (MAX_CALLS_PER_SEG={RC.MAX_CALLS_PER_SEG})",
         flush=True)
 
-  ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128)
+  if "--ref-prompt" in sys.argv:
+    # The same 128 tokens run_ref.py gives the reference, so the two totals are on one input.
+    from tinygrad.llm.tokenizer import SimpleTokenizer
+    _kv, _ = gguf_parse(CKPT)
+    _tok = SimpleTokenizer.from_gguf_kv(_kv)
+    _TEXT = ("The history of the printing press begins with movable type in East Asia. "
+             "By the fifteenth century, metal type and oil-based ink made books cheap enough "
+             "for ordinary readers, and the resulting spread of literacy reshaped religion, "
+             "science, and politics across Europe. Printers set each page by hand, one letter "
+             "at a time, and a single mistake could ruin an entire sheet. ") * 8
+    _ids = _tok.encode(_TEXT)[:128]
+    print(f"ref prompt: {len(_ids)} ids, first {_ids[:6]}", flush=True)
+    ids = Tensor(_ids, dtype="int32").reshape(1, len(_ids))
+  else:
+    # The input must be a realized contiguous buffer, as `bench_llm` builds it. A lazy view is staged on
+    # every forward and the JIT realizes that stage through `Tensor.export`, which substitutes into every
+    # in-scope Tensor: measured 12.1 ms per prefill here, and it lands entirely in interval 0 (M619 fixed
+    # this in the harness; this probe and its siblings still had the lazy input).
+    ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128).contiguous().realize()
   tp = Tensor([0.0])
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   model(ids, (vs,), tp).realize()        # capture + compile; the segments are emitted on the NEXT call

@@ -61,7 +61,11 @@ def main() -> int:
     return _orig(self, ctx, opaque_runner)
   RC.Compiled.run = run
 
-  ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128)
+  # The input must be a realized contiguous buffer, as `bench_llm` builds it. A lazy view is staged on
+  # every forward and the JIT realizes that stage through `Tensor.export`, which substitutes into every
+  # in-scope Tensor: measured 12.1 ms per prefill here, and it lands entirely in interval 0 (M619 fixed
+  # this in the harness; this probe and its siblings still had the lazy input).
+  ids = Tensor([1] + [((i * 37 + 11) % 1000) + 2 for i in range(127)], dtype="int32").reshape(1, 128).contiguous().realize()
   tp = Tensor([0.0])
   vs = UOp.variable("start_pos", 0, 511).bind(0)
   model(ids, (vs,), tp).realize()          # capture
