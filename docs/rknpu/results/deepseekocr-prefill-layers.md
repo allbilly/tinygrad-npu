@@ -221,3 +221,18 @@ on that path and no file appears. Porting the ledger onto DSOCR therefore means 
 through the native replay, which is a reference-side change to how the model executes, not an
 instrument bolted onto its block loop. The eager per-block probe measured earlier is the only
 reference-side split available without that port, and it is compile-dominated.
+
+### Execution-layer hooks tried on the probe copy
+
+| hook | where | result |
+| --- | --- | --- |
+| `exec_kernel` | `tinygrad/engine/realize.py` | 6 atexit dumps, every one `calls: 0` |
+| `exec_hcq` reaches `exec_kernel` with `devices=` | same file | same, empty |
+| `CPUProgram.__call__` | `tinygrad/runtime/ops_cpu.py` | no dump with calls |
+
+The probe copy is `/home/orangepi/ref-probe` (a copy, never the archive). The reference loaded and
+prefilled under all three (TTFT 46.4 s under profiling, prompt 128), so the run happens; none of these
+three functions is on its path. Its DSOCR expert work therefore executes through a mechanism this
+epoch does not route through `exec_kernel`, `exec_hcq` or `CPUProgram`, most likely a ccall-based
+replay of its own. The per-layer reference column needs that mechanism located and timed, which is a
+deeper read of the reference's DSOCR path than a hook.
