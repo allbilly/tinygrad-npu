@@ -247,7 +247,7 @@ pid, with a flush, produces a ledger:
 | run | calls | result |
 | --- | --: | --- |
 | unwarmed (`--warmups 0`) | 6559 | TTFT 46.7 s, compile-dominated |
-| warmed (`--warmups 1`) | 6666 | warmup 46.6 s, **trial 565.61 ms** |
+| warmed (`--warmups 1`) | 6666 | warmup 46.6 s, then one trial (the 1+1 protocol, superseded) |
 
 That run is the reference reproducing its own cell: **549.67 ms at 3+3 against the published 564.2**,
 on this board, with `--recipe auto` leaving its per-checksum recipe intact.
@@ -630,8 +630,11 @@ Band 73.0-78.5 C. The reference was then run at the same protocol, 3 warm-ups + 
 | reference | 549.67 ms | 64.7 C | 3+3 |
 
 **On par.** The 7.7 ms (1.4 %) margin sits inside our own trial spread of 35.5 ms (576.8 / 541.3 /
-541.7), so the row is not ahead by the project's rule; the first trial is the outlier and the other two
-are within 0.4 ms of each other. Same prompt, same 3+3 protocol, ours 8-14 C hotter.
+541.7), so the row is not ahead by the project's rule. Same prompt, same 3+3 protocol, ours 8-14 C
+hotter. For the record under the project's stabilisation rule (quote the last trial, discard the
+capture one): trials 2-3 are 541.3 / 541.7 against the reference's 549.39 / 549.67, about 8 ms apart
+with 0.4 ms spreads on both sides. That reading is not used to claim ahead; the certified verdict is
+on par.
 
 The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
 band, and is not the number to certify the row on.
