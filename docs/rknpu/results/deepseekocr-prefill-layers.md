@@ -143,7 +143,13 @@ wired into `Q8Plan.grouped`. Measured in model, same probe:
 | row-scale `q8_grouped_rs` | **761.74** | **34.62** |
 | whole prefill wall | 605.6 | **1296.8** |
 
-2.6x slower, so it fails on timing and was reverted without a numerics run. The cause is structural
+2.6x slower, so it fails on timing and was reverted without a numerics run. A second version kept
+the shipped kernel's 12-row weight reuse, one int32 accumulator per activation row, and was worse
+still: `q8_grouped_rs12_768_896_1280` read **850.85 ms** against 294.80, wall 1417.3. The reason is
+the accumulator, not the scale: `facc[{pairs}]` is a 12 KB stack array, so the shipped kernel updates
+each row's accumulator once per four-block group (10 updates per row per j) while the row-scale
+version, converting once per row, has to update an int32 accumulator once per block (40 updates). Four
+times the accumulator traffic buys back less than the 48 converts and fmas per group that it removes. The cause is structural
 rather than a bug: the shipped kernel iterates 12 activation rows inside each weight load, so one
 weight pass serves twelve dots. Batching four rows to keep the register file inside 32 NEON registers
 drops that reuse to four, and the extra operand loads cost more than the 4 vcvt + 4 vfma per block
@@ -195,3 +201,13 @@ A usable reference column needs the timer inside the mechanism that actually run
 `ONPU_REPLAY_CALLS_OUT` ledger is that mechanism for the gemma4 rows, and the DSOCR path does not use
 it. Producing the column therefore needs a reference-side port of that ledger onto the DSOCR path,
 which is not a flag and has not been done.
+
+### Why the ledger cannot simply be switched on for this model
+
+`ONPU_REPLAY_CALLS_OUT` is written inside `NativeReplay`'s per-call recording
+(`tinygrad/llm/kernels/rockchip_replay.py`, the `if path := os.getenv(...)` block next to
+`self.labels`). The DSOCR prefill does not run through `NativeReplay`, so the variable is never read
+on that path and no file appears. Porting the ledger onto DSOCR therefore means routing its prefill
+through the native replay, which is a reference-side change to how the model executes, not an
+instrument bolted onto its block loop. The eager per-block probe measured earlier is the only
+reference-side split available without that port, and it is compile-dominated.
