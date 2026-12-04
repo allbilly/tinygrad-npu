@@ -94,9 +94,24 @@ board whose page cache is full can still evict during load; only the steady stat
 
 Numerics are unchanged: `logits_hash.py` returns `36d21772fbda7ad5` on this checkpoint with the fix
 and with it stashed, so the change is bitwise. The row itself is still unmeasured on the fixed tree.
+
 The board rebooted during that gate, which resets DDR to 528 MHz and every CPU to `ondemand`; the
 row and the eleven-row sweep must wait for `prepare_clocks_rk3588.sh` to be run as root, and their
 numbers are not valid before that.
+
+The reset evidence, from the persistent journal (`/var/log/journal`, 21 MB retained):
+
+| boot | `RKNPU: soft reset, num: 6` |
+| --- | --: |
+| previous (archived) | 9 |
+| this one, since 08:06:39 | 1, at 08:11:00 |
+
+The one on this boot landed during the baseline-arm `logits_hash.py` run — the arm *without* the
+memory fix — and that run still completed and printed its digest. So a soft reset does not by itself
+kill a row, and a row completing does not prove it had no reset. Boot boundaries need care here: the
+RTC read 07:17:05 at a boot that actually happened at 08:06:39 (49 minutes behind, corrected by NTP),
+and the boot between the archived one and this one is absent from the journal, so the crash moment
+itself has no kernel log.
 
 ## What the changes should and should not touch
 
