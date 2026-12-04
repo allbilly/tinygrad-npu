@@ -581,3 +581,16 @@ test cannot even be run cheaply in this tree. Reverted.
 With the corrected 2x target recorded, the mechanisms excluded are now: weight format, threading
 (splitter and pool), loop nest, branch specialisation, accumulator residency, row tiling, prefetch
 distance, row alignment, and now activation gather order. None of them is the 2x.
+
+### Column unroll, the last ILP variant
+
+Two output columns per pass, sharing each activation block and giving two independent
+sdot->convert->fma chains:
+
+| build | up GEMM (22 calls) | down GEMM (11) | wall |
+| --- | --: | --: | --: |
+| shipped | **294.80 ms** | **159.80 ms** | 605.3 ms |
+| two columns per pass | 1090.95 ms | 557.75 ms | 1795.9 ms |
+
+3.7x worse. The doubled accumulator arrays and weight registers cost far more than the halved
+activation loads save, the same failure mode as the twelve-accumulator variant.
