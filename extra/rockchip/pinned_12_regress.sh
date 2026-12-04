@@ -15,6 +15,7 @@
 # Clock pins are checked, never applied (prepare_clocks_rk3588.sh is the canonical script and is
 # root-owned). The cache drop is best-effort: `sudo -n` may be denied, and the log says which happened.
 set -u
+set -o pipefail
 cd /home/orangepi/pr/tinygrad || exit 1
 CK=/home/orangepi/vlm-bench/baseline-20261021/checkpoints
 OUT=docs/rknpu/results
@@ -45,9 +46,7 @@ T_START=${T_START:-65}
 COOL_TO=${COOL_TO:-78}
 T_MIN=${T_MIN:-58}
 
-# A soft reset is the driver timing out a submit. Counting it before and after a row turns a wedged
-# row into a named stop instead of a 30-minute timeout (qwen35-2b burned 25 minutes this way).
-resets() { dmesg 2>/dev/null | grep -c 'soft reset'; }
+resets() { dmesg 2>/dev/null | awk '/RKNPU: soft reset/{n++} END{print n+0}'; }
 
 # The gate used to be one-sided: a 45 C cold start passed it and produced a 45% spread. Warm the
 # board with the smoke matmul rather than waiting, since idle does not warm it at all.
@@ -55,7 +54,8 @@ warm_board() {
   local t cap=$((SECONDS + 900))
   t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
   while [ "$t" -lt "$T_MIN" ] && [ "$SECONDS" -lt "$cap" ]; do
-    timeout 120 .venv/bin/python extra/rockchip/smoke_matmul.py >/dev/null 2>&1
+    timeout 120 .venv/bin/python extra/rockchip/smoke_matmul.py >> "$LOG" 2>&1 || {
+      say "ABORT: warm-up smoke failed"; exit 3; }
     t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
   done
   say "  warm start: ${t}C (floor ${T_MIN}C)"
@@ -75,14 +75,21 @@ drop_caches() {
   fi
 }
 
+complete_report() {
+  [ -f "$1/report.json" ] && .venv/bin/python -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d["complete"] is True and d["trials_completed"] == len(d["ttft_ms"]) == 3 else 1)
+' "$1/report.json" 2>/dev/null
+}
+
 run() { # name ckpt [extra args...]
   local name=$1 ck=$2; shift 2
   local dir="$OUT/$PREFIX-$name"
-  if [ -f "$dir/report.json" ] && \
-     [ "$(.venv/bin/python -c "import json;print(len(json.load(open('$dir/report.json'))['ttft_ms']))" 2>/dev/null)" = 3 ]; then
+  if complete_report "$dir"; then
     say "=== $name SKIP (3 trials)"; return
   fi
-  [ -f "$ck" ] || { say "=== $name MISSING CHECKPOINT $ck"; return; }
+  [ -f "$ck" ] || { say "=== $name MISSING CHECKPOINT $ck"; exit 3; }
   local need=${MIN_FREE_MB:-4096}
   local free_mb; free_mb=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
   if [ "$free_mb" -lt "$need" ]; then
@@ -92,7 +99,7 @@ run() { # name ckpt [extra args...]
   say "  mem: ${free_mb} MB available (need ${need})"
   wait_cool
   warm_board
-  local r0; r0=$(resets)
+  local r0; r0=$(resets) || r0=
   drop_caches
   say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
   # Full per-row log, not a grep in the pipe. The 4B row rebooted the board once and left no trace of
@@ -100,29 +107,20 @@ run() { # name ckpt [extra args...]
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
     --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" \
-    > "$OUT/$PREFIX-$name.log" 2>&1
+    > "$OUT/$PREFIX-$name.log" 2>&1 || {
+      say "ABORT $name: benchmark exited $?; see $OUT/$PREFIX-$name.log"; exit 3; }
+  complete_report "$dir" || { say "ABORT $name: missing or incomplete $dir/report.json"; exit 3; }
   grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" "$OUT/$PREFIX-$name.log" | tail -2 | tee -a "$LOG"
-  local r1; r1=$(resets)
-  if [ "$r1" -gt "$r0" ]; then
-    # A reset that still finishes three trials is a recovered device, not a wedged row: measured
-    # qwen3-06b at 159 ms with one reset (55 -> 56). Only a row that produced no report stops the
-    # sweep, which is the case that used to burn 25 minutes.
-    trials=$(.venv/bin/python -c "import json,sys;print(len(json.load(open('$dir/report.json'))['ttft_ms']))" 2>/dev/null || echo 0)
-    if [ "${trials:-0}" -ge 3 ]; then
-      say "WARN $name: $((r1 - r0)) NPU soft reset(s) during the row; it completed $trials trials and is flagged"
-    else
-      say "RESET during $name: NPU soft resets $r0 -> $r1 and only ${trials:-0} trials; stopping the sweep"
-      exit 3
-    fi
+  local r1; r1=$(resets) || r1=
+  if [[ -n "$r0" && -n "$r1" ]] && (( r1 - r0 > 1 )); then
+    say "WARN $name: $((r1 - r0)) NPU soft resets (one expected at benchmark startup)"
   fi
   say "DONE $name $(date -u +%H:%M:%S)"
 }
 
 # A normal row, and first because it is the largest. It was opt-in while its staging cost 9.76 GiB
-# and the row died with exit 137 behind a full page cache. `prepare_linears` now releases the 4249 MiB
-# of dead staging buffers, so it stages at 5508 MiB and completes: 1200.32 ms / 6.749 tok/s in three
-# trials with one flagged reset (M621, M624). The 54.6 s "prefill" the old comment quoted is warmup 2,
-# the capture trial, not steady state.
+# and the row died with exit 137 behind a full page cache. `prepare_linears` releases cached CPU
+# staging buffers between linears. RSS after packing is not the peak during the load.
 MIN_FREE_MB=9216 run qwen35-4b $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
 run qwen35-08b  $CK/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf
 run qwen35-2b   $CK/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf
@@ -138,14 +136,20 @@ run tinyllama   $CK/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
 run gemma4-e2b  $CK/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf
 
 say "=== deepseekocr-3b $(date -u +%H:%M:%S)"
-wait_cool
-drop_caches
-DEV=CPU timeout 1800 .venv/bin/python -u docs/rknpu/results/dsocr-npu/bench_dsocr_npu.py \
-  --q8-experts --ckpt "$CK/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
-  --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
-  --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" \
-  > "$OUT/$PREFIX-deepseekocr-3b.log" 2>&1
-# The row failed once with its error swallowed by a `grep` in the pipe, leaving no report and no reason.
-tail -3 "$OUT/$PREFIX-deepseekocr-3b.log" | tee -a "$LOG"
+if complete_report "$OUT/$PREFIX-deepseekocr-3b"; then
+  say "=== deepseekocr-3b SKIP (3 trials)"
+else
+  wait_cool
+  drop_caches
+  DEV=CPU timeout 1800 .venv/bin/python -u docs/rknpu/results/dsocr-npu/bench_dsocr_npu.py \
+    --q8-experts --ckpt "$CK/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
+    --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
+    --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" \
+    > "$OUT/$PREFIX-deepseekocr-3b.log" 2>&1 || {
+      say "ABORT deepseekocr-3b: benchmark exited $?; see $OUT/$PREFIX-deepseekocr-3b.log"; exit 3; }
+  complete_report "$OUT/$PREFIX-deepseekocr-3b" || {
+    say "ABORT deepseekocr-3b: missing or incomplete report"; exit 3; }
+  tail -3 "$OUT/$PREFIX-deepseekocr-3b.log" | tee -a "$LOG"
+fi
 
 say "done $(date -u +%H:%M:%S)"
