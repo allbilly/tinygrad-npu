@@ -235,9 +235,9 @@
         361,
         3022
       ],
-      "first_token_ms": 10518.284015000972,
-      "prefill_tps": 12.16928539079653,
-      "decode_tps": 0.5771948320000446,
+      "first_token_ms": 10583.5854140023,
+      "prefill_tps": 12.094200121506402,
+      "decode_tps": 0.5849033980544034,
       "prefill_submits": 155,
       "decode_submits": 917,
       "clocks_after": {
@@ -250,7 +250,7 @@
       },
       "matches_stock": null,
       "allocated_bytes": 1915387716,
-      "peak_rss_bytes": 4847620096
+      "peak_rss_bytes": 4849385472
     },
     {
       "index": 1,
@@ -274,9 +274,9 @@
         361,
         3022
       ],
-      "first_token_ms": 5336.122396001883,
-      "prefill_tps": 23.987455777983026,
-      "decode_tps": 14.536577461641878,
+      "first_token_ms": 5366.578129003756,
+      "prefill_tps": 23.851325169053627,
+      "decode_tps": 14.538048886001189,
       "prefill_submits": 155,
       "decode_submits": 917,
       "clocks_after": {
@@ -289,7 +289,7 @@
       },
       "matches_stock": null,
       "allocated_bytes": 1942432328,
-      "peak_rss_bytes": 4847620096
+      "peak_rss_bytes": 4849385472
     },
     {
       "index": 2,
@@ -313,9 +313,9 @@
         361,
         3022
       ],
-      "first_token_ms": 5930.2369369979715,
-      "prefill_tps": 21.584297787736737,
-      "decode_tps": 14.502548518284764,
+      "first_token_ms": 5878.58558800508,
+      "prefill_tps": 21.773945124006822,
+      "decode_tps": 14.537714258547272,
       "prefill_submits": 155,
       "decode_submits": 917,
       "clocks_after": {
@@ -328,7 +328,7 @@
       },
       "matches_stock": null,
       "allocated_bytes": 1942434376,
-      "peak_rss_bytes": 4847620096
+      "peak_rss_bytes": 4849385472
     },
     {
       "index": 3,
@@ -352,9 +352,9 @@
         361,
         3022
       ],
-      "first_token_ms": 471.8662310006039,
-      "prefill_tps": 271.2633191160403,
-      "decode_tps": 14.53055765170427,
+      "first_token_ms": 475.191437995818,
+      "prefill_tps": 269.3651226963531,
+      "decode_tps": 14.538727004421728,
       "prefill_submits": 155,
       "decode_submits": 917,
       "clocks_after": {
@@ -367,7 +367,7 @@
       },
       "matches_stock": null,
       "allocated_bytes": 1942434376,
-      "peak_rss_bytes": 4847620096
+      "peak_rss_bytes": 4849385472
     },
     {
       "index": 4,
@@ -391,9 +391,9 @@
         361,
         3022
       ],
-      "first_token_ms": 471.7110669989779,
-      "prefill_tps": 271.3525481060578,
-      "decode_tps": 14.241792568294281,
+      "first_token_ms": 474.65332000138005,
+      "prefill_tps": 269.67050393670024,
+      "decode_tps": 14.542180235601613,
       "prefill_submits": 155,
       "decode_submits": 917,
       "clocks_after": {
@@ -406,7 +406,7 @@
       },
       "matches_stock": null,
       "allocated_bytes": 1942434376,
-      "peak_rss_bytes": 4847620096
+      "peak_rss_bytes": 4849385472
     }
   ],
   "source_sha256": {
@@ -727,7 +727,7 @@
   "cpu_recurrent_blocks": 18,
   "warmup_tokens": null,
   "model_reused": false,
-  "load_seconds": 2.389293939999334,
+  "load_seconds": 2.405658970994409,
   "gguf_loading": {
     "streamed": false,
     "resident_fp16": true,
@@ -756,8 +756,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "2c3072267574f38e388236a0b68feddd8cbcf6e6c58c650c01be6c5b58047ee4",
-        "source_after_sha256": "937cdf716c6f9336fe0419c8fa246a12cfbc1b9fbf9cf13a7da026ba18ad98be",
-        "binary_sha256": "83eefcb93aba4005798de506eabdb56a70dc2cf0615a16fa7a2457ec14d49eb7",
+        "source_after_sha256": "5b4b57d74deac50aef9b82f98dcdddb11371ccfe31cff4c71c9bab2e1071c8b0",
+        "binary_sha256": "92576dd6211778eba519e51d75d7cba97af3ed987509edd533cb40b87b42167e",
         "phase": "decode"
       },
       {
@@ -766,8 +766,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "63fbaa76ac01199c8b2150ad5245ae7c7fd34f3c0b26df8410d33c82ffcd9ae9",
-        "source_after_sha256": "d662bc084fef4a32464c3ec7f3b18483ff0ad09cc51d6c587e90f0c25d5212af",
-        "binary_sha256": "b63362e2ea6b28195ca05750ecd0b32690348a239ebc62ef8b727692f318ed6a",
+        "source_after_sha256": "4d0d0975247cff3c7af4f14af7b7166c2460b0557b865c05a97f4999491f4cfc",
+        "binary_sha256": "3007fbe7c9ef302bd11a08a6890ae8f577f2882870d1edf80cacfa3c12cd5bdb",
         "phase": "decode"
       },
       {
@@ -776,8 +776,8 @@
         "outer_bound": 512,
         "workers": 4,
         "source_before_sha256": "c6b09ff2e1ec313eae00c04d7d0060861289d7d003e260cf7d49d1c492657415",
-        "source_after_sha256": "a4e48e87f44cc9b2ecd339adcdc48ad3234417b0ef89d8038def0010dd9d0540",
-        "binary_sha256": "02b4f2efbe3f3f6ae854013ee970d00f2b21d52b48db36228f8641cdc9137bff",
+        "source_after_sha256": "918db7b06cb04e1411f1135e5468419ce524e57ec5e385987eb0e5b9434bd77f",
+        "binary_sha256": "4f21788a3c7200c8cf23c47b3205cfdb0158bea13ef8ee1caf717a742f86cb21",
         "phase": "decode"
       },
       {
@@ -786,8 +786,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "d3a722ae121b372736251dae76cd5b0daa6e7b171ecd29f258a54e8a6efa01ea",
-        "source_after_sha256": "0e7ed910916e30e293f403288a76f0e6e9213260f8f84160f62b286831d4f4f7",
-        "binary_sha256": "e1c5464d8870d5afe28d6bb360da85b028a2025f21f0d3bb6ae51e0ccf5b43a1",
+        "source_after_sha256": "13093fb5cd778cd437555fe5b8163dbae5bb07307350c62ec3b5fac19c699539",
+        "binary_sha256": "1ea0e9cced24d26cf9286d95245496efc9524c8e2470f733b5b9e27c03383f84",
         "phase": "decode"
       },
       {
@@ -796,8 +796,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "6b5bf54efab619196b8000b4ee14b909d75788cd0f34144d3750246865862a07",
-        "source_after_sha256": "e7096041619cc21635460776635104ecfcacf3ce7c3974ab3c2d61dd00788ed6",
-        "binary_sha256": "553395b3f850166d7f3dacebfd4de495931cb5c3914e8af7abf7c483b554f5b4",
+        "source_after_sha256": "cf0388c96212069affc4e8ca66897f8c6afc5119e1c87964d04593d01af790a3",
+        "binary_sha256": "941199c2c585a4a1667b4e55d4e97a0ab12f427b378b43530bf2cc0c941d60af",
         "phase": "decode"
       },
       {
@@ -806,8 +806,8 @@
         "outer_bound": 32,
         "workers": 4,
         "source_before_sha256": "7c1c9b1db05fc6fc2c8bfbc2eda2ea7593ad627fcc5b4cf89d7c071f2e640aae",
-        "source_after_sha256": "81cfeb2d74445d1c33063116fd0e21c557e54da8a10f9fe1d06be4876126d2dc",
-        "binary_sha256": "175d061a48e7ae716bb219eb482a981ae2ab68734d4d0be49efca481b08a9c66",
+        "source_after_sha256": "8c8c2b391de961d234ca2b8e435a64a3ea1e66550bf837b4230d4f90bdbaea87",
+        "binary_sha256": "150efeddab9935d23c22b001abae5927b4733c4e237a3c3bda6f83befd3efa26",
         "phase": "prefill"
       },
       {
@@ -816,8 +816,8 @@
         "outer_bound": 32,
         "workers": 4,
         "source_before_sha256": "38e418e244f7ffebac51d2c8d44465c5660b59f26bf6867ecddaee785211a77a",
-        "source_after_sha256": "1fd24494ce470c6b1051112702752bfc4f9a12cb9fbf15b3cae100ab0f383ddf",
-        "binary_sha256": "2d2c6a9daa89a5a66061b9029e371c89583bef11b0dfd5a85f97583b3c030921",
+        "source_after_sha256": "fc66ac43a91e1c496319f5a94426434cb4954cc4695b9729bbe4a04694043b96",
+        "binary_sha256": "0cc6a2471fb6222eedbecfde3e8c43c7eecd99189754436d86e5503e5098a141",
         "phase": "prefill"
       },
       {
@@ -826,8 +826,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "b11b7f2823f785119740ba5e29f62acfa383691f5debbe2a0d274dcfa8232ae4",
-        "source_after_sha256": "fbd9368a53e5be47ffb108e7021a7611bf17069a438966677f34ee8866614586",
-        "binary_sha256": "46a97627326342cdb7034b9cb96473b29755e4952e9f91c8876a7ceb07287b4a",
+        "source_after_sha256": "0709aa8ffdbce0bdcfb6313d2db64c9d787acfa0e1a13e5e371e983e4a7b8d31",
+        "binary_sha256": "4cccc98280b97f0d497809a0b0b0a61dc393feedd57d814a5452f07bca607782",
         "phase": "prefill"
       },
       {
@@ -836,8 +836,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "ee4d9430305e35adfa0880c94d8a6e61124801a54c6e7ee33bb71df2fe060051",
-        "source_after_sha256": "9a1a2ae167de021576f09407b9f3f63a4b1485cf68e8159e49da51cb3e420904",
-        "binary_sha256": "b1f3d5cbb064d77edfc233c1be3d1f51ee8682c41dc7374b53f3a395c5c8c60c",
+        "source_after_sha256": "290b3144487f45f2271b42d9d9083823a4cc5760561122c38a3bf64b47f95146",
+        "binary_sha256": "b1e9ec5872f57a21f66033045b182f4be8e9aa18b94401046ac87f42debe6e87",
         "phase": "prefill"
       },
       {
@@ -846,8 +846,8 @@
         "outer_bound": 16,
         "workers": 4,
         "source_before_sha256": "ab6e78782b3a12ce93186f7857b6fa7a21c0bcb5e4e14f2de513dfca6681a45c",
-        "source_after_sha256": "192fcd9e5806cb281d6c5a94f838b1f1f715ba8aac4a442c8bc21ade0748604c",
-        "binary_sha256": "7a2128606d02e55c5218ceed859ecb76b5993114b4fed7616ff6d99f79bd3fad",
+        "source_after_sha256": "75609b3f60818824f49c6c0e4df9b9bc91598baa863a49cc61176165c16b41a5",
+        "binary_sha256": "ad0df95e177a082e1e1705c051d4bcbb579b40613d80a899700657dbe8a7b56b",
         "phase": "prefill"
       },
       {
@@ -856,8 +856,8 @@
         "outer_bound": 32,
         "workers": 4,
         "source_before_sha256": "356d1b959da7d568e80d248d1b2842cc31c584688d7fb4c6e10585f29ea5ae35",
-        "source_after_sha256": "1b6cc573fd16ba80bc4f135db388c1cf6b6926f4f981b4fc51eb7ef514d69b11",
-        "binary_sha256": "8bb0c10dc450eaf660621415816040110c6818782c98a4cd9fb740fa15e74596",
+        "source_after_sha256": "29ffe17059646ef990cfa92ad4706f0538ff7a0b19a51d4b2f57378f2e0fe19d",
+        "binary_sha256": "3854f8b6be66b0e68630057ef98e12d1f6b183a173496008c09a38b252c7d08a",
         "phase": "prefill"
       }
     ],
@@ -926,7 +926,7 @@
   "cpu_mla_weights_prepared": 0,
   "cpu_mla_attention_blocks": 0,
   "cpu_mla_causal_work": false,
-  "prepare_seconds": 16.544140179998067,
+  "prepare_seconds": 15.78244310199807,
   "grouped_mla_precision": null,
   "npu_resident_bytes_after_prepare": {
     "ROCKCHIP": 1881276416
@@ -959,202 +959,202 @@
       "profile": [
         {
           "name": "CPU:rockchip_cpu_gated_delta_scan",
-          "ms": 130.908942,
+          "ms": 131.828115,
           "calls": 36
         },
         {
           "name": "ROCKCHIP:rockchip_int8_128_12288_2048",
-          "ms": 126.497543,
+          "ms": 127.174346,
           "calls": 48
         },
         {
           "name": "CPU:E_16_32_32_4_4",
-          "ms": 76.284338,
+          "ms": 76.069177,
           "calls": 72
         },
         {
           "name": "CPU:r_32_16_4_32_4",
-          "ms": 67.10455,
+          "ms": 67.449375,
           "calls": 72
         },
         {
           "name": "ROCKCHIP:rockchip_int8_64_2048_4096",
-          "ms": 53.577241,
+          "ms": 54.159754,
           "calls": 96
         },
         {
           "name": "CPU:rockchip_int8_swiglu_pack",
-          "ms": 51.414271,
+          "ms": 52.067367,
           "calls": 48
         },
         {
           "name": "CPU:E_131_1536_4",
-          "ms": 42.614812,
+          "ms": 42.614565,
           "calls": 36
         },
         {
           "name": "ROCKCHIP:rockchip_int8_128_8224_2048",
-          "ms": 42.083698,
+          "ms": 42.094532,
           "calls": 36
         },
         {
           "name": "CPU:E_32_16_32_4_4",
-          "ms": 39.045737,
+          "ms": 39.124244,
           "calls": 36
         },
         {
           "name": "CPU:E_128_8_64_4",
-          "ms": 38.006252,
+          "ms": 38.243126,
           "calls": 12
         },
         {
           "name": "ROCKCHIP:rockchip_int8_128_2048_2048",
-          "ms": 36.001953,
+          "ms": 36.190985,
           "calls": 96
         },
         {
           "name": "CPU:E_16_32_128_4",
-          "ms": 34.777842,
+          "ms": 34.860127,
           "calls": 36
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_24384_2048",
-          "ms": 31.588512,
+          "ms": 31.648337,
           "calls": 20
         },
         {
           "name": "CPU:rockchip_dequantize",
-          "ms": 25.532142,
+          "ms": 25.307301,
           "calls": 214
         },
         {
           "name": "CPU:E_128_512_4",
-          "ms": 20.790869,
+          "ms": 21.139146,
           "calls": 168
         },
         {
           "name": "CPU:E_28toks2A204829",
-          "ms": 18.533399,
+          "ms": 20.513235,
           "calls": 96
         },
         {
           "name": "COPY:ROCKCHIP->CPU",
-          "ms": 17.605338,
+          "ms": 17.559557,
           "calls": 310
         },
         {
           "name": "CPU:rockchip_cpu_attention",
-          "ms": 14.344547,
+          "ms": 14.329396,
           "calls": 12
         },
         {
           "name": "CPU:rockchip_quantize",
-          "ms": 13.879062,
+          "ms": 13.94556,
           "calls": 166
         },
         {
           "name": "ROCKCHIP:rockchip_int8_128_5120_2048",
-          "ms": 9.200496,
+          "ms": 9.302586,
           "calls": 12
         },
         {
           "name": "CPU:r_128_16_32_4",
-          "ms": 7.941965,
+          "ms": 7.837855,
           "calls": 36
         },
         {
           "name": "CPU:E_16_32_4",
-          "ms": 7.131438,
+          "ms": 7.153905,
           "calls": 72
         },
         {
           "name": "CPU:rockchip_cpu_rmsnorm",
-          "ms": 6.502031,
+          "ms": 6.874497,
           "calls": 96
         },
         {
-          "name": "CPU:E_8_128_32_2_4",
-          "ms": 4.291815,
-          "calls": 12
-        },
-        {
           "name": "COPY:CPU->ROCKCHIP",
-          "ms": 4.164063,
+          "ms": 4.713855,
           "calls": 214
         },
         {
+          "name": "CPU:E_8_128_32_2_4",
+          "ms": 4.292403,
+          "calls": 12
+        },
+        {
           "name": "CPU:E_2_toks_256_4",
-          "ms": 3.92957,
+          "ms": 3.872699,
           "calls": 12
         },
         {
           "name": "CPU:r_8_toks_64_4",
-          "ms": 3.602323,
+          "ms": 3.426162,
           "calls": 12
         },
         {
           "name": "CPU:E_2_toks_64_4",
-          "ms": 3.005582,
+          "ms": 2.970004,
           "calls": 12
         },
         {
           "name": "CPU:E_2_toks_32_2_4_2",
-          "ms": 2.351964,
+          "ms": 2.392221,
           "calls": 12
         },
         {
           "name": "CPU:r_2_toks_64_4",
-          "ms": 0.879945,
+          "ms": 0.82803,
           "calls": 12
         },
         {
           "name": "CPU:E_62080_4",
-          "ms": 0.742281,
+          "ms": 0.741991,
           "calls": 2
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_4480_2048",
-          "ms": 0.608116,
+          "ms": 0.609575,
           "calls": 2
         },
         {
           "name": "CPU:cpu_packed_q8_embedding",
-          "ms": 0.352037,
+          "ms": 0.351746,
           "calls": 2
         },
         {
           "name": "CPU:E_6144_3",
-          "ms": 0.249078,
+          "ms": 0.244706,
           "calls": 36
         },
         {
           "name": "CPU:E_512_4",
-          "ms": 0.209123,
+          "ms": 0.215831,
           "calls": 98
         },
         {
           "name": "CPU:gpt2_argmax",
-          "ms": 0.170039,
+          "ms": 0.169455,
           "calls": 2
         },
         {
           "name": "CPU:E",
-          "ms": 0.022164,
+          "ms": 0.025083,
           "calls": 182
         },
         {
           "name": "CPU:E_32_4",
-          "ms": 0.016625,
+          "ms": 0.015753,
           "calls": 50
         },
         {
           "name": "CPU:E_16_4",
-          "ms": 0.012833,
+          "ms": 0.014001,
           "calls": 48
         },
         {
           "name": "CPU:r_512_4",
-          "ms": 0.004959,
+          "ms": 0.004667,
           "calls": 2
         }
       ]
@@ -1168,172 +1168,172 @@
       "profile": [
         {
           "name": "ROCKCHIP:rockchip_int8_1_12288_2048",
-          "ms": 623.474175,
+          "ms": 622.231525,
           "calls": 768
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_24384_2048",
-          "ms": 515.711566,
+          "ms": 506.596823,
           "calls": 320
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_8224_2048",
-          "ms": 312.930288,
+          "ms": 312.775761,
           "calls": 576
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_2048_2048",
-          "ms": 230.065173,
+          "ms": 230.165741,
           "calls": 1536
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_2048_4096",
-          "ms": 218.598148,
+          "ms": 217.524208,
           "calls": 768
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_5120_2048",
-          "ms": 66.231014,
+          "ms": 66.256473,
           "calls": 192
         },
         {
           "name": "CPU:rockchip_cpu_gated_delta_scan",
-          "ms": 51.118823,
+          "ms": 51.472664,
           "calls": 576
         },
         {
           "name": "CPU:rockchip_int8_swiglu_pack",
-          "ms": 28.627855,
+          "ms": 28.534252,
           "calls": 768
         },
         {
           "name": "CPU:E_512_4",
-          "ms": 21.71223,
+          "ms": 21.656267,
           "calls": 3520
         },
         {
           "name": "CPU:rockchip_cpu_attention",
-          "ms": 16.377148,
+          "ms": 16.438411,
           "calls": 192
         },
         {
           "name": "CPU:E_16_32_4",
-          "ms": 13.524109,
+          "ms": 13.604012,
           "calls": 1152
         },
         {
           "name": "CPU:r_16_32_4",
-          "ms": 13.327538,
+          "ms": 12.733705,
           "calls": 1728
         },
         {
           "name": "CPU:rockchip_dequantize",
-          "ms": 12.887403,
+          "ms": 12.534787,
           "calls": 3424
         },
         {
           "name": "CPU:E_62080_4",
-          "ms": 11.840336,
+          "ms": 11.873885,
           "calls": 32
         },
         {
           "name": "ROCKCHIP:rockchip_int8_1_4480_2048",
-          "ms": 9.762819,
+          "ms": 9.794915,
           "calls": 32
         },
         {
           "name": "CPU:rockchip_quantize",
-          "ms": 7.825348,
+          "ms": 7.860024,
           "calls": 2656
         },
         {
           "name": "CPU:E_6144_4",
-          "ms": 7.31257,
+          "ms": 7.136712,
           "calls": 576
         },
         {
           "name": "COPY:ROCKCHIP->CPU",
-          "ms": 6.756627,
+          "ms": 7.094115,
           "calls": 4192
         },
         {
           "name": "CPU:E_4_128_4",
-          "ms": 6.754609,
+          "ms": 6.737702,
           "calls": 576
         },
         {
           "name": "CPU:E_8_64_4",
-          "ms": 4.643277,
+          "ms": 4.666321,
           "calls": 192
         },
         {
           "name": "CPU:r_512_4",
-          "ms": 3.726866,
+          "ms": 3.758387,
           "calls": 1568
         },
         {
           "name": "CPU:gpt2_argmax",
-          "ms": 2.720334,
+          "ms": 2.794712,
           "calls": 32
         },
         {
           "name": "COPY:CPU->ROCKCHIP",
-          "ms": 1.958801,
+          "ms": 1.934024,
           "calls": 4192
         },
         {
           "name": "CPU:E_8_32_2_4",
-          "ms": 1.789347,
+          "ms": 1.791093,
           "calls": 192
         },
         {
           "name": "CPU:E_6144_3",
-          "ms": 1.563316,
+          "ms": 1.534713,
           "calls": 576
         },
         {
           "name": "CPU:E_4_4",
-          "ms": 1.351265,
+          "ms": 1.32298,
           "calls": 1152
         },
         {
           "name": "CPU:E_2_32_2_4_2",
-          "ms": 0.574868,
+          "ms": 0.568152,
           "calls": 192
         },
         {
           "name": "CPU:r_8_64_4",
-          "ms": 0.396079,
+          "ms": 0.389367,
           "calls": 192
         },
         {
-          "name": "CPU:E",
-          "ms": 0.211137,
-          "calls": 2944
-        },
-        {
           "name": "CPU:E_1040_4",
-          "ms": 0.168571,
+          "ms": 0.212944,
           "calls": 768
         },
         {
+          "name": "CPU:E",
+          "ms": 0.197164,
+          "calls": 2944
+        },
+        {
           "name": "CPU:r_2_64_4",
-          "ms": 0.118707,
+          "ms": 0.122215,
           "calls": 192
         },
         {
           "name": "CPU:E_704_3",
-          "ms": 0.109377,
+          "ms": 0.12219,
           "calls": 768
         },
         {
           "name": "CPU:cpu_packed_q8_embedding",
-          "ms": 0.071172,
+          "ms": 0.077875,
           "calls": 32
         }
       ]
     }
   },
-  "median_decode_tps": 14.502548518284764,
-  "median_first_token_ms": 471.8662310006039
+  "median_decode_tps": 14.538727004421728,
+  "median_first_token_ms": 475.191437995818
 }

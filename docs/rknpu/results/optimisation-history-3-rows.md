@@ -379,13 +379,10 @@ and the feature gate that asserts it in placement:
 if not all(placement["prefill_features"].values()): raise ValueError(...)
 ```
 
-**What it does:** packs the FFN gate/up activation **once** and shares that fully-written input across all K groups, when
-`capacity >= 16` and every group's packed weights are on one device - instead of re-packing the same activation per group.
-That is overhead removal in the prefill path, exactly the class that pays on a 55-call projection family.
-
-**Why it matters here:** it is the portable piece. It needs no new kernel and no new format - it changes how many times the
-same activation is packed and uploaded per prefill step. Our `linear_128_12288_1536` site is 55 calls at 175.76 ms; if each
-re-packs, that is the overhead this removes.
+**What it does:** in `~/tinygrad/tinygrad/llm/kernels/rockchip_gelu_ffn.py`, the pack runs before
+the branch. The branch transfers the whole allocation once; each **down-projection** K group uses
+its own payload offset and scale slice. Whether our local down-projection repeats transfers must
+be measured. The 55-call gate/up family does not measure that cost.
 
 This also makes the store split concrete: codex holds the *diff* for this mechanism (25 sessions), opencode holds the
 *settings* for the others.

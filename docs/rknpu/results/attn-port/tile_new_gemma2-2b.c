@@ -98,16 +98,18 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
   for (int j = 0; j <= last; j++) scores[j] *= inv_sum;
   /* Output is token-major: token i's whole row is H_*D_ contiguous, so the graph can reshape
    * (1,TOK,H*D) directly and no transpose kernel is scheduled. Each (head, token) row is still
-   * D_ contiguous, so the PV tiling below is unchanged. The head-major alternative cost one
-   * 262144-element permute per layer (E_32_512_4_4, 0.56 ms/layer on TinyLlama's ledger). */
+   * D_ contiguous, so the PV tiling below is unchanged. Head-major cost one 262144-element permute
+   * per layer (E_128_32_16_4: 22 calls, 2.32 ms of TinyLlama's 262 ms prefill ledger, and 22 calls
+   * disappear from that ledger when this changed). */
   float *oi = out + ((size_t)i * H_ + bh_q) * D_;
   /* PV: tile the output row into 16-lane groups held in registers, then walk the keys. The old nest
    * was `for j { for d: out[d] += p[j]*v[j][d] }`, which loads and stores the whole output row on
-   * every key -- 64 keys x D floats of read + the same of write per (head, query), twice the FLOPs
-   * in traffic. Interchanging the loops keeps, for each output lane, exactly the same ascending j
-   * sequence of `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
-   * docs/rknpu/results/attn-port/check_tile.py) while the row is touched once and v is re-read from
-   * L1 per 16-lane group (D/16 passes over 64 rows of 16 B, versus one pass over 64 rows of D). */
+   * every key -- 64 keys x D floats of read plus the same of write per (head, query). Interchanging
+   * the loops keeps, for each output lane, exactly the same ascending j sequence of
+   * `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
+   * docs/rknpu/results/attn-port/check_tile.py), and the row is touched once while v is re-read per
+   * 16-lane group. Measured worth is small (3-5% of the kernel) because the output row was already
+   * L1-resident: the traffic removed was not the limit, so do not read this as a memory-bound fix. */
   for (int d0 = 0; d0 < D_; d0 += 16) {
     F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
     for (int j = 0; j <= last; j++) {
@@ -126,6 +128,59 @@ static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *
   }
 }
 
+
+/* One K/V read per KV head, shared by every query head in its group. `attn_row` read the visible K
+ * and V slice once per query head, and 8 of TinyLlama's 32 query heads share a KV head, so the same
+ * 19 KB slice was fetched 8 times. Pinning K/V to one row (so the reads stay in L1) measured the
+ * serial kernel 215.5 -> 92.2 us, i.e. the reads were 57% of it. Each head's own arithmetic is
+ * untouched: the dot runs over the same d order, max/exp/sum ascend over the same j range and the PV
+ * accumulation ascends over j per lane, so the result is bitwise (attn-port/check_tile.py).
+ * `MAXG` is H_/KVH_, a compile-time constant: 8 for TinyLlama's 32/4, 2 for 16/8, 1 for MHA. */
+#define MAXG (H_ / KVH_)
+static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                           int i, int pos, int h0, int nh, int bh_kv) {
+  float sc[MAXG][CAP];
+  const int last = pos + i;
+  const float inv = 0.062500000f;
+  for (int j = 0; j <= last; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    for (int t = 0; t < nh; t++) {
+      const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      F4 acc = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4)
+        acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+      sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+    }
+  }
+  const float log2e = 1.4426950216293335f;
+  for (int t = 0; t < nh; t++) {
+    float *s = sc[t];
+    float mx = s[0];
+    for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
+    float sum = 0.0f;
+    for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+    const float inv_sum = 1.0f / sum;
+    for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+    float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
+    for (int d0 = 0; d0 < D_; d0 += 16) {
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+      for (int j = 0; j <= last; j++) {
+        const float p = s[j];
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 pv = (F4){p, p, p, p};
+        a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+        a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+        a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+        a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+      }
+      *(F4 *)(oi + d0)      = a0;
+      *(F4 *)(oi + d0 + 4)  = a1;
+      *(F4 *)(oi + d0 + 8)  = a2;
+      *(F4 *)(oi + d0 + 12) = a3;
+    }
+  }
+}
+
 static void rockchip_attn_part(void *args, int group) {
   float *out = *(float **)args;
   const float *q = *((const float **)args + 1);
@@ -134,9 +189,13 @@ static void rockchip_attn_part(void *args, int group) {
   const __fp16 *k = kv;
   const __fp16 *v = kv + (size_t)KVH_ * CAP * D_;
   const int first = H_ * group / 4, last = H_ * (group + 1) / 4;
-  for (int h = first; h < last; h++) {
-    const int bh_q = h, bh_kv = h / (H_ / KVH_);
-    for (int i = 0; i < TOK; i++) attn_row(out, q, k, v, i, pos, bh_q, bh_kv);
+  /* Groups of H_/KVH_ query heads share a KV head; a split boundary can fall inside one, so the
+   * group is clamped to [first, last). */
+  for (int bh_kv = 0; bh_kv < KVH_; bh_kv++) {
+    const int h0 = bh_kv * (H_ / KVH_);
+    int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
+    if (a >= b) continue;
+    for (int i = 0; i < TOK; i++) attn_headgroup(out, q, k, v, i, pos, a, b - a, bh_kv);
   }
 }
 

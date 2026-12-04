@@ -1,10 +1,8 @@
-"""The reference's prefill host split, from its own submit timestamps.
+"""Estimate the distribution of gaps between the reference's prefill submits.
 
-`ioctl_probe.c` records a monotonic timestamp before every submit, and the submit blocks, so
-`ts[i] - ts[i-1] - hw[i-1]` is the host work done between submit i-1 and submit i. Pairing the
-samples with `NativeReplay.labels` (same order) attributes that work to the kernel that preceded
-it, which is the only way to compare host classes with the reference without its instrumented
-component profile.
+Six-field samples record blocking ioctl wall, so the gap starts at the previous return.
+Legacy samples use driver busy as a proxy for ioctl wall. The label-based shares divide
+each gap evenly across the named CPU kernels in it; they are estimates rather than kernel timings.
 
 Usage: python extra/rockchip/ref_host_split.py <samples.json> <labels.json>
 """
@@ -18,6 +16,10 @@ import sys
 def main(samples_path: str, labels_path: str) -> int:
     samples = json.load(open(samples_path))
     labels = json.load(open(labels_path))
+    widths = {len(row) for row in samples}
+    if widths not in ({4}, {6}):
+        raise ValueError(f"expected four- or six-field submit rows, got {sorted(widths)}")
+    elapsed_index = 4 if widths == {6} else 1
     replays = [r for r in labels["replays"] if r["submits"] == len(samples)]
     if not replays:
         print(f"no replay with {len(samples)} submits; replays: {[r['submits'] for r in labels['replays']]}")
@@ -37,9 +39,9 @@ def main(samples_path: str, labels_path: str) -> int:
     cpu = collections.Counter()
     total = 0.0
     for i in range(1, len(samples)):
-        ts, hw, _tasks, _cores = samples[i]
-        prev_ts, prev_hw, _pt, _pc = samples[i - 1]
-        host_ms = (ts - prev_ts - prev_hw) / 1e6
+        ts = samples[i][0]
+        prev = samples[i - 1]
+        host_ms = (ts - prev[0] - prev[elapsed_index]) / 1e6
         by[npu[i - 1]] += host_ms
         between = full[npu_pos[i - 1] + 1:npu_pos[i]]
         work = [l.split(":", 1)[1] for l in between if not l.startswith("COPY:")]
@@ -54,12 +56,13 @@ def main(samples_path: str, labels_path: str) -> int:
         total += host_ms
     span = (samples[-1][0] - samples[0][0]) / 1e6
     device = sum(s[1] for s in samples) / 1e6
-    print(f"submits {len(samples)}  device {device:.1f} ms  span {span:.1f} ms  "
-          f"host between submits {total:.1f} ms")
-    print("host by CPU kernel (the work between two submits):")
+    gap_label = "return-to-entry gaps" if elapsed_index == 4 else "entry deltas minus driver busy (proxy)"
+    print(f"submits {len(samples)}  driver busy {device:.1f} ms  entry span {span:.1f} ms  "
+          f"{gap_label} {total:.1f} ms")
+    print("estimated gap shares by CPU kernel:")
     for name, ms in cpu.most_common(18):
         print(f"  {ms:8.2f} ms  {name}")
-    print("host by preceding NPU family:")
+    print("gaps grouped by preceding NPU family:")
     for name, ms in by.most_common(8):
         print(f"  {ms:8.2f} ms  {name}")
     return 0

@@ -53,7 +53,7 @@ def main() -> int:
 
     def site():
         ns = (ctypes.c_uint64 * nslots)(); n = (ctypes.c_uint64 * nslots)()
-        for lib in libs: lib.replay_times(ns, n)
+        for lib in libs: lib.replay_times(ns, n, nslots)
         return [ns[i] for i in range(nslots)], [n[i] for i in range(nslots)]
 
     s0, _ = site()

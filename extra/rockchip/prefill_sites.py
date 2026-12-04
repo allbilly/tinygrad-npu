@@ -46,7 +46,7 @@ def read_sites() -> tuple[list[int], list[int]]:
   nslots = len(RC.SITE_SLOTS)
   ns, n = (ctypes.c_uint64 * nslots)(), (ctypes.c_uint64 * nslots)()
   for lib in (ctypes.CDLL(c.lib_path) for c in RC.COMPILED):
-    lib.replay_times(ns, n)
+    lib.replay_times(ns, n, nslots)
   return list(ns), list(n)
 
 

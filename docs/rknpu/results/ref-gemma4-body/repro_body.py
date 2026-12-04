@@ -4,20 +4,20 @@ Runs `python -m onpu` on the archive backend (`--backend ~/tinygrad`, read-only)
 reference's own checksum-selected recipe applied by the app, loads the gemma4 checkpoint on
 ROCKCHIP at context 512, and sends 128-uncached-token requests:
 
-  max_tokens=1  -> prefill + one decode token
-  max_tokens=2  -> prefill + two decode tokens   => submissions(2)-submissions(1) = decode/token
+  max_tokens=1  -> prefill through the first output token
+  max_tokens=2  -> prefill followed by one decode step
   max_tokens=64 -> the published workload, for TTFT and decode rate
 
-Each request is bracketed by a SIGUSR1 snapshot of the probe (`ref_gemma_probe/sitecustomize.py`),
-which accumulates the driver's own `hw_elapse_time` per submit. That gives, per request,
-**NPU-busy ns** and **submit count** from the reference itself, to compare against our
-`prefill_npu_ms` / prefill submits at the same geometry.
+SIGUSR2 snapshots the native submit probe. It separates driver busy time, blocking
+ioctl wall time and the intervals between ioctl return and the next entry.
+Use --out-dir NEW_DIR to keep the original artifacts.
 
 The checkpoint sha256 is asserted against ours before the run, so a pass cannot be an
 artefact of a different file.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -39,14 +39,11 @@ CK_SHA = "bb145c0e8c2ede3b6992b881f7eefe6b33275eeb9998f450b5c72f4eb1d78732"
 PORT = 8094
 BASE = f"http://127.0.0.1:{PORT}"
 PROFILE = os.environ.get("REF_PROFILE") == "1"
-CALLS_OUT = HERE / "calls.jsonl"
 PROMPT128 = (HERE / "prompt128.txt").read_text()
 TARGET_PROMPT = 128
-PROBE_OUT = HERE / "probe.json"
-IOCTL_OUT = HERE / "ioctl.json"
+# samples-prefill+{1,2}.json and samples-measured-*.json, checked against report.json.
+PREFILL_SUBMITS, DECODE_SUBMITS = 379, 277
 IOCTL_SO = pathlib.Path("/home/orangepi/pr/tinygrad/extra/rockchip/ref_gemma_probe/ioctl_probe.so")
-RAW = HERE / "report.json"
-APILOG = (HERE / "api.log").open("w")
 
 
 def sha256_file(path: str) -> str:
@@ -87,13 +84,13 @@ def req(route: str, data=None, timeout=900):
         raise RuntimeError(f"HTTP{e.code} {route}: {e.read().decode()[:400]}") from e
 
 
-def snapshot(pid: int) -> dict:
-    PROBE_OUT.unlink(missing_ok=True)
+def snapshot(pid: int, path: pathlib.Path) -> dict:
+    path.unlink(missing_ok=True)
     os.kill(pid, signal.SIGUSR1)
     for _ in range(200):
-        if PROBE_OUT.exists():
+        if path.exists():
             try:
-                return json.loads(PROBE_OUT.read_text())
+                return json.loads(path.read_text())
             except json.JSONDecodeError:
                 pass
         time.sleep(0.01)
@@ -122,36 +119,75 @@ def find_worker(app_pid: int) -> int:
     raise RuntimeError("onpu.worker process not found")
 
 
-def ioctl_snapshot(pid: int) -> dict:
-    IOCTL_OUT.unlink(missing_ok=True)
+def ioctl_snapshot(pid: int, path: pathlib.Path) -> dict:
+    path.unlink(missing_ok=True)
     os.kill(pid, signal.SIGUSR2)
     for _ in range(400):
-        if IOCTL_OUT.exists():
+        if path.exists():
             try:
-                return json.loads(IOCTL_OUT.read_text())
+                return json.loads(path.read_text())
             except json.JSONDecodeError:
                 pass
         time.sleep(0.01)
     raise RuntimeError("ioctl probe snapshot did not appear")
 
 
-def ioctl_summary(d: dict, since_ts: int | None = None) -> dict:
-    samples = d.get("samples") or []
-    if since_ts is not None:
-        # Only this request's submits: the dump is cumulative over the process, and the
-        # reference warms a cached prefix at load, so a raw total is not a request.
-        samples = [s for s in samples if s[0] > since_ts]
+def submit_timing(samples: list[list[int]]) -> tuple[dict, list[int]]:
+    """Return interval totals and per-gap ns. Four-field receipts have only driver-based proxies."""
+    widths = {len(s) for s in samples}
+    if widths not in ({4}, {6}):
+        raise ValueError(f"expected nonempty, uniformly four- or six-field submit samples; got {sorted(widths)}")
+    measured = widths == {6}
+    elapsed = [s[4 if measured else 1] for s in samples]
+    gaps_ns = [b[0] - a[0] - ns for a, b, ns in zip(samples, samples[1:], elapsed)]
+    if measured and (min(elapsed) < 0 or min(gaps_ns, default=0) < 0):
+        raise ValueError("negative or overlapping ioctl intervals are not a serial submit trace")
+    entry_span = samples[-1][0] - samples[0][0]
+    span = (entry_span + elapsed[-1]) / 1e6
+    gaps = sum(gaps_ns) / 1e6
+    return {"submits": len(samples), "hw_ms": sum(s[1] for s in samples) / 1e6,
+            "failed_submits": sum(s[5] != 0 for s in samples) if measured else None,
+            "ioctl_wall_ms": sum(elapsed) / 1e6 if measured else None,
+            "entry_to_entry_ms": entry_span / 1e6,
+            "entry_to_return_ms": span if measured else None,
+            "inter_submit_gap_ms": gaps if measured else None,
+            "driver_span_proxy_ms": None if measured else span,
+            "driver_gap_proxy_ms": None if measured else gaps}, gaps_ns
+
+
+def ioctl_hist(samples: list[list[int]]) -> dict:
     hist: dict[str, list[float]] = {}
-    for ts, hw, tasks, cores in samples:
+    for _, hw, tasks, *_ in samples:
         key = f"{tasks}tasks/{hw // 100000}00us"
         slot = hist.setdefault(key, [0, 0.0])
         slot[0] += 1
         slot[1] += hw / 1e6
-    return {"n": len(samples), "hw_ms": sum(sample[1] for sample in samples) / 1e6,
-            "first_ts_ns": samples[0][0] if samples else None,
-            "last_ts_ns": samples[-1][0] if samples else None,
-            "syncs": d.get("syncs", 0), "sync_ms": d.get("sync_ns", 0) / 1e6,
-            "hist": {k: [v[0], round(v[1], 2)] for k, v in sorted(hist.items(), key=lambda kv: -kv[1][1])[:14]}}
+    return {k: [v[0], round(v[1], 2)] for k, v in sorted(hist.items(), key=lambda kv: -kv[1][1])[:14]}
+
+
+def first_token_timing(metrics: dict, max_tokens: int, samples: list[list[int]]) -> dict:
+    expected = PREFILL_SUBMITS + (max_tokens - 1) * DECODE_SUBMITS
+    assert metrics["prompt_tokens"] == TARGET_PROMPT and metrics["cached_tokens"] == 0, "wrong prompt geometry"
+    assert metrics["completion_tokens"] == max_tokens, f"expected {max_tokens} output tokens"
+    assert len(samples) == metrics["npu_submissions"] == expected, (
+        f"expected {expected} submits, got {len(samples)} samples and {metrics['npu_submissions']} reported")
+    timing, _ = submit_timing(samples[:PREFILL_SUBMITS])
+    ttft = metrics["ttft_ms"]
+    return {**timing, "ttft_ms": ttft,
+            "ttft_minus_ioctl_wall_ms": None if timing["ioctl_wall_ms"] is None else ttft - timing["ioctl_wall_ms"],
+            "ttft_outside_submit_span_ms": None if timing["entry_to_return_ms"] is None else ttft - timing["entry_to_return_ms"],
+            "ttft_outside_driver_span_proxy_ms": None if timing["driver_span_proxy_ms"] is None
+            else ttft - timing["driver_span_proxy_ms"]}
+
+
+def decomposition(one: dict, two: dict, two_samples: list[list[int]]) -> dict:
+    prefill = one["first_token"]
+    decode, _ = submit_timing(two_samples[prefill["submits"]:])
+    return {"submits_one_token_req": prefill["submits"], "submits_two_token_req": two["ioctl"]["submits"],
+            "submits_decode_per_token": decode["submits"], "submits_prefill": prefill["submits"],
+            "hw_one_token_req_ms": prefill["hw_ms"], "hw_decode_per_token_ms": decode["hw_ms"],
+            "hw_prefill_ms": prefill["hw_ms"], "ttft_one_token_ms": prefill["ttft_ms"],
+            "ioctl_wall_prefill_ms": prefill["ioctl_wall_ms"], "ioctl_wall_decode_per_token_ms": decode["ioctl_wall_ms"]}
 
 
 def idle(timeout=300):
@@ -177,25 +213,40 @@ def wait_ready(base_limit=1800):
     raise TimeoutError("load timeout")
 
 
-def main() -> int:
-    raw: dict = {"complete": False, "checkpoint_sha256": sha256_file(CK), "trials": []}
+def main(out_dir: pathlib.Path | None = None) -> int:
+    out = HERE if out_dir is None else out_dir.resolve()
+    if out_dir is not None:
+        out.mkdir(parents=True, exist_ok=False)
+    raw_path, calls_out = out / "report.json", out / "calls.jsonl"
+    probe_out, ioctl_out = out / "probe.json", out / "ioctl.json"
+    raw: dict = {"complete": False, "checkpoint_sha256": sha256_file(CK), "trials": [],
+                 "ioctl_probe_sha256": sha256_file(str(IOCTL_SO)), "replay_profile": PROFILE}
     assert raw["checkpoint_sha256"] == CK_SHA, raw["checkpoint_sha256"]
     raw["start_temp_c"] = temp()
     raw["clocks_before"] = clocks()
 
-    env = {**os.environ, "PYTHONPATH": f"{PROBE}:{R}:{A}", "PYTHONUNBUFFERED": "1",
-           "ELAPSE_OUT": str(PROBE_OUT), "PROBE_LOG": "1",
-           "LD_PRELOAD": str(IOCTL_SO), "PROBE_IOCTL_OUT": str(IOCTL_OUT)}
+    # REF_DUMP_C names a directory for the reference's own emitted C (`ref_gemma_probe/c_dump`).
+    # It has to precede the app's paths so its `sitecustomize` runs in the worker.
+    dump_c = os.environ.get("REF_DUMP_C")
+    # An extra preload is merged rather than replaced: the exec-env shim has to be in the app to
+    # rewrite the worker's PYTHONPATH, and the ioctl probe has to stay for the submit trace.
+    preload = [p for p in (os.environ.get("REF_PRELOAD_EXTRA"), str(IOCTL_SO)) if p]
+    env = {**os.environ, "PYTHONPATH": f"{PROBE}:{R}:{A}", "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
+           "ELAPSE_OUT": str(probe_out), "PROBE_LOG": "1", "PROBE_C_OUT": dump_c or "",
+           "LD_PRELOAD": ":".join(preload), "PROBE_IOCTL_OUT": str(ioctl_out)}
     if PROFILE:
         # ONPU_REPLAY_PROFILE only adds per-call timestamps around the same replay; the
         # labels are the kernel names, i.e. the task geometry. Never quote a rate from it.
-        CALLS_OUT.unlink(missing_ok=True)
+        calls_out.unlink(missing_ok=True)
         env["ONPU_REPLAY_PROFILE"] = "1"
-        env["ONPU_REPLAY_CALLS_OUT"] = str(CALLS_OUT)
-    child = subprocess.Popen(
-        ["taskset", "-c", "0-7", str(A / ".venv/bin/python"), "-m", "onpu", "--host", "127.0.0.1",
-         "--port", str(PORT), "--backend", str(R), "--data-dir", str(HERE / "data")],
-        cwd=str(A), env=env, stdout=APILOG, stderr=subprocess.STDOUT)
+        env["ONPU_REPLAY_CALLS_OUT"] = str(calls_out)
+    else:
+        env.pop("ONPU_REPLAY_PROFILE", None)
+    with (out / "api.log").open("w") as api_log:
+        child = subprocess.Popen(
+            ["taskset", "-c", "0-7", str(A / ".venv/bin/python"), "-m", "onpu", "--host", "127.0.0.1",
+             "--port", str(PORT), "--backend", str(R), "--data-dir", str(out / "data")],
+            cwd=str(A), env=env, stdout=api_log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 180
         while True:
@@ -219,10 +270,14 @@ def main() -> int:
         worker_pid = find_worker(child.pid)
         raw["worker_pid"] = worker_pid
 
-        def chat(max_tokens: int, tag: str) -> dict:
+        prefill_geometry: list[list[int]] = []
+        decode_geometry: list[list[int]] = []
+
+        def chat(max_tokens: int, tag: str) -> tuple[dict, list[list[int]]]:
             before = (idle().get("last_metrics") or {}).get("id")
-            s0 = snapshot(child.pid)
-            i0 = ioctl_summary(ioctl_snapshot(worker_pid))
+            s0 = snapshot(child.pid, probe_out)
+            i0 = ioctl_snapshot(worker_pid, ioctl_out)
+            start_temp = temp()
             t0 = time.perf_counter()
             resp = req("/v1/chat/completions", {
                 "model": mid,
@@ -230,57 +285,42 @@ def main() -> int:
                 "max_tokens": max_tokens, "temperature": 0, "speculation": "off",
                 "cache_prompt": False, "stream": False, "enable_thinking": False})
             wall = time.perf_counter() - t0
-            s1 = snapshot(child.pid)
-            dump = ioctl_snapshot(worker_pid)
-            if i0["last_ts_ns"]:
-                # Keep this request's raw submits with timestamps: paired with the label order from
-                # NativeReplay.labels, the gap before each submit is the host work of the kernels
-                # between them, i.e. the reference's host split by class.
-                (HERE / f"samples-{tag}.json").write_text(json.dumps(
-                    [s for s in (dump.get("samples") or []) if s[0] > i0["last_ts_ns"]]))
-            i1 = ioctl_summary(dump, since_ts=i0["last_ts_ns"])
+            s1 = snapshot(child.pid, probe_out)
+            i1 = ioctl_snapshot(worker_pid, ioctl_out)
+            last_entry = i0["samples"][-1][0]
+            samples = [s for s in i1["samples"] if s[0] > last_entry]
+            (out / f"samples-{tag}.json").write_text(json.dumps(samples))
             m = idle()["last_metrics"]
             assert m["id"] != before, "metrics did not advance"
-            # Fail closed: a shorter prompt changes the row geometry, so a submit count from it
-            # is not the row (measured once already: a 50-token prompt read 102 prefill submits).
-            assert m["prompt_tokens"] == TARGET_PROMPT, f"prompt {m['prompt_tokens']} != {TARGET_PROMPT}"
-            assert m["cached_tokens"] == 0, f"cached {m['cached_tokens']}"
+            timing, _ = submit_timing(samples)
+            assert not timing["failed_submits"], f"{timing['failed_submits']} failed submit ioctls in {tag}"
+            first = first_token_timing(m, max_tokens, samples)
+            if prefill_geometry:
+                assert [s[2:4] for s in samples[:PREFILL_SUBMITS]] == prefill_geometry, f"{tag}: prefill geometry mismatch"
+            if decode_geometry:
+                first_decode = samples[PREFILL_SUBMITS:PREFILL_SUBMITS + DECODE_SUBMITS]
+                assert [s[2:4] for s in first_decode] == decode_geometry, f"{tag}: first decode step geometry mismatch"
             rec = {"tag": tag, "max_tokens": max_tokens, "wall_s": wall,
-                   "temp_before_c": temp(), "metrics": m,
+                   "temp_before_c": start_temp, "metrics": m,
                    "probe": delta(s0, s1),
-                   "ioctl": {"submits": i1["n"], "hw_ms": round(i1["hw_ms"], 2),
-                             "span_ms": (round((i1["last_ts_ns"] - i0["last_ts_ns"]) / 1e6, 2)
-                                         if i0["last_ts_ns"] and i1["last_ts_ns"] else None),
-                             "sync_ms": round(i1["sync_ms"] - i0["sync_ms"], 2),
-                             "hist": i1["hist"]},
+                   "first_token": first,
+                   "ioctl": {**timing, "sync_ms": (i1["sync_ns"] - i0["sync_ns"]) / 1e6, "hist": ioctl_hist(samples)},
                    "usage": resp.get("usage"),
                    "text": (resp.get("choices") or [{}])[0].get("message", {}).get("content", "")[:80]}
             raw["trials"].append(rec)
-            RAW.write_text(json.dumps(raw, indent=2) + "\n")
-            return rec
+            raw_path.write_text(json.dumps(raw, indent=2) + "\n")
+            return rec, samples
 
-        # prefill-only decomposition: 1 token, then 2, then the published workload.
-        # submissions/prefill = submissions(1 token) - one decode token's worth, where one
-        # decode token is exactly submissions(2 tokens) - submissions(1 token).
-        r1 = chat(1, "prefill+1")
-        r2 = chat(2, "prefill+2")
-        a, b = r1["ioctl"], r2["ioctl"]
-        dec_sub, dec_hw = b["submits"] - a["submits"], b["hw_ms"] - a["hw_ms"]
-        raw["decomposition"] = {
-            "submits_one_token_req": a["submits"],
-            "submits_two_token_req": b["submits"],
-            "submits_decode_per_token": dec_sub,
-            "submits_prefill": a["submits"] - dec_sub,
-            "hw_one_token_req_ms": a["hw_ms"],
-            "hw_decode_per_token_ms": round(dec_hw, 2),
-            "hw_prefill_ms": round(a["hw_ms"] - dec_hw, 2),
-            "ttft_one_token_ms": round(r1["metrics"]["ttft_ms"], 2),
-        }
+        r1, one = chat(1, "prefill+1")
+        prefill_geometry = [s[2:4] for s in one]
+        r2, two = chat(2, "prefill+2")
+        decode_geometry = [s[2:4] for s in two[PREFILL_SUBMITS:]]
+        raw["decomposition"] = decomposition(r1, r2, two)
         if PROFILE:
             raw["complete"] = True
-            raw["calls_out"] = str(CALLS_OUT)
-            RAW.write_text(json.dumps(raw, indent=2) + "\n")
-            print(json.dumps({"profile_only": True, "calls_out": str(CALLS_OUT)}, indent=2))
+            raw["calls_out"] = str(calls_out)
+            raw_path.write_text(json.dumps(raw, indent=2) + "\n")
+            print(json.dumps({"profile_only": True, "calls_out": str(calls_out)}, indent=2))
             return 0
         for i in range(2):
             chat(64, f"warmup-{i}")
@@ -300,13 +340,13 @@ def main() -> int:
         raw["temp_end_c"] = temp()
         raw["clocks_after"] = clocks()
         raw["complete"] = True
-        RAW.write_text(json.dumps(raw, indent=2) + "\n")
+        raw_path.write_text(json.dumps(raw, indent=2) + "\n")
         print(json.dumps(raw["summary"], indent=2))
         print(json.dumps(raw["decomposition"], indent=2))
         return 0
     except BaseException as e:  # noqa: BLE001
         raw["error"] = {"type": type(e).__name__, "message": str(e)}
-        RAW.write_text(json.dumps(raw, indent=2) + "\n")
+        raw_path.write_text(json.dumps(raw, indent=2) + "\n")
         raise
     finally:
         child.send_signal(signal.SIGTERM)
@@ -318,4 +358,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out-dir", type=pathlib.Path, help="new directory for all run artifacts")
+    sys.exit(main(parser.parse_args().out_dir))

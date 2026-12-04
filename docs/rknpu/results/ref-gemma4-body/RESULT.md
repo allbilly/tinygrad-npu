@@ -1,46 +1,50 @@
 # Gemma4-E2B: the reference's prefill body, measured on this board
 
-**Result: the reference's prefill is 102 submits / 163.6 ms of device time. Ours is 297 / 277.7 ms.
-Host is at parity - ours is 12.0 ms faster. The whole 102.1 ms TTFT gap is the device body.**
+**Gemma4-E2B is 66.88 ms behind the historical local reference: 504.24 ms versus 437.36 ms.**
+The reference issues 379 submits through its first token, and our certified run issues 297.
+The two receipts use different submit timers. They do not isolate the host or device share of the gap.
 
-Both engines at the row's own 128-token prompt, checkpoint sha256 `bb145c0e…`, zero cached tokens.
+Both engines process 128 uncached tokens and use checkpoint `bb145c0e…`. Our benchmark uses synthetic
+IDs, and the reference uses `prompt128.txt`.
 The reference ran through its own HTTP API with the recipe it selects by checkpoint checksum
 (`onpu.rockchip_options`, profile `gemma4-e2b-shared-prefill-context512`), so no flag was retyped.
 
-| class | ours | reference | delta | provenance |
-| --- | --: | --: | --: | --- |
-| prefill wall (TTFT) | 539.46 | **437.36** | +102.10 | ours: 3+3 certified `cert-mrowsoff-gemma4b`; ref: 3 measured after 2 warm-ups, 437.36 / 436.81 / 437.41 |
-| prefill device | 277.7 | **163.6** | +114.1 | ours `prefill_npu_ms` (297 submits, 1137 tasks); ref `hw_elapse_time` summed over 102 submits |
-| prefill host | 261.8 | 273.8 | -12.0 | wall minus device, same runs |
-| prefill submits | 297 | 102 | +195 | same |
-| decode device / token | 78.8 | 75.75 | +3.05 | 282 against 277 submits/token |
-| decode tok/s | 11.35 | 11.48 | -0.13 | |
-| request submits (128/64) | 18345 | 17830 | +515 | ours = 297 + 64 × 282; ref from its own metrics |
+| class                   | ours   | reference |  delta | provenance |
+| ----------------------- | -----: | --------: | -----: | ---------- |
+| prefill wall, ms        | 504.24 |    437.36 | +66.88 | Our 3+3 [`gemma4-pv8`](../gemma4-pv8/report.json) vs historical API median, 2+3. |
+| blocking submit, ms     | 238.4  |         — |      — | Our median-wall trial, 297 submits. Reference receipt has no ioctl return timestamps. |
+| driver busy, ms         |      — |    239.35 |      — | Separate historical one-output request, TTFT 437.38 ms. |
+| prefill submits         |    297 |       379 |    −82 | Model forward through the first token. |
+| decode, tok/s           |  11.38 |     11.48 |  −0.10 | Medians in the same respective 3+3 and 2+3 cohorts. |
+| request submits, 128/64 | 18,063 |    17,830 |   +233 | 297 + 63 × 282 vs 379 + 63 × 277. |
 
-Walls at 68-75 C, clocks pinned (NPU 1 GHz, DDR 2112 MHz, cpu6 2256000 performance) for both.
+Our trial temperatures span 73.9–77.6 °C. Both local cohorts ran on the pinned board. The
+[audit](../gemma4-parity-audit.md) records the underlying receipt and the limits of the comparison.
 
 ## How the reference's submits were read
 
 A Python hook on `rk.DRM_IOCTL_RKNPU_SUBMIT` sees **0** of the reference's submits: its native
 replay compiles C that calls libc `ioctl` directly. `extra/rockchip/ref_gemma_probe/ioctl_probe.c`
-is an `LD_PRELOAD` shim that wraps libc `ioctl`, reads request 0x41, and keeps the driver's own
-`hw_elapse_time` (the field our `fused_stats[7]` accumulates), a monotonic timestamp and
-`task_number`. `docs/rknpu/results/ref-gemma4-body/repro_body.py` snapshots it with `SIGUSR2` at
-request boundaries, then decomposes:
+wraps libc `ioctl`. New traces record both the driver's `hw_elapse_time` and the blocking ioctl
+duration, as well as the entry timestamp, task count, core mask, and return code. The old traces
+lack the duration and return code. `repro_body.py` snapshots the counter at request boundaries.
+The saved one- and two-output traces show:
 
 ```
-submits(1 token) = prefill + 1 decode token
-submits(2 tokens) - submits(1 token) = one decode token = 277 submits
-prefill = 379 - 277 = 102
-device prefill = 239.35 - 75.75 = 163.6 ms
+submits(1 output) = 379, through the first token; driver busy 238.70 ms
+submits(2 outputs) - submits(1 output) = 277, one decode step
 ```
+
+The prefill has 55 `rockchip_int8_128_12288_1536_sdk` gate/up submits, 164
+`rockchip_int8_64_1536_4096` down submits, and 11 `m=1` submits for the output head. The replay
+also includes 35 CPU attention calls, which do not submit to the NPU. The next 277 submits are all
+`m=1`. The actual suffix of the two-output trace records 76.06 ms of driver busy.
 
 ## Two traps this run cost, both recorded
 
 1. **The first version of the runner sent 50 prompt tokens.** Its own metrics said
    `prompt_tokens=50`; at 50 rows the projection families pad to 64 and the m=128 shapes never
-   run. It produced `102 submits / 164.3 ms` - the same *count* as the correct run, which is
-   exactly why a count alone cannot be trusted. The runner now asserts
+   run. The 102 observed submits are from that shorter request. The runner asserts
    `prompt_tokens == 128 and cached_tokens == 0` per trial and fails closed (M519).
 2. **The reference's own diagnostic component profile is not a budget**: its components sum to
    more than the cell they explain (`benchmark.md`, "instrumented diagnostic costs"). Only the
@@ -48,21 +52,21 @@ device prefill = 239.35 - 75.75 = 163.6 ms
 
 ## What this changes
 
-The row needs 60.38 ms of the 102.1 ms gap; matching the reference's body would put us at
-**425.8 ms**, 53.3 ms inside 479.08, with our host untouched. No host optimisation is required and
-none should be attempted first: the four floor calculations in `plan-to-parity.md` still bound the
-host at ~20 ms, and the reference's own host is slower than ours.
+The newer one-output request has 460.29 ms TTFT and 238.70 ms driver busy. Its 221.58 ms remainder
+includes blocking ioctl overhead, CPU kernels, and other wall time. Between submits, gaps measured
+from entry minus busy time sum to 216.61 ms. Those gaps also include ioctl overhead. Use the
+same-request TTFT and submit durations, and time the CPU calls independently before ranking
+cross-engine savings.
 
 Raw evidence: `report.json` (trials, per-request probe slices), `api.log`, `prompt128.txt`,
 `ioctl.json` (the last request's submit samples).
 
 ## Reproducing the reference's numbers on this board
 
-**The cell is beaten here, not merely reproduced.** Published oNPU 479.08; this board measures the
-reference engine at **437.36 ms** (trials 437.36 / 436.81 / 437.41) with its own code and recipe.
-The published run used adaptive governors (its own log shows DDR 528 MHz); this board is pinned at
-NPU 1 GHz, DDR 2112 MHz, cpu6 2256000 `performance`, so 479.08 is a waypoint about 58 ms behind
-what the same silicon does.
+The published oNPU median is 479.08 ms. The historical local API median is **437.36 ms**, from
+437.36 / 436.81 / 437.41 ms. The local median is 41.72 ms lower. The two cohorts had different
+timing protocols and clock policies. The sibling `report.json` records a separate local run with a
+434.85 ms median; use its traces for diagnosis, and keep 437.36 ms as the comparison target.
 
 ### 1. Read the recipe (authoritative, no NPU)
 
@@ -78,11 +82,14 @@ Prints the checksum-selected profile `gemma4-e2b-shared-prefill-context512`, the
 `ONPU_INT8_SDK_PREFILL=1`, `ONPU_FFN_PACKED_UPLOAD=1`, `ONPU_SHARED_HOST_POOL=1`,
 `ONPU_ASYNC_IRQ_WAKE=1` and `ONPU_DECODE_HOST_WFE=1` matter for this row.
 
-### 2. Run the reference at the row's prompt (what produces 437.36 ms)
+### 2. Run the reference at the row's prompt
 
 ```bash
 cd ~/pr/tinygrad
-.venv/bin/python docs/rknpu/results/ref-gemma4-body/repro_body.py
+cc -O2 -shared -fPIC extra/rockchip/ref_gemma_probe/ioctl_probe.c \
+  -o extra/rockchip/ref_gemma_probe/ioctl_probe.so -ldl
+.venv/bin/python docs/rknpu/results/ref-gemma4-body/repro_body.py \
+  --out-dir docs/rknpu/results/gemma4-ref-timing
 ```
 
 That script starts, and the app applies the recipe itself by checkpoint checksum:
@@ -105,8 +112,9 @@ POST /v1/chat/completions          max_tokens=1, then 2, then 2 warm-ups + 3 mea
 ```
 
 The prompt is `prompt128.txt` (the row's own 470-character fixture, 128 tokens). The script asserts
-`prompt_tokens == 128 and cached_tokens == 0` per trial and fails closed. Output: `report.json`
-(TTFT, device ns, submits) and `samples-prefill+1.json` (per-submit timestamps for the host split).
+`prompt_tokens == 128 and cached_tokens == 0` per trial and fails closed. The new `report.json`
+records the first-token breakdown for each request. Analyze its per-submit samples with
+`family_reconcile.py`; the grouped gaps do not measure exclusive CPU kernel time.
 
 ### 3. The live artefact (461.72 ms) used a different driver
 

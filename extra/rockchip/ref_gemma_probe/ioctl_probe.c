@@ -2,14 +2,9 @@
  *
  * The reference's native replay compiles C that calls libc `ioctl` directly, so a
  * Python-level hook on `rk.DRM_IOCTL_RKNPU_SUBMIT` sees nothing (measured: 0 of 17830
- * submits). This wraps libc `ioctl` instead, keeps the driver's own NPU-busy figure
- * (`hw_elapse_time`, the field our `fused_stats[7]` accumulates) and a monotonic
- * timestamp per submit, and dumps the samples to $PROBE_IOCTL_OUT on SIGUSR2, SIGTERM,
- * SIGINT and normal exit.
- *
- * Why the timestamp matters: `sum(hw)` is device busy and `last-first` is the span it
- * happened in. If the span is close to `sum(hw)` the NPU never waited for the host; if
- * it is much larger, the device was idle between submits and the host is exposed.
+ * submits). This wraps libc `ioctl` instead and dumps samples to $PROBE_IOCTL_OUT
+ * on SIGUSR2, SIGTERM, SIGINT and normal exit. Each row is
+ * [entry_ns, hw_elapse_time_ns, tasks, core_mask, ioctl_elapsed_ns, ioctl_return_code].
  *
  * Request 0x41 is RKNPU_SUBMIT; only that struct is parsed. Field offsets match both
  * the packed Python struct in tinygrad/runtime/autogen/rockchip.py and the kernel's
@@ -17,6 +12,7 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <signal.h>
 #include <stdint.h>
@@ -32,7 +28,7 @@
 static int (*real_ioctl)(int, unsigned long, ...) = NULL;
 static int installed = 0;
 
-struct sample { uint64_t ts_ns; int64_t hw_ns; uint32_t tasks; uint32_t core_mask; };
+struct sample { uint64_t ts_ns; int64_t hw_ns; uint32_t tasks; uint32_t core_mask; uint64_t ioctl_ns; int status; };
 static struct sample *samples = NULL;
 static uint32_t nsamples = 0;
 static uint64_t sync_count = 0, sync_ns = 0, other_count = 0;
@@ -52,9 +48,9 @@ static void dump(void) {
           nsamples, (unsigned long long)sync_count, (unsigned long long)sync_ns,
           (unsigned long long)other_count);
   for (uint32_t i = 0; i < nsamples; i++)
-    fprintf(f, "%s[%llu,%lld,%u,%u]", i ? "," : "",
+    fprintf(f, "%s[%llu,%lld,%u,%u,%llu,%d]", i ? "," : "",
             (unsigned long long)samples[i].ts_ns, (long long)samples[i].hw_ns,
-            samples[i].tasks, samples[i].core_mask);
+            samples[i].tasks, samples[i].core_mask, (unsigned long long)samples[i].ioctl_ns, samples[i].status);
   fprintf(f, "]}\n");
   fclose(f);
 }
@@ -80,25 +76,26 @@ int ioctl(int fd, unsigned long request, ...) {
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
   }
+  unsigned nr = request & 0xffu;
   uint64_t t0 = now_ns();
   int ret = real_ioctl(fd, request, arg);
-  if ((request & 0xffu) == RKNPU_SUBMIT_NR && arg && nsamples < MAX_SAMPLES) {
+  int saved_errno = errno;
+  if (nr == RKNPU_SUBMIT_NR && arg && nsamples < MAX_SAMPLES) {
+    uint64_t elapsed = now_ns() - t0;
     const unsigned char *b = (const unsigned char *)arg;
-    int64_t hw;
+    int64_t hw = 0;
     uint32_t tasks, core_mask;
     memcpy(&tasks, b + 12, 4);
-    memcpy(&hw, b + 48, 8);
+    if (ret == 0) memcpy(&hw, b + 48, 8);
     memcpy(&core_mask, b + 56, 4);
-    samples[nsamples].ts_ns = t0;
-    samples[nsamples].hw_ns = hw;
-    samples[nsamples].tasks = tasks;
-    samples[nsamples].core_mask = core_mask;
+    samples[nsamples] = (struct sample){t0, hw, tasks, core_mask, elapsed, ret};
     nsamples++;
-  } else if ((request & 0xffu) == 0x45) {
+  } else if (nr == 0x45) {
     sync_count++;
     sync_ns += now_ns() - t0;
   } else {
     other_count++;
   }
+  errno = saved_errno;
   return ret;
 }

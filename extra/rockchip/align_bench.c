@@ -76,6 +76,36 @@ static long long body_var(const int8_t *row, const int8_t *act, int reps, int c)
   return sink;
 }
 
+/* The shipped kernel's full per-(pair, block-group) tail: four scales, four cross-lane adds and four
+ * multiplies folded into one accumulator, which the arms above omit. */
+static long long body_tail(const int8_t *row, const int8_t *act, const float *scl, int reps, int c) {
+  long long sink = 0;
+  float acc[64];
+  for (int r = 0; r < reps; r++) {
+    for (int b = 0; b < BLOCKS; b += 4) {
+      const int8_t *p0 = row + b * 32, *p1 = p0 + 32, *p2 = p1 + 32, *p3 = p2 + 32;
+      const float s0 = scl[b], s1 = scl[b + 1], s2 = scl[b + 2], s3 = scl[b + 3];
+      for (int i = 0; i < c; i++) acc[i] = 0.0f;
+      for (int i = 0; i < c; i++) {
+        const int8_t *v = act + i * BLOCKS * 32 + b * 32;
+        int32x4_t d0 = vdupq_n_s32(0), d1 = d0, d2 = d0, d3 = d0;
+        d0 = vdotq_s32(d0, vld1q_s8(p0),      vld1q_s8(v));
+        d0 = vdotq_s32(d0, vld1q_s8(p0 + 16), vld1q_s8(v + 16));
+        d1 = vdotq_s32(d1, vld1q_s8(p1),      vld1q_s8(v + 32));
+        d1 = vdotq_s32(d1, vld1q_s8(p1 + 16), vld1q_s8(v + 48));
+        d2 = vdotq_s32(d2, vld1q_s8(p2),      vld1q_s8(v + 64));
+        d2 = vdotq_s32(d2, vld1q_s8(p2 + 16), vld1q_s8(v + 80));
+        d3 = vdotq_s32(d3, vld1q_s8(p3),      vld1q_s8(v + 96));
+        d3 = vdotq_s32(d3, vld1q_s8(p3 + 16), vld1q_s8(v + 112));
+        acc[i] += (float)vaddvq_s32(d0) * s0 + (float)vaddvq_s32(d1) * s1
+                + (float)vaddvq_s32(d2) * s2 + (float)vaddvq_s32(d3) * s3;
+      }
+    }
+    for (int i = 0; i < c; i++) sink += (long long)acc[i];
+  }
+  return sink;
+}
+
 int main(void) {
   /* rows x 4 blocks-in-flight x 32 codes, with 34-byte striding emulated by a 2-byte prefix */
   const int N = 20000;                       /* rows to iterate: enough to dominate cache */
@@ -116,6 +146,16 @@ int main(void) {
   printf("compile-time c %7.2f ms  %6.1f GFLOP/s\n", compile_c, 2 * mac / compile_c / 1e6);
   printf("runtime c      %7.2f ms  %6.1f GFLOP/s\n", runtime_c, 2 * mac / runtime_c / 1e6);
   printf("ratio runtime/compile %.3fx  (sink %lld/%lld)\n", runtime_c / compile_c, s2, s3);
+
+  /* faithful to the kernel: runtime c AND the four-scale tail */
+  float scl[BLOCKS];
+  for (int i = 0; i < BLOCKS; i++) scl[i] = 0.001f * (float)(i + 1);
+  t0 = now_ms();
+  long long s4 = 0;
+  for (int r = 0; r < N; r++) s4 += body_tail((const int8_t *)(heap + (size_t)r * row_bytes + 2), act, scl, 1, C);
+  double tail = now_ms() - t0;
+  printf("runtime c + scale tail %7.2f ms  %6.1f GFLOP/s\n", tail, 2 * mac / tail / 1e6);
+  printf("ratio tail/runtime-c %.3fx  (sink %lld)\n", tail / runtime_c, s4);
   free(heap); free(act);
   return 0;
 }

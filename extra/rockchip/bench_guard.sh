@@ -19,9 +19,16 @@ busy() {
   load=$(awk '{print $1}' /proc/loadavg)
   # Anything at or above 1.5 on an 8-core board means real work besides us. opcode/codex are exempt below.
   awk -v l="$load" 'BEGIN{exit !(l >= 1.5)}' && { echo "BUSY: load1=$load"; return 0; }
-  local p
+  # Skip our own process and every ancestor: the invoking shell's command line contains the very script
+  # names this matches, so a plain pgrep reports the caller as busy forever (observed: it matched its own
+  # `bash -c ... prefill_sites.py ...` wrapper).
+  local p q anc=" $$ "
+  q=$$
+  while [ "$q" != 0 ] && [ -r /proc/$q/stat ]; do
+    q=$(awk '{print $4}' /proc/$q/stat 2>/dev/null); anc="$anc$q "
+  done
   for p in $(pgrep -f '[b]ench_replay_c|[b]ench_dsocr_npu|[p]refill_sites|[r]etime_api_exact|[r]etime_model|[o]npu.worker' 2>/dev/null); do
-    [ "$p" = "$$" ] && continue
+    case "$anc" in *" $p "*) continue;; esac
     echo "BUSY: pid $p is $(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-80)"; return 0
   done
   return 1

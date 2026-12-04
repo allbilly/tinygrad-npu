@@ -142,7 +142,7 @@ def model(banks: int | None, ckpt: str, steps: int) -> int:
     def read():
         ns = (ctypes.c_uint64 * nslots)(); n = (ctypes.c_uint64 * nslots)()
         for lib in libs:
-            lib.replay_times(ns, n)
+            lib.replay_times(ns, n, nslots)
         return [ns[i] for i in range(nslots)], [n[i] for i in range(nslots)]
 
     b_ns, b_n = read()

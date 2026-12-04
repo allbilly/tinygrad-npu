@@ -25,9 +25,41 @@ except Exception as exc:  # noqa: BLE001
     _stats.append(("import_error", repr(exc)))
 
 
+def _page_sizes():
+    import re
+    counts = {}
+    cur = None
+    for line in open("/proc/self/smaps"):
+        head = line.split()
+        if head and head[0].count("-") == 1:
+            try:
+                lo, hi = (int(x, 16) for x in head[0].split("-"))
+            except ValueError:
+                cur = None
+                continue
+            cur = [hi - lo, 0, 0]
+        elif cur is not None:
+            m = re.match(r"KernelPageSize:\s+(\d+) kB", line)
+            if m:
+                cur[1] = int(m.group(1))
+            m = re.match(r"MMUPageSize:\s+(\d+) kB", line)
+            if m:
+                cur[2] = int(m.group(1))
+                key = f"{cur[1]}/{cur[2]}"
+                slot = counts.setdefault(key, [0, 0])
+                slot[0] += 1
+                if cur[0] >= 1 << 20:
+                    slot[1] += 1
+    return counts
+
+
 @atexit.register
 def _dump():
     out = os.environ.get("ELAPSE_OUT")
     if out:
         with open(out, "w") as fh:
             json.dump(_stats, fh)
+        smaps = os.environ.get("SMAPS_OUT")
+        if smaps:
+            with open(smaps, "w") as fh:
+                json.dump(_page_sizes(), fh)

@@ -10,8 +10,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 import npu_linear as NL  # noqa: E402
 
 NL.K_SPLIT_4096 = True
-NL.K_SPLIT_DEPTHS = None
+NL.K_SPLIT_DEPTHS = {4096}
+NL.K_SPLIT_LAYERS = {1}
+NL.K_SPLIT_PRIVATE = True
 NL.SPLIT_PROBE = True
+print(f"constants: K_SPLIT_4096={NL.K_SPLIT_4096} K_SPLIT_DEPTHS={NL.K_SPLIT_DEPTHS} "
+      f"K_SPLIT_LAYERS={NL.K_SPLIT_LAYERS} K_SPLIT_PRIVATE={NL.K_SPLIT_PRIVATE}", flush=True)
 
 import decode_measure as dm  # noqa: E402
 from tinygrad import Tensor  # noqa: E402

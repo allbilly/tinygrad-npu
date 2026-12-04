@@ -1,140 +1,140 @@
 {
- "wall_ms": 605.62,
- "band_c": 77.615,
+ "wall_ms": 553.95,
+ "band_c": 75.769,
  "sites": [
   {
    "kernel": "q8_grouped_768_896_1280",
-   "ms": 297.145,
+   "ms": 269.313,
    "calls": 22
   },
   {
    "kernel": "q8_grouped_768_1280_896",
-   "ms": 160.139,
+   "ms": 136.217,
    "calls": 11
   },
   {
    "kernel": "r_128_16_4_16_4",
-   "ms": 23.581,
+   "ms": 23.549,
    "calls": 11
   },
   {
    "kernel": "r_768_224_4",
-   "ms": 13.674,
+   "ms": 13.634,
    "calls": 11
   },
   {
    "kernel": "rockchip_attn_128_512",
-   "ms": 10.593,
+   "ms": 10.413,
    "calls": 12
   },
   {
    "kernel": "rockchip_linear_128_1792_1280",
-   "ms": 9.404,
+   "ms": 9.538,
    "calls": 22
   },
   {
    "kernel": "rockchip_linear_128_3840_1280",
-   "ms": 9.145,
+   "ms": 9.165,
    "calls": 12
   },
   {
    "kernel": "E_768_224_4",
-   "ms": 8.37,
+   "ms": 8.277,
    "calls": 11
   },
   {
    "kernel": "E_57344_4",
-   "ms": 8.203,
+   "ms": 8.178,
    "calls": 22
   },
   {
    "kernel": "E_229376_3",
-   "ms": 6.964,
+   "ms": 6.823,
    "calls": 11
   },
   {
    "kernel": "r_128_320_4",
-   "ms": 6.79,
+   "ms": 6.788,
    "calls": 35
   },
   {
    "kernel": "rockchip_linear_1_129280_1280",
-   "ms": 5.26,
+   "ms": 5.297,
    "calls": 1
   },
   {
    "kernel": "rockchip_linear_128_1280_2048",
-   "ms": 5.046,
+   "ms": 5.016,
    "calls": 11
   },
   {
    "kernel": "r_128_320_4_6",
-   "ms": 4.973,
+   "ms": 4.969,
    "calls": 11
   },
   {
    "kernel": "rockchip_linear_128_1280_1280",
-   "ms": 4.563,
+   "ms": 4.738,
    "calls": 12
   },
   {
    "kernel": "E_10_128_64_2_2",
-   "ms": 3.804,
+   "ms": 3.884,
    "calls": 12
   },
   {
    "kernel": "rockchip_linear_128_6848_1280",
-   "ms": 2.628,
+   "ms": 2.493,
    "calls": 2
   },
   {
    "kernel": "E_128_320_4",
-   "ms": 2.062,
+   "ms": 1.967,
+   "calls": 11
+  },
+  {
+   "kernel": "rockchip_linear_128_64_1280",
+   "ms": 1.743,
    "calls": 11
   },
   {
    "kernel": "E_10_128_64_2",
-   "ms": 1.658,
+   "ms": 1.646,
    "calls": 12
   },
   {
-   "kernel": "rockchip_linear_128_64_1280",
-   "ms": 1.578,
-   "calls": 11
-  },
-  {
    "kernel": "E_32_320_4_4",
-   "ms": 1.297,
+   "ms": 1.243,
    "calls": 24
   },
   {
    "kernel": "r_128_16_4",
-   "ms": 1.191,
+   "ms": 1.181,
    "calls": 22
   },
   {
    "kernel": "E_128_6",
-   "ms": 1.144,
+   "ms": 1.143,
    "calls": 22
   },
   {
    "kernel": "rockchip_linear_64_1280_4096",
-   "ms": 1.088,
+   "ms": 1.052,
    "calls": 1
   },
   {
    "kernel": "rockchip_swiglu2_128_6848",
-   "ms": 1.015,
+   "ms": 1.004,
    "calls": 1
   },
   {
    "kernel": "rockchip_linear_64_1280_3072",
-   "ms": 0.738,
+   "ms": 0.724,
    "calls": 1
   },
   {
    "kernel": "E_40960_4",
-   "ms": 0.65,
+   "ms": 0.638,
    "calls": 13
   },
   {
@@ -144,37 +144,37 @@
   },
   {
    "kernel": "q8_route_768",
-   "ms": 0.045,
+   "ms": 0.044,
    "calls": 22
   },
   {
    "kernel": "rockchip_q8_embed_128_1280_p",
-   "ms": 0.043,
+   "ms": 0.04,
    "calls": 1
   },
   {
    "kernel": "E_192_4",
-   "ms": 0.026,
+   "ms": 0.024,
    "calls": 33
   },
   {
    "kernel": "E_320_4",
-   "ms": 0.005,
+   "ms": 0.006,
    "calls": 1
   },
   {
-   "kernel": "E_32_4",
-   "ms": 0.004,
-   "calls": 11
-  },
-  {
    "kernel": "E",
-   "ms": 0.004,
+   "ms": 0.003,
    "calls": 12
   },
   {
+   "kernel": "E_32_4",
+   "ms": 0.003,
+   "calls": 11
+  },
+  {
    "kernel": "r_320_4",
-   "ms": 0.001,
+   "ms": 0.002,
    "calls": 1
   }
  ]

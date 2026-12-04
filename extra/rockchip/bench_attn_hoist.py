@@ -23,7 +23,10 @@ thread_split.install()
 import attn_native as AN  # noqa: E402
 
 WORK = HERE / "attn_hoist"
-H, KVH, D, CAP, POS = 16, 8, 128, 512, 200
+H, KVH = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (16, 8)
+D = int(sys.argv[3]) if len(sys.argv) > 3 else 128
+CAP, POS = 512, 200
+NH = H // KVH
 
 OLD = '''  for (int j = 0; j <= last; j++) {
     const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
@@ -36,23 +39,25 @@ OLD = '''  for (int j = 0; j <= last; j++) {
     }
   }'''
 
-NEW = '''  {
-    /* Two query heads share each KV head here (nh == H_/KVH_ == 2), so the K row is read and widened
-       once per key and fed to both accumulators. Each head's own sum is unchanged. */
-    for (int j = 0; j <= last; j++) {
+def make_new(nh: int) -> str:
+  accs = ", ".join(f"a{k} = (F4){{0, 0, 0, 0}}" for k in range(nh))
+  ptrs = "\n".join(f"      const float *q{k} = q + ((size_t)(h0 + {k}) * TOK + i) * D_;"
+                    for k in range(nh))
+  body = "\n".join(f"        a{k} = a{k} + *(const F4 *)(q{k} + d) * kv;" for k in range(nh))
+  store = "\n".join(f"      sc[{k}][j] = (a{k}[0] + a{k}[1] + a{k}[2] + a{k}[3]) * inv;"
+                     for k in range(nh))
+  return f'''  if (nh == {nh}) {{
+    for (int j = 0; j <= last; j++) {{
       const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
-      const float *q0 = q + ((size_t)(h0 + 0) * TOK + i) * D_;
-      const float *q1 = q + ((size_t)(h0 + 1) * TOK + i) * D_;
-      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0};
-      for (int d = 0; d < D_; d += 4) {
+{ptrs}
+      F4 {accs};
+      for (int d = 0; d < D_; d += 4) {{
         const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
-        a0 = a0 + *(const F4 *)(q0 + d) * kv;
-        a1 = a1 + *(const F4 *)(q1 + d) * kv;
-      }
-      sc[0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
-      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
-    }
-  }'''
+{body}
+      }}
+{store}
+    }}
+  }} else'''
 
 
 def build(src: str, name: str) -> ctypes.CDLL:
@@ -66,7 +71,7 @@ def build(src: str, name: str) -> ctypes.CDLL:
 def main() -> int:
   base = AN._source(1, CAP, H, KVH, D)
   assert OLD in base, "the QK loop text moved; re-read attn.c"
-  ref, new = build(base, "ref"), build(base.replace(OLD, NEW), "hoist")
+  ref, new = build(base, "ref"), build(base.replace(OLD, make_new(NH) + " " + OLD.strip()), "hoist")
   print(f"geometry ({H},{KVH},{D}) cap {CAP} pos {POS}, nh = {H//KVH}")
 
   rng = np.random.default_rng(17)

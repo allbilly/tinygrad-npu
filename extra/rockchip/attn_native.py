@@ -78,8 +78,26 @@ PVHOIST8 = True
 #: V, 16 accumulators. Bitwise (each lane still sums j ascending; model logits 262144/262144).
 #: Measured with the per-arm ABBA: 519.37 -> 508.88 ms, 0.9798x, 3/3 rounds, host -10.43 ms.
 PVH8_D8 = True
+#: Four-lane exp2 in the prefill softmax (`RK_SM8VEC`). The decode kernel has had this since
+#: `SOFTMAX_VEC`; the prefill path kept the scalar loop. `exp2_vec4` is the scalar sequence lane for
+#: lane and the sum stays ascending, so it is bitwise; guarded so the ABBA can toggle it in one
+#: process. **Shipped**: `abba-softmax8` off 561.07 / on 545.85 ms, 0.9729x, 3/3 rounds, host
+#: -15.47 ms, device +0.25, logits bitwise 262144/262144 (`ab0fd5e8`), 297 submits / 1302 tasks in
+#: both arms, arm spreads 0.3% / 2.2%.
+SOFTMAX_VEC8 = True
+#: Split the hoisted PV's key loop at the block's common causal bound, so the inner loop has no
+#: per-query branch and only the last seven keys take the masked path. Each query still sums j
+#: ascending with the same product, so it is bitwise; gated on the model's logits digest.
+PVSPLIT = False
 # Attribution only: 1 skips the whole decode attention call (attn_headgroup).
 NOATTND = False
+# Attribution only: 1 removes the hoisted prefill PV block, stores included, so it prices that phase
+# in model. `RK_SKIPPV8` cannot: it guards the per-query block that `PVHOIST8` already bypasses, so
+# its stub is inert (measured 0.06 ms of a 12.0 ms probe kernel).
+NOPV8 = False
+#: Online-softmax (flash) prefill attention. Numerics-changing by construction (the running rescale
+#: changes the summation order), so its gate is relative-RMS logits <= 0.01, never a digest.
+PVFLASH = False
 # Decode PV hoisted across a 4-head group: bitwise, one V load per key per 4-lane block.
 # Decode PV hoist across a 4-head group: bitwise (ids unchanged) but FLAT - 20.837/20.798/20.813/20.818 ms, a
 # -0.02 ms effect. Decode V is 128 keys x 64 dim x 2 B = 16 KB and already hot, so the PV half is not where the
@@ -201,6 +219,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_NOATTND", "1" if NOATTND else "0")
   body = body.replace("RK_PVHOISTD", "1" if PVHOISTD else "0")
   body = body.replace("RK_F16PV", "1" if F16PV else "0")
+  body = body.replace("RK_PVFLASH", "1" if PVFLASH else "0")
   body = body.replace("RK_F16D", "1" if F16D else "0")
   body = body.replace("RK_SKIPQKD", "1" if ATTN_D_PHASE == "qk" else "0")
   body = body.replace("RK_SKIPSMD", "1" if ATTN_D_PHASE == "sm" else "0")
@@ -210,11 +229,14 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_SKIPSM8", "1" if ATTN8_PHASE == "sm" else "0")
   body = body.replace("RK_SKIPPV8", "1" if ATTN8_PHASE == "pv" else "0")
   body = body.replace("RK_PVHOIST8", "1" if PVHOIST8 else "0")
+  body = body.replace("RK_NOPV8", "1" if NOPV8 else "0")
   body = body.replace("RK_PVH8D8", "1" if PVH8_D8 else "0")
+  body = body.replace("RK_PVSPLIT", "1" if PVSPLIT else "0")
   body = body.replace("RK_QK16", "1" if QK16 else "0")
   body = body.replace("RK_QK2", "1" if QK2 else "0")
   body = body.replace("RK_VHOIST2", "1" if V_HOIST2 else "0")
   body = body.replace("RK_VHOIST", "1" if V_HOIST else "0")
+  body = body.replace("RK_SM8VEC", "1" if SOFTMAX_VEC8 else "0")
   body = body.replace("RK_SOFTMAXV", "1" if SOFTMAX_VEC else "0")
   if f16:
     assert body.count(QK_OLD) == 1, "nh==2 QK arm moved"

@@ -130,5 +130,12 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
+# The C dump rides on this file: a worker imports only the first `sitecustomize` on its path.
+try:
+    import c_dump_hook
+    _errors.append("c_dump") if os.environ.get("PROBE_LOG") and c_dump_hook.OUT else None
+except Exception as _exc:  # noqa: BLE001
+    _errors.append(f"c_dump: {type(_exc).__name__}")
+
 if os.environ.get("PROBE_LOG"):
     sys.stderr.write(f"ref probe installed: {_errors or 'ok'}\n")

@@ -57,7 +57,7 @@ static inline F4 exp2_vec4(F4 x) {
 }
 
 #ifndef TOK
-#define TOK 128
+#define TOK 1
 #endif
 #ifndef CAP
 #define CAP 512
@@ -81,7 +81,7 @@ void rockchip_attn(void *args) {
   void *ctx[1];
   ctx[0] = args;
 #if 1
-  if (((int (*)(rk_fn_t *, void **, int))548223846896ULL)(rockchip_attn_group, ctx, 4) != 0)
+  if (((int (*)(rk_fn_t *, void **, int))547595094512ULL)(rockchip_attn_group, ctx, 4) != 0)
 #endif
     for (int g = 0; g < 4; g++) rockchip_attn_part(args, g);
 }
@@ -703,7 +703,7 @@ int main(int argc, char **argv) {
         const __fp16 *kj = kv + (size_t)(bh_kv * CAP + j) * D_;
         double a = 0.0;
         for (int d = 0; d < D_; d++) a += (double)qi[d] * (double)kj[d];
-        sc[j] = a / 16.0; if (sc[j] > mx) mx = sc[j];
+        sc[j] = a * (1.0 / sqrt((double)D_)); if (sc[j] > mx) mx = sc[j];   /* the kernel's inv, any D */
       }
       double sum = 0.0;
       for (int j = 0; j <= last; j++) { sc[j] = exp(sc[j] - mx); sum += sc[j]; }

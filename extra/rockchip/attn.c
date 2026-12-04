@@ -448,6 +448,53 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
   const float inv = 1.0f / 16.0f;
   const int lastmax = pos + i + 7;
+#if RK_PVFLASH
+  /* Online-softmax (flash) form: one pass over the keys, no score row. Numerics-changing (the
+     running rescale changes the summation order), so the gate is relative-RMS logits <= 0.01, never
+     a digest. `acc` is 8 KB of stack per head-block; `exp2_scalar` is the file's own 2^x. */
+  {
+    const float log2e = 1.4426950216293335f;
+    for (int t = 0; t < nh; t++) {
+      float m[8], l[8], acc[8][D_];
+      for (int qi = 0; qi < 8; qi++) {
+        m[qi] = -1e30f; l[qi] = 0.0f;
+        for (int d = 0; d < D_; d++) acc[qi][d] = 0.0f;
+      }
+      for (int j = 0; j <= lastmax; j++) {
+        const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_;
+        for (int qi = 0; qi < 8; qi++) {
+          if (j > pos + i + qi) continue;
+          const float *qrow = q + ((size_t)(h0 + t) * TOK + (i + qi)) * D_;
+          F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0};
+          for (int d = 0; d < D_; d += 8) {
+            a0 = a0 + *(const F4 *)(qrow + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+            a1 = a1 + *(const F4 *)(qrow + d + 4) * __builtin_convertvector(*(const H4 *)(kj + d + 4), F4);
+          }
+          const float s = (a0[0] + a0[1] + a0[2] + a0[3] + a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+          float *ac = acc[qi];
+          if (s > m[qi]) {
+            /* on the first key m is -1e30, exp2(-inf * log2e) is 0, so the accumulator clears */
+            const float sc_ = exp2_scalar((m[qi] - s) * log2e);
+            for (int d = 0; d < D_; d += 4) *(F4 *)(ac + d) = *(const F4 *)(ac + d) * (F4){sc_, sc_, sc_, sc_};
+            l[qi] *= sc_; m[qi] = s;
+          }
+          const float pr = exp2_scalar((s - m[qi]) * log2e);
+          l[qi] += pr;
+          const F4 pv = (F4){pr, pr, pr, pr};
+          for (int d = 0; d < D_; d += 4)
+            *(F4 *)(ac + d) = *(const F4 *)(ac + d) + pv * __builtin_convertvector(*(const H4 *)(vj + d), F4);
+        }
+      }
+      for (int qi = 0; qi < 8; qi++) {
+        const float r = 1.0f / l[qi];
+        float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_;
+        for (int d = 0; d < D_; d += 4) *(F4 *)(oi + d) = *(const F4 *)(acc[qi] + d) * (F4){r, r, r, r};
+      }
+    }
+    return;
+  }
+#endif
 #if RK_SKIPQK8
   /* attribution only: leave the score row zero, so QK contributes nothing */
   for (int t = 0; t < nh; t++) for (int qi = 0; qi < 8; qi++) for (int j = 0; j <= lastmax; j++) sc[t][qi][j] = 0.0f;
@@ -649,9 +696,34 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
       float mx = s[0];
       for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
       float sum = 0.0f;
+#if RK_SM8VEC
+      /* The prefill softmax ran the scalar `exp2_scalar` per score while the decode kernel already
+         had the four-lane form. `exp2_vec4` is the same sequence lane for lane, and the sum stays in
+         the same ascending order, so `s` and `sum` are bitwise against the scalar loop. */
+      {
+        const F4 vmx = (F4){mx, mx, mx, mx}, vlog2e = (F4){log2e, log2e, log2e, log2e};
+        int j = 0;
+        for (; j + 3 <= last; j += 4) {
+          const F4 e = exp2_vec4((*(const F4 *)(s + j) - vmx) * vlog2e);
+          *(F4 *)(s + j) = e;
+          sum += e[0]; sum += e[1]; sum += e[2]; sum += e[3];
+        }
+        for (; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+      }
+#else
       for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+#endif
       const float inv_sum = 1.0f / sum;
+#if RK_SM8VEC
+      {
+        const F4 vinv = (F4){inv_sum, inv_sum, inv_sum, inv_sum};
+        int j = 0;
+        for (; j + 3 <= last; j += 4) *(F4 *)(s + j) = *(const F4 *)(s + j) * vinv;
+        for (; j <= last; j++) s[j] *= inv_sum;
+      }
+#else
       for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+#endif
 #else
       (void)log2e;   /* attribution only: PV then consumes raw scores */
 #endif
@@ -680,7 +752,7 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
     }
   }
-#if RK_PVHOIST8
+#if (RK_PVHOIST8 && !RK_NOPV8)
   /* PV hoisted across the eight queries: one V load and one widen per key per lane block instead of
      eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.
      Measured: PV was 46.2 ms of this kernel's 69.5 ms exposed (M419). */
@@ -691,6 +763,36 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
     for (int d0 = 0; d0 < D_; d0 += 8) {
       F4 a0[8], a1[8];
       for (int qi = 0; qi < 8; qi++) { a0[qi] = (F4){0, 0, 0, 0}; a1[qi] = (F4){0, 0, 0, 0}; }
+#if RK_PVSPLIT
+      /* Every key j <= pos+i is seen by all eight queries, and only the last seven are masked for
+         some of them. Split those two ranges so the inner loop carries no branch. Each query still
+         accumulates j ascending with the same p*vv product, so the result is bitwise. */
+      {
+        int j = 0;
+        for (; j <= (pos + i); j++) {
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 vv0 = __builtin_convertvector(*(const H4 *)(vj), F4);
+          const F4 vv1 = __builtin_convertvector(*(const H4 *)(vj + 4), F4);
+          for (int qi = 0; qi < 8; qi++) {
+            const float p = sc[t][qi][j];
+            const F4 pv = (F4){p, p, p, p};
+            a0[qi] = a0[qi] + pv * vv0;
+            a1[qi] = a1[qi] + pv * vv1;
+          }
+        }
+        for (; j <= (pos + i + 7); j++) {
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 vv0 = __builtin_convertvector(*(const H4 *)(vj), F4);
+          const F4 vv1 = __builtin_convertvector(*(const H4 *)(vj + 4), F4);
+          for (int qi = j - (pos + i); qi < 8; qi++) {
+            const float p = sc[t][qi][j];
+            const F4 pv = (F4){p, p, p, p};
+            a0[qi] = a0[qi] + pv * vv0;
+            a1[qi] = a1[qi] + pv * vv1;
+          }
+        }
+      }
+#else
       for (int j = 0; j <= (pos + i + 7); j++) {
         const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
         const F4 vv0 = __builtin_convertvector(*(const H4 *)(vj), F4);
@@ -703,6 +805,7 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
           a1[qi] = a1[qi] + pv * vv1;
         }
       }
+#endif
       for (int qi = 0; qi < 8; qi++) {
         float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0;
         *(F4 *)(oi) = a0[qi];

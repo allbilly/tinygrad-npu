@@ -117,6 +117,20 @@ def main() -> int:
   got = np.frombuffer(bytes((ctypes.c_ubyte * (N * 4 * 6)).from_address(planes.addr)),
                       dtype=np.int32).reshape(6, N)
 
+  # 6x6 slot matrix: our plane i (rule order) against the CPU kernel's plane j (its own order). A
+  # diagonal means the orders coincide; a permutation is the slot mapping to apply before probs.
+  np_planes = [got[i].astype(np.float64) * xs * tiles[i][1].numpy().astype(np.float64) for i in range(6)]
+  cpu_planes = [cpu_out[j * N:(j + 1) * N].astype(np.float64) for j in range(6)]
+  print("6x6 relative-error matrix (row = our rule-ordered slot, col = CPU kernel slot):")
+  best = []
+  for i in range(6):
+    row = []
+    for j in range(6):
+      d = max(np.abs(cpu_planes[j]).max(), 1e-9)
+      row.append(np.abs(np_planes[i] - cpu_planes[j]).max() / d)
+    k = int(np.argmin(row)); best.append(k)
+    print("  slot %d: " % i + " ".join(f"{v:.2e}" for v in row) + f"   -> CPU slot {k}")
+  print(f"slot mapping (ours -> CPU): {best}   identity: {best == list(range(6))}")
   print(f"{'slot':>4} {'expert':>6} {'NPU vs CPU plane':>17} {'NPU vs float64':>15}")
   worst_cpu = 0.0
   for i, e in enumerate(rule):
