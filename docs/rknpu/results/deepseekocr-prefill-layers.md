@@ -236,3 +236,25 @@ three functions is on its path. Its DSOCR expert work therefore executes through
 epoch does not route through `exec_kernel`, `exec_hcq` or `CPUProgram`, most likely a ccall-based
 replay of its own. The per-layer reference column needs that mechanism located and timed, which is a
 deeper read of the reference's DSOCR path than a hook.
+
+### The execution-layer ledger works; the warm prefill is not yet separable
+
+The reason the first three hooks were empty: this epoch runs kernels in the worker pool's child
+processes (`realize.py` calls `get_worker_pool()`), so the parent's list stays empty and the children
+are killed without `atexit`. Hooking `CPUProgram.__call__` and writing one JSON line per call, per
+pid, with a flush, produces a ledger:
+
+| run | calls | result |
+| --- | --: | --- |
+| unwarmed (`--warmups 0`) | 6559 | TTFT 46.7 s, compile-dominated |
+| warmed (`--warmups 1`) | 6666 | warmup 46.6 s, **trial 565.61 ms** |
+
+That warm trial is the reference reproducing its own cell: **565.61 ms against the published 564.2**,
+on this board, with `--recipe auto` leaving its per-checksum recipe intact.
+
+The block split is not yet available. `E_20480_4` appears **11 times with a perfect period of 25**,
+which is the block structure of the warmup graph, and `E_320_4` appears 12 times spanning the warmup
+at ~12 s per interval. Both markers sit in the compile phase; the 565 ms warm prefill is a small tail
+of the same ledger and no name marker tested lands on its blocks. Isolating it needs a phase boundary
+emitted by the worker at the start and end of each request, which is the next instrument: the ledger
+records execution order but not which request a call belongs to.
