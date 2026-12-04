@@ -1,0 +1,395 @@
+/* Causal GQA attention for the CPU host: 16 heads / 4 kv heads / 256 dim, fp16 KV cache.
+ *
+ * The cache is fp16 and stays fp16: the kernel converts inline in both passes. The earlier
+ * `const float *` signature forced `kv.float()` in the graph, which converted the whole
+ * (2,4,512,256) buffer -- 243.5 us per call at any key length (measured, spread 0.6%,
+ * docs/rknpu/results/attn-port/bench.py) against 13.8 us of actual kernel savings. fp16->fp32 is
+ * exact, so the arithmetic below is bitwise identical to the fp32-input version.
+ *
+ * The generated kernel this replaces costs 252 ms per block at B=1,T=128 -- 1.06 GFLOP/s against
+ * the ~11 GFLOP/s these cores reach. This is a straightforward float4 implementation at 15.28
+ * GFLOP/s, 17.54 ms per block, within 5.0e-06 of an fp64 reference.
+ *
+ * Interface note: the KV side is the *whole* cache buffer (2, B, KVH, CAP, D), not the symbolic
+ * slice `cache[..., :start_pos+T, :]`. tinygrad cannot build a placeholder for a symbolic extent
+ * ("no placeholder-like on symbolic shape"), and the cache buffer is concrete, so the kernel takes
+ * the buffer plus `start_pos` as a runtime int and indexes by absolute position.
+ *
+ *   scores[j] = (q_i . k_j) * (1/sqrt(D))   for j <= pos+i        (causal, absolute positions)
+ *   p         = softmax(scores)
+ *   out_i     = sum_j p[j] * v_j
+ *
+ * -nostdlib, so exp comes from a polynomial exp2 (the same coefficients the reference uses).
+ * Entry follows the CPU ABI: one packed argument buffer, entry the only non-static function.
+ */
+#include <stddef.h>
+
+typedef float F4 __attribute__((vector_size(16), aligned(1)));
+typedef int   I4 __attribute__((vector_size(16), aligned(1)));
+typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));
+typedef __fp16 H8 __attribute__((vector_size(16), aligned(1)));
+
+#define EXP2_POLY(s) ((((((0.00015359208919107914f*(s)+0.0013392627006396651f)*(s) \
+  +0.009618384763598442f)*(s)+0.055503472685813904f)*(s)+0.24022644758224487f)*(s) \
+  +0.6931471824645996f)*(s)+1.0f)
+
+static inline float exp2_scalar(float x) {
+  float q = x < 0.0f ? x - 0.5f : x + 0.5f;
+  int qi = (int)q;
+  float s = x - (float)qi;
+  union { float f; int i; } u;
+  u.f = EXP2_POLY(s);
+  u.i += qi * 0x800000;
+  return u.f;
+}
+
+/* Four lanes of the scalar above: identical operations in the identical order, so it is bitwise. */
+static inline F4 exp2_vec4(F4 x) {
+  const F4 half = (F4){0.5f, 0.5f, 0.5f, 0.5f}, zero = (F4){0.0f, 0.0f, 0.0f, 0.0f};
+  /* C has no vector ternary: a vector compare is an all-ones mask, so select bitwise. */
+  const I4 m = (x < zero);
+  F4 q = __builtin_bit_cast(F4, (__builtin_bit_cast(I4, x - half) & m) |
+                                (__builtin_bit_cast(I4, x + half) & ~m));
+  I4 qi = __builtin_convertvector(q, I4);
+  F4 s = x - __builtin_convertvector(qi, F4);
+  I4 bits = __builtin_bit_cast(I4, EXP2_POLY(s)) + qi * 0x800000;
+  return __builtin_bit_cast(F4, bits);
+}
+
+#ifndef TOK
+#define TOK 1
+#endif
+#ifndef CAP
+#define CAP 512
+#endif
+
+#define H_ 16
+#define KVH_ 8
+#define D_ 128
+
+static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                     int i, int pos, int bh_q, int bh_kv);
+/* Four-way split over heads through librkpool. Heads are independent: each writes its own
+ * (bh_q, i, :) output rows and reads only the cache, so the partition is exact.
+ * The dispatcher address is baked in as an integer because file-scope data in a jit_loader'd
+ * kernel resolves to address 0 on this tree (see thread_split.py). */
+typedef void rk_fn_t(void **, int, int);
+extern int rk_run(rk_fn_t *, void **, int);
+static void rockchip_attn_part(void *args, int group);
+static void rockchip_attn_group(void **ctx, int unused, int group);
+void rockchip_attn(void *args) {
+  void *ctx[1];
+  ctx[0] = args;
+#if 1
+  if (((int (*)(rk_fn_t *, void **, int))548444899824ULL)(rockchip_attn_group, ctx, 4) != 0)
+#endif
+    for (int g = 0; g < 4; g++) rockchip_attn_part(args, g);
+}
+
+static void rockchip_attn_group(void **ctx, int unused, int group) {
+  (void)unused;
+  rockchip_attn_part(ctx[0], group);
+}
+
+static void attn_row(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                     int i, int pos, int bh_q, int bh_kv) {
+  float scores[CAP];
+  const int last = pos + i;                     /* absolute index of the last visible key */
+  const float inv = 0.088388348f;               /* 1/sqrt(256) */
+  const float *qi = q + ((size_t)bh_q * TOK + i) * D_;
+  for (int j = 0; j <= last; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    F4 acc = (F4){0, 0, 0, 0};
+    for (int d = 0; d < D_; d += 4)
+      acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+    scores[j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+  }
+  float mx = scores[0];
+  for (int j = 1; j <= last; j++) if (scores[j] > mx) mx = scores[j];
+  const float log2e = 1.4426950216293335f;
+  float sum = 0.0f;
+  for (int j = 0; j <= last; j++) { scores[j] = exp2_scalar((scores[j] - mx) * log2e); sum += scores[j]; }
+  const float inv_sum = 1.0f / sum;
+  for (int j = 0; j <= last; j++) scores[j] *= inv_sum;
+  /* Output is token-major: token i's whole row is H_*D_ contiguous, so the graph can reshape
+   * (1,TOK,H*D) directly and no transpose kernel is scheduled. Each (head, token) row is still
+   * D_ contiguous, so the PV tiling below is unchanged. Head-major cost one 262144-element permute
+   * per layer (E_128_32_16_4: 22 calls, 2.32 ms of TinyLlama's 262 ms prefill ledger, and 22 calls
+   * disappear from that ledger when this changed). */
+  float *oi = out + ((size_t)i * H_ + bh_q) * D_;
+  /* PV: tile the output row into 16-lane groups held in registers, then walk the keys. The old nest
+   * was `for j { for d: out[d] += p[j]*v[j][d] }`, which loads and stores the whole output row on
+   * every key -- 64 keys x D floats of read plus the same of write per (head, query). Interchanging
+   * the loops keeps, for each output lane, exactly the same ascending j sequence of
+   * `acc + p[j]*v[j][d]`, so the result is bit-identical (gated by
+   * docs/rknpu/results/attn-port/check_tile.py), and the row is touched once while v is re-read per
+   * 16-lane group. Measured worth is small (3-5% of the kernel) because the output row was already
+   * L1-resident: the traffic removed was not the limit, so do not read this as a memory-bound fix. */
+  for (int d0 = 0; d0 < D_; d0 += 16) {
+    F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+    for (int j = 0; j <= last; j++) {
+      const float p = scores[j];
+      const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+      const F4 pv = (F4){p, p, p, p};
+      a0 = a0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+      a1 = a1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+      a2 = a2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+      a3 = a3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+    }
+    *(F4 *)(oi + d0)      = a0;
+    *(F4 *)(oi + d0 + 4)  = a1;
+    *(F4 *)(oi + d0 + 8)  = a2;
+    *(F4 *)(oi + d0 + 12) = a3;
+  }
+}
+
+
+/* One K/V read per KV head, shared by every query head in its group. `attn_row` read the visible K
+ * and V slice once per query head, and 8 of TinyLlama's 32 query heads share a KV head, so the same
+ * 19 KB slice was fetched 8 times. Pinning K/V to one row (so the reads stay in L1) measured the
+ * serial kernel 215.5 -> 92.2 us, i.e. the reads were 57% of it. Each head's own arithmetic is
+ * untouched: the dot runs over the same d order, max/exp/sum ascend over the same j range and the PV
+ * accumulation ascends over j per lane, so the result is bitwise (attn-port/check_tile.py).
+ * `MAXG` is H_/KVH_, a compile-time constant: 8 for TinyLlama's 32/4, 2 for 16/8, 1 for MHA. */
+#define MAXG (H_ / KVH_)
+static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                           int i, int pos, int h0, int nh, int bh_kv) {
+  float sc[MAXG][CAP];
+  const int last = pos + i;
+  const float inv = 0.088388348f;
+  if (nh == 2) {
+    /* Two query heads share this KV head, so the K row is loaded and widened once per key and fed to
+       both accumulators. Each head keeps its own ascending-d sum, so this is bitwise (bench_attn_hoist:
+       0 of 2048 lanes, 71.7 -> 63.4 us at TOK=1). */
+    /* fp16 arm (H8, 8 lanes): q cast once per call, K loaded once per key for both heads. Measured
+       1.69x against the fp32 hoist on (16,8,128) TOK=1 (bench_attn_f16, 258.6 -> 153.3 us/layer).
+       Not bitwise: q is rounded to half and both dots accumulate in half, max rel diff 3.2e-3. */
+    __fp16 qh[2 * D_];
+    for (int t = 0; t < 2; t++) {
+      const float *qt = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      for (int d = 0; d < D_; d++) qh[t * D_ + d] = (__fp16)qt[d];
+    }
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      H8 a0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, a1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 8) {
+        const H8 kv8 = *(const H8 *)(kj + d);
+        a0 = a0 + *(const H8 *)(qh + d) * kv8;
+        a1 = a1 + *(const H8 *)(qh + D_ + d) * kv8;
+      }
+      sc[0][j] = ((float)a0[0] + (float)a0[1] + (float)a0[2] + (float)a0[3]
+                + (float)a0[4] + (float)a0[5] + (float)a0[6] + (float)a0[7]) * inv;
+      sc[1][j] = ((float)a1[0] + (float)a1[1] + (float)a1[2] + (float)a1[3]
+                + (float)a1[4] + (float)a1[5] + (float)a1[6] + (float)a1[7]) * inv;
+    }
+  } else if (nh == 4) {
+    /* four query heads per KV head (gemma4): one K load and one widen per key, four accumulators.
+       Bitwise - bench_attn_hoist_nh.py, 0 of 4096 lanes, 1.23x at (16,4,256). */
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      const float *q0 = q + ((size_t)(h0 + 0) * TOK + i) * D_;
+      const float *q1 = q + ((size_t)(h0 + 1) * TOK + i) * D_;
+      const float *q2 = q + ((size_t)(h0 + 2) * TOK + i) * D_;
+      const float *q3 = q + ((size_t)(h0 + 3) * TOK + i) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+        a2 = a2 + *(const F4 *)(q2 + d) * kv;
+        a3 = a3 + *(const F4 *)(q3 + d) * kv;
+      }
+      sc[0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      sc[2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      sc[3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+    }
+  } else {
+    for (int j = 0; j <= last; j++) {
+      const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+      for (int t = 0; t < nh; t++) {
+        const float *qi = q + ((size_t)(h0 + t) * TOK + i) * D_;
+        F4 acc = (F4){0, 0, 0, 0};
+        for (int d = 0; d < D_; d += 4)
+          acc = acc + *(const F4 *)(qi + d) * __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        sc[t][j] = (acc[0] + acc[1] + acc[2] + acc[3]) * inv;
+      }
+    }
+  }
+  const float log2e = 1.4426950216293335f;
+  for (int t = 0; t < nh; t++) {
+    float *s = sc[t];
+    float mx = s[0];
+    for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
+    float sum = 0.0f;
+#if 0
+    /* Lane-for-lane the same exp2 (same polynomial, same rounding, same specials); the sum still runs
+       ascending over j, so the result stays bitwise. Only the exp pass is four-wide. */
+    {
+      const F4 vmx = (F4){mx, mx, mx, mx}, vlog2e = (F4){log2e, log2e, log2e, log2e};
+      int j = 0;
+      for (; j + 3 <= last; j += 4) *(F4 *)(s + j) = exp2_vec4((*(const F4 *)(s + j) - vmx) * vlog2e);
+      for (; j <= last; j++) s[j] = exp2_scalar((s[j] - mx) * log2e);
+      for (int k = 0; k <= last; k++) sum += s[k];
+    }
+#else
+    for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+#endif
+    const float inv_sum = 1.0f / sum;
+    for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+  }
+#if 0
+  if (nh == 8) {
+    /* V hoisted across the eight query heads: one V load per key for all eight instead of eight
+       passes. K/marginal reads were L1-hot (M388) but V is 512 KB/layer for tinyllama, so the
+       eight passes stream it from L2/L3. d0 steps 4 here so the eight accumulators fit registers;
+       per head the j order is unchanged, so this is bitwise against the per-t loop. */
+    for (int d0 = 0; d0 < D_; d0 += 4) {
+      F4 b[8];
+      for (int t = 0; t < 8; t++) b[t] = (F4){0, 0, 0, 0};
+      for (int j = 0; j <= last; j++) {
+        const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+        const F4 vv = __builtin_convertvector(*(const H4 *)(vj), F4);
+        for (int t = 0; t < 8; t++) { const float p = sc[t][j]; b[t] = b[t] + (F4){p, p, p, p} * vv; }
+      }
+      for (int t = 0; t < 8; t++)
+        *(F4 *)(out + ((size_t)i * H_ + (h0 + t)) * D_ + d0) = b[t];
+    }
+  } else
+#endif
+  {
+    for (int t = 0; t < nh; t++) {
+      float *s = sc[t];
+      float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_;
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+      H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 0, 0, 0, 0};
+      F4 a0 = (F4){b0[0], b0[1], b0[2], b0[3]}, a1 = (F4){b0[4], b0[5], b0[6], b0[7]};
+      F4 a2 = (F4){b1[0], b1[1], b1[2], b1[3]}, a3 = (F4){b1[4], b1[5], b1[6], b1[7]};
+
+        *(F4 *)(oi + d0)      = a0;
+        *(F4 *)(oi + d0 + 4)  = a1;
+        *(F4 *)(oi + d0 + 8)  = a2;
+        *(F4 *)(oi + d0 + 12) = a3;
+      }
+    }
+  }
+}
+
+static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const __fp16 *v,
+                             int i, int pos, int h0, int nh, int bh_kv) {
+  float sc[MAXG][8][CAP];
+  const float inv = 0.088388348f;
+  const int lastmax = pos + i + 7;
+  for (int j = 0; j <= lastmax; j++) {
+    const __fp16 *kj = k + ((size_t)bh_kv * CAP + j) * D_;
+    for (int t = 0; t < nh; t++) {
+      const float *q0 = q + ((size_t)(h0 + t) * TOK + (i + 0)) * D_;
+      const float *q1 = q + ((size_t)(h0 + t) * TOK + (i + 1)) * D_;
+      const float *q2 = q + ((size_t)(h0 + t) * TOK + (i + 2)) * D_;
+      const float *q3 = q + ((size_t)(h0 + t) * TOK + (i + 3)) * D_;
+      const float *q4 = q + ((size_t)(h0 + t) * TOK + (i + 4)) * D_;
+      const float *q5 = q + ((size_t)(h0 + t) * TOK + (i + 5)) * D_;
+      const float *q6 = q + ((size_t)(h0 + t) * TOK + (i + 6)) * D_;
+      const float *q7 = q + ((size_t)(h0 + t) * TOK + (i + 7)) * D_;
+      F4 a0 = (F4){0, 0, 0, 0}, a1 = (F4){0, 0, 0, 0}, a2 = (F4){0, 0, 0, 0}, a3 = (F4){0, 0, 0, 0}, a4 = (F4){0, 0, 0, 0}, a5 = (F4){0, 0, 0, 0}, a6 = (F4){0, 0, 0, 0}, a7 = (F4){0, 0, 0, 0};
+      for (int d = 0; d < D_; d += 4) {
+        const F4 kv = __builtin_convertvector(*(const H4 *)(kj + d), F4);
+        a0 = a0 + *(const F4 *)(q0 + d) * kv;
+        a1 = a1 + *(const F4 *)(q1 + d) * kv;
+        a2 = a2 + *(const F4 *)(q2 + d) * kv;
+        a3 = a3 + *(const F4 *)(q3 + d) * kv;
+        a4 = a4 + *(const F4 *)(q4 + d) * kv;
+        a5 = a5 + *(const F4 *)(q5 + d) * kv;
+        a6 = a6 + *(const F4 *)(q6 + d) * kv;
+        a7 = a7 + *(const F4 *)(q7 + d) * kv;
+      }
+      sc[t][0][j] = (a0[0] + a0[1] + a0[2] + a0[3]) * inv;
+      sc[t][1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      sc[t][2][j] = (a2[0] + a2[1] + a2[2] + a2[3]) * inv;
+      sc[t][3][j] = (a3[0] + a3[1] + a3[2] + a3[3]) * inv;
+      sc[t][4][j] = (a4[0] + a4[1] + a4[2] + a4[3]) * inv;
+      sc[t][5][j] = (a5[0] + a5[1] + a5[2] + a5[3]) * inv;
+      sc[t][6][j] = (a6[0] + a6[1] + a6[2] + a6[3]) * inv;
+      sc[t][7][j] = (a7[0] + a7[1] + a7[2] + a7[3]) * inv;
+    }
+  }
+  const float log2e = 1.4426950216293335f;
+  for (int qi = 0; qi < 8; qi++) {
+    const int last = pos + i + qi;
+    for (int t = 0; t < nh; t++) {
+      float *s = sc[t][qi];
+      float mx = s[0];
+      for (int j = 1; j <= last; j++) if (s[j] > mx) mx = s[j];
+      float sum = 0.0f;
+      for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+      const float inv_sum = 1.0f / sum;
+      for (int j = 0; j <= last; j++) s[j] *= inv_sum;
+      float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_;
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+        F4 b0 = (F4){0, 0, 0, 0}, b1 = (F4){0, 0, 0, 0}, b2 = (F4){0, 0, 0, 0}, b3 = (F4){0, 0, 0, 0};
+        for (int j = 0; j <= last; j++) {
+          const float p = s[j];
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const F4 pv = (F4){p, p, p, p};
+          b0 = b0 + pv * __builtin_convertvector(*(const H4 *)(vj),      F4);
+          b1 = b1 + pv * __builtin_convertvector(*(const H4 *)(vj + 4),  F4);
+          b2 = b2 + pv * __builtin_convertvector(*(const H4 *)(vj + 8),  F4);
+          b3 = b3 + pv * __builtin_convertvector(*(const H4 *)(vj + 12), F4);
+        }
+        *(F4 *)(oi + d0)      = b0;
+        *(F4 *)(oi + d0 + 4)  = b1;
+        *(F4 *)(oi + d0 + 8)  = b2;
+        *(F4 *)(oi + d0 + 12) = b3;
+      }
+    }
+  }
+}
+
+static void rockchip_attn_part(void *args, int group) {
+  float *out = *(float **)args;
+  const float *q = *((const float **)args + 1);
+  const __fp16 *kv = *((const __fp16 **)args + 2);
+  const int pos = (int)(*(*((const float **)args + 3)));
+  const __fp16 *k = kv;
+  const __fp16 *v = kv + (size_t)KVH_ * CAP * D_;
+  const int first = H_ * group / 4, last = H_ * (group + 1) / 4;
+  /* Groups of H_/KVH_ query heads share a KV head; a split boundary can fall inside one, so the
+   * group is clamped to [first, last). */
+  for (int bh_kv = 0; bh_kv < KVH_; bh_kv++) {
+    const int h0 = bh_kv * (H_ / KVH_);
+    int a = h0 < first ? first : h0, b = (h0 + (H_ / KVH_)) > last ? last : (h0 + (H_ / KVH_));
+    if (a >= b) continue;
+    for (int i = 0; i < TOK; i += 8) {
+      if (i + 7 < TOK) attn_headgroup8(out, q, k, v, i, pos, a, b - a, bh_kv);
+      else for (int kk = i; kk < TOK; kk++) attn_headgroup(out, q, k, v, kk, pos, a, b - a, bh_kv);
+    }
+  }
+}
+
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+int main(int argc, char **argv) {
+  int pos = argc > 1 ? atoi(argv[1]) : 191;
+  int reps = argc > 2 ? atoi(argv[2]) : 200;
+  size_t nq = (size_t)H_ * TOK * D_, nk = (size_t)2 * KVH_ * CAP * D_;
+  float *q = calloc(nq, 4), *out = calloc(nq, 4);
+  __fp16 *kv = calloc(nk, 2);
+  for (size_t i = 0; i < nq; i++) q[i] = (float)(i % 17) / 17.0f - 0.5f;
+  for (size_t i = 0; i < nk; i++) kv[i] = (__fp16)((float)(i % 13) / 13.0f - 0.5f);
+  float posbuf = (float)pos;
+  void *args[4] = {out, q, (void *)kv, &posbuf};
+  for (int g = 0; g < 4; g++) rockchip_attn_part(args, g);
+  struct timespec a, b; double best = 1e9;
+  for (int r = 0; r < reps; r++) {
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int g = 0; g < 4; g++) rockchip_attn_part(args, g);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    double us = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1e3;
+    if (us < best) best = us;
+  }
+  double flop = 4.0 * (double)D_ * (pos + 1) * H_;
+  printf("%.2f %.2f\n", best, flop / (best * 1e3));
+  return 0;
+}

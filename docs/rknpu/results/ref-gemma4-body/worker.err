@@ -1,0 +1,25 @@
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+label probe installed
+in:[32m    0[0m +  128  [90m--[0m  prefill: 296 tok/s  [90m--[0m  gen:  23 tok/s  [90m--[0m  out:    2  [90m--[0m  total:  0.52s
+in:[32m    0[0m +  128  [90m--[0m  prefill: 297 tok/s  [90m--[0m  gen:  23 tok/s  [90m--[0m  out:    2  [90m--[0m  total:  0.52s
+/home/orangepi/.local/share/uv/python/cpython-3.12.12-linux-aarch64-gnu/lib/python3.12/multiprocessing/resource_tracker.py:279: UserWarning: resource_tracker: There appear to be 6 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '

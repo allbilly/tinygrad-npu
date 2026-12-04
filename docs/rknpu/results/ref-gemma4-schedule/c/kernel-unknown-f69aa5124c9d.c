@@ -1,0 +1,45 @@
+typedef float float4 __attribute__((aligned(4),ext_vector_type(4)));
+  typedef int int4 __attribute__((aligned(4),ext_vector_type(4)));
+  static void part(float *out,const int *const *raw,const float *const *sa,const float *sw,int begin,int end){for(int row=begin;row<end;row++) {
+      int tile=row/128,local=row%128,m=tile==0?128:128;
+      const int *source=raw[tile]+0*m;const int blocked[1]={0};
+      float *dest=out+row*2560+0;
+      const float *scales=sw+0;float a=sa[tile][local];int c=0;
+      for(;c+3<864;c+=4){int index=blocked[tile]?(c/4*m+local)*4:local*864+c;
+        float4 value=__builtin_convertvector(*(const int4*)(source+index),float4);
+        *(float4*)(dest+c)=(value*(float4)a)*(*(const float4*)(scales+c));}
+      for(;c<864;c++){int index=blocked[tile]?(c/4*m+local)*4+c%4:local*864+c;
+        dest[c]=((float)source[index]*a)*scales[c];}
+    }for(int row=begin;row<end;row++) {
+      int tile=row/128,local=row%128,m=tile==0?128:128;
+      const int *source=raw[tile]+864*m;const int blocked[1]={0};
+      float *dest=out+row*2560+864;
+      const float *scales=sw+864;float a=sa[tile][local];int c=0;
+      for(;c+3<864;c+=4){int index=blocked[tile]?(c/4*m+local)*4:local*864+c;
+        float4 value=__builtin_convertvector(*(const int4*)(source+index),float4);
+        *(float4*)(dest+c)=(value*(float4)a)*(*(const float4*)(scales+c));}
+      for(;c<864;c++){int index=blocked[tile]?(c/4*m+local)*4+c%4:local*864+c;
+        dest[c]=((float)source[index]*a)*scales[c];}
+    }for(int row=begin;row<end;row++) {
+      int tile=row/128,local=row%128,m=tile==0?128:128;
+      const int *source=raw[tile]+1728*m;const int blocked[1]={0};
+      float *dest=out+row*2560+1728;
+      const float *scales=sw+1728;float a=sa[tile][local];int c=0;
+      for(;c+3<832;c+=4){int index=blocked[tile]?(c/4*m+local)*4:local*832+c;
+        float4 value=__builtin_convertvector(*(const int4*)(source+index),float4);
+        *(float4*)(dest+c)=(value*(float4)a)*(*(const float4*)(scales+c));}
+      for(;c<832;c++){int index=blocked[tile]?(c/4*m+local)*4+c%4:local*832+c;
+        dest[c]=((float)source[index]*a)*scales[c];}
+    }}
+  typedef unsigned long thread_t;
+  extern int pthread_create(thread_t*,const void*,void*(*)(void*),void*);
+  extern int pthread_join(thread_t,void**);
+  typedef struct {float *out;const int *const *raw;const float *const *sa;const float *sw;int begin,end;} Work;
+  static void *worker(void *p){Work *w=p;part(w->out,w->raw,w->sa,w->sw,w->begin,w->end);return (void*)0;}
+  void rockchip_dequantize(float *out,const int *r0,const float *a0,const float *sw){const int *raw[1]={r0};
+    const float *sa[1]={a0};Work work[4];thread_t threads[3];int created[3];
+    for(int i=0;i<4;i++)work[i]=(Work){out,raw,sa,sw,128*i/4,128*(i+1)/4};
+    for(int i=0;i<3;i++){created[i]=pthread_create(&threads[i],(void*)0,worker,&work[i])==0;
+      if(!created[i])part(out,raw,sa,sw,work[i].begin,work[i].end);}
+    part(out,raw,sa,sw,work[3].begin,work[3].end);
+    for(int i=0;i<3;i++)if(created[i])pthread_join(threads[i],(void**)0);}
