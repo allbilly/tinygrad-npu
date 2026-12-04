@@ -1,0 +1,144 @@
+# Kernel layout: what to split, and why ours is CPU-heavy
+
+The layout question came from comparing `tinygrad/tinygrad#19665` (`slopkernels/`), whose kernels are
+all AMD GPU shaders, with this tree, whose kernels are mostly CPU. The asymmetry is the target, not the
+technique, and it decides the folder layout that follows.
+
+## Why the kernel kinds differ
+
+The RK3588 NPU is not a programmable processor. The port writes a **register program**
+(`tinygrad/runtime/ops_rockchip.py:68-73` emits `REG_CNA_CONV_CON*`, `REG_CNA_DATA_SIZE*`,
+`REG_CNA_WEIGHT_SIZE*`, `REG_DPU_*`), which computes one GEMM shape - `lhs (m,k) -> (k/8,m,8)`,
+weight `(n,k) -> (n/16,k/32,16,32)`, `m<=64`, `k<=4096`, `k%32==n%32==0` - with no branching, no
+gather, no softmax and no dynamic shapes. MoE routing, attention, RoPE, norm, activation, dequant and
+argmax can only run on the four A76 cores.
+
+The measured device share of prefill, `confirm2-*/report.json` (`prefill_npu_ms` / `ttft_ms`):
+
+| model | prefill | NPU device | device share | submits |
+| --- | --: | --: | --: | --: |
+| deepseekocr-3b | 540.9 | 27.0 | **5 %** | 73 |
+| qwen35-08b | 332.5 | 63.2 | 19 % | 97 |
+| qwen35-2b | 454.6 | 150.6 | 33 % | 121 |
+| qwen35-4b | 1195.6 | 425.2 | 36 % | 265 |
+| qwen3-06b | 159.2 | 61.7 | 39 % | 113 |
+| qwen2-05b | 117.4 | 51.7 | 44 % | 121 |
+| tinyllama | 205.6 | 97.8 | 48 % | 111 |
+| qwen25-15b | 295.6 | 153.1 | 52 % | 197 |
+| qwen3-vl-2b | 301.0 | 155.0 | 52 % | 141 |
+| gemma4-e2b | 437.1 | 230.5 | 53 % | 297 |
+| gemma2-2b | 453.6 | 252.0 | 56 % | 157 |
+| phi3-38b | 650.0 | 396.5 | 61 % | 161 |
+
+Median 46 %. The reference trees place the same work the same way - their prefill is CPU for every
+model except the expert blocks - so this is the SoC, not a missed optimisation.
+
+What that PR does have, and we do not, is a **single declarative dispatcher**: `_b_gemv`, `_b_qgemv`,
+`_b_gemm`, `_b_flash_decode` return a tree of `Ops.WHERE` nodes over symbolic shapes, so "which kernel
+runs for this shape" is one expression in one file. Ours is Python branching inside `npu_linear`,
+`q8_experts` and `moe_npu`.
+
+## C is not the difference
+
+tinygrad already emits C (`tinygrad/renderer/cstyle.py`, CPU through clang, plus `x86.py` and
+`llvmir.py`). `replay_c.py` is a different thing: it compiles a captured **segment** into one C function
+and calls it through ctypes, batching ~429 kernel calls per forward into a few, with per-call stamps. It
+is a dispatch fix, not a kernel - the 30 us per call it removes is ~13 ms per forward here, and a GPU
+queue hides the same cost, which is why upstream has no equivalent.
+
+So `replay_c.py` stays its own file. Collapsing it into a `_b_*`-style builder would mix a codegen layer
+with a kernel.
+
+## Current layout, measured
+
+| location | files | what it is |
+| --- | --: | --- |
+| `tinygrad/llm/kernels/` | 15 tracked + 10 untracked | replay/codegen, amd helpers, `rockchip_*` C sources and wrappers |
+| `tinygrad/runtime/` | 2 | `ops_rockchip.py` (device, register programs), `autogen/rockchip.py` (registers) |
+| `extra/rockchip/` | **276** | ~24 library modules mixed with ~252 one-off probes |
+
+Of the 276, **24 are imported by another file and 252 are leaves**. The library layer:
+
+| module | importers |
+| --- | --: |
+| `npu_linear.py` | 160 |
+| `thread_split.py` | 159 |
+| `decode_measure.py` | 74 |
+| `attn_native.py` | 16 |
+| `ffn_pack_native.py` | 11 |
+| `bench_llm.py` | 10 |
+| `q8_experts.py` | 10 |
+| `scan_native.py` | 8 |
+
+132 of the 276 carry `sys.path.insert(0, str(HERE))`, which is what makes a move cheap for imports and
+expensive for documentation: **892 documents** reference `extra/rockchip/<script>.py` paths.
+
+## Target layout
+
+Split by target, mirroring `slopkernels/src/<vendor>.py` rather than one flat folder:
+
+```
+extra/rockchip/
+  kernels/
+    cpu/    attn_native, rmsnorm_native, gelu_native, swiglu_native, embedding_native,
+            kv_rope_native, ffn_pack_native, ffn_tail_native, logits_native, argmax_native,
+            scan_native, sigmoid_native, embed_native
+    npu/    npu_linear, moe_npu, npu_experts_prefill, q8_experts
+    dispatch.py    pick(m, k, n, quant, device) -> cpu kernel | npu plan
+  thread_split.py, decode_measure.py            # transforms and timing, not kernels
+  bench_*.py, run_ref.py, pinned_table.py       # entry points, stay at the top
+  <252 probes stay here>
+```
+
+The 252 probes do **not** move into `probes/`. They are leaves, so imports are easy, but 892 documented
+commands name their paths; the outward move costs a documentation rewrite and buys nothing that the
+inward move does not.
+
+## Steps
+
+**A. Move the library inward.** Six modules carry the shipped kernel path and every other file only
+imports them.
+
+```
+git mv extra/rockchip/{npu_linear,thread_split,q8_experts,swiglu_native,moe_npu,decode_measure}.py \
+       extra/rockchip/kernels/
+touch extra/rockchip/kernels/__init__.py
+perl -pi -e 's/^import (npu_linear|thread_split|q8_experts|swiglu_native|moe_npu|decode_measure)\b/from kernels import $1/' extra/rockchip/*.py
+perl -pi -e 's/^from (npu_linear|thread_split|q8_experts|swiglu_native|moe_npu|decode_measure) import/from kernels.$1 import/' extra/rockchip/*.py
+perl -pi -e 's/^import (thread_split|npu_linear|decode_measure)\b/from . import $1/' extra/rockchip/kernels/*.py
+```
+
+Entry points keep their paths, so no documented command changes. Verify: `python extra/rockchip/smoke_matmul.py`
+prints `max_abs_err=0.0000 rel=0.00000`, then reproduce one row from its recorded number.
+
+**B. One dispatcher.** `kernels/dispatch.py` with `pick(m, k, n, quant, device)`. Today the choice lives
+in `npu_linear.replace_linears` (NPU vs CPU by `m`), `q8_experts.install_q8_experts` (the occurrence
+registry - `M631`: the split point moves if a kernel body changes) and `moe_npu`. One function makes the
+answer auditable and the occurrence registry explicit instead of positional. Verify with
+`extra/rockchip/parity_fused_linear.py` (serial vs pooled, bitwise) and a fixed-seed logits hash - never
+with generated tokens, which sample.
+
+**C. Name the kernels.** `KernelInfo(name=...)` where the replay emitter can carry it. `E_524288_8_4`
+cost a session's worth of inferring what a call is; `linear_f16_gemv` would not have.
+
+## Not doing
+
+- Merging `replay_c.py` into the dispatcher: it is codegen plus segment replay, not a kernel.
+- Copying the single-expression dispatch style: it is one ~600-line nested `WHERE` tree, and a wrong
+  predicate silently selects the slower kernel.
+
+## Open decision: evidence tracking
+
+`.gitignore:73` ignores `docs/rknpu/results/**/*.json`, and `README.md` states that result JSONs are not
+tracked. Twelve `report.json` files backing the current twelve-row table were added with `git add -f`,
+which contradicts that policy. Two consistent options:
+
+1. Keep the policy: revert those JSONs, and let each document carry the numbers plus the command that
+   regenerates them.
+2. Change the policy: track `**/report.json` only (small, one file per run) and keep large dumps ignored.
+
+Until one is chosen, the table's provenance depends on files the repository says it does not track.
+
+## What this does not change
+
+No measurement, no row, no number. The twelve-row table and its verdicts are unaffected by any step here.

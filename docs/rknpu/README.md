@@ -96,6 +96,7 @@ The NPU is single-owner: `/tmp/rk3588_npu_submit.lock`, `/dev/dri/card1`. One pr
 | `results/decode-sublimits.md` | why decode is submit-count-bound, and the traps |
 | `model-support.md` | the 21-row model selection with `native` PASS/FAIL and root causes |
 | `results/repro-paths-{a,b,c}.md` | archive provenance: exact argv, tree identity, per-probe gates |
+| `kernel-layout.md` | why our kernels are CPU-heavy where `slopkernels/` is GPU, the measured device share per row, and the planned `kernels/{cpu,npu}` split |
 
 ## Historical — read for method, not for numbers
 
