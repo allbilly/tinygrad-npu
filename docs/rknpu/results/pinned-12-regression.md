@@ -64,11 +64,15 @@ this model it lands where the reference's resident bytes land:
 That is the fix recorded in `M6` and it is still in place. The remaining cost was host memory, and it
 was not a live tensor:
 
-| stage | live Tensor bytes | RSS | live `mmap` objects |
-| --- | ---: | --: | ---: |
-| after load | CPU 644 MiB | 5015 MiB | 434 objects, 4908 MiB |
-| after packing, before the fix | CPU 652 + ROCKCHIP 3066 + ROCKCHIP:1 944 = 4.6 GiB | 9759 MiB | 851 objects, 5549 MiB |
-| after packing, after the fix | 4.6 GiB | **5508 MiB** | — |
+| stage | live Tensor bytes | RSS | live `mmap` objects | probe |
+| --- | ---: | --: | ---: | --- |
+| after load | CPU 644 MiB | 5015 MiB | 434 objects, 4908 MiB | `live.log`, `who-holds.log` |
+| after packing, before the fix | CPU 652 + ROCKCHIP 3066 + ROCKCHIP:1 944 = 4.6 GiB | 9757-9759 MiB | 851 objects, 5549 MiB | `freecache.log`, `who-holds.log` |
+| after packing, after the fix | 4.6 GiB | **5508 MiB** | — | `staged-fixed.log` |
+
+Every row is a separate probe run, so the before and after columns are two arms of the same
+measurement rather than one instrument reading twice; the before arm spans 9757-9759 MiB across three
+probes.
 
 The holder is the host allocator's **cache**, not the checkpoint and not the packed arena. Every
 `Tensor` that packing reads leaves its `BufferStorage` in `HostAllocator.cache`, and a cached storage
@@ -90,6 +94,11 @@ row: **9759 -> 5508 MiB** (`staged-fixed.log`; `who-holds-fixed.log` reads 5509 
 CPU cache held; the remaining 2 MiB is other buffers that also died. It is not the loader rewrite
 (`--file-backed-cpu-weights` plus deferred weight realisation) that the reference uses; it is removing
 the copies that were never released.
+
+Why the flush cannot unmap a weight that is still needed: `Allocator.free` caches a storage only when
+its `Buffer` has been released, and a live `Tensor` keeps its `Buffer`. Anything still waiting to be
+realised therefore owns a storage that is not in the cache, so `free_cache` never touches it. The
+flush removes exactly the source copies whose Tensor is already gone.
 
 What it buys: the forward now starts from 5.5 GiB resident instead of 9.7, so the row no longer needs
 a freshly booted board. Freeing once at the end of packing leaves the packing peak unchanged, so a
