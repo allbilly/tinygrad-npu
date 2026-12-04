@@ -1,0 +1,28 @@
+q8 experts on 11 blocks
+<stdin>:199:7: warning: array index 1 is past the end of the array (which contains 1 element) [-Warray-bounds]
+      sc[1][j] = (a1[0] + a1[1] + a1[2] + a1[3]) * inv;
+      ^  ~
+<stdin>:157:3: note: array 'sc' declared here
+  float sc[MAXG][CAP];
+  ^
+1 warning generated.
+one 128-token prefill, median of 5: wall 607.1 ms
+| Interval | Covers | ours (ms) | spread (ms) |
+| -------: | ------ | --------: | ----------: |
+|        0 | prologue (embedding + blk 0 head) |     14.38 |        0.56 |
+|        1 | blk 0 rest + blk 1 head          |      8.33 |        0.14 |
+|        2 | blk 1 rest + blk 2 head          |     50.69 |        0.36 |
+|        3 | blk 2 rest + blk 3 head          |     50.55 |        0.88 |
+|        4 | blk 3 rest + blk 4 head          |     52.26 |        0.56 |
+|        5 | blk 4 rest + blk 5 head          |     53.85 |        1.22 |
+|        6 | blk 5 rest + blk 6 head          |     54.15 |        0.97 |
+|        7 | blk 6 rest + blk 7 head          |     53.48 |        0.75 |
+|        8 | blk 7 rest + blk 8 head          |     52.69 |        1.84 |
+|        9 | blk 8 rest + blk 9 head          |     53.03 |        0.88 |
+|       10 | blk 9 rest + blk 10 head         |     53.28 |        2.21 |
+|       11 | blk 10 rest + blk 11 head        |     52.89 |        0.67 |
+|       12 | blk 11 rest + head               |     57.92 |        1.28 |
+| total | |    607.50 |       12.33 |
+
+[thread_split] compile_cached calls 62, names [('qz_row_n_pack', 18), ('E_975360_8_4', 4), ('q8_grouped', 4), ('E_40960_4', 3), ('E_192_4', 3), ('E_2293760_8_4', 2), ('q8_route', 2), ('r_128_320_4', 2), ('r_128_16_4', 2), ('E_57344_4', 2), ('E_128_6', 2), ('E_51200_32_3', 1)]
+[thread_split] transforms applied: {'q8_grouped': 4, 'E_32_320_4_4': 1, 'E_128_320_4': 1, 'E_57344_4': 2, 'E_229376_3': 1, 'E_768_224_4': 1}

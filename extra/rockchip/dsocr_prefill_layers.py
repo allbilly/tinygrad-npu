@@ -76,14 +76,15 @@ def main() -> int:
   width = {len(r) for r in rows}
   if width != {13}: raise SystemExit(f"inconsistent interval counts {width}")
   ours = [st.median(r[i] for r in rows) for i in range(13)]
+  spread = [max(r[i] for r in rows) - min(r[i] for r in rows) for i in range(13)]
   print(f"one 128-token prefill, median of {len(rows)}: wall {st.median(walls):.1f} ms")
-  print("| Interval | Covers | ours (ms) |")
-  print("| -------: | ------ | --------: |")
+  print("| Interval | Covers | ours (ms) | spread (ms) |")
+  print("| -------: | ------ | --------: | ----------: |")
   for i, o in enumerate(ours):
     covers = ("prologue (embedding + blk 0 head)" if i == 0 else "blk 11 rest + head" if i == 12
               else f"blk {i - 1} rest + blk {i} head")
-    print(f"| {i:8d} | {covers:32s} | {o:9.2f} |")
-  print(f"| total | | {sum(ours):9.2f} |")
+    print(f"| {i:8d} | {covers:32s} | {o:9.2f} | {spread[i]:11.2f} |")
+  print(f"| total | | {sum(ours):9.2f} | {sum(spread):11.2f} |")
   return 0
 
 

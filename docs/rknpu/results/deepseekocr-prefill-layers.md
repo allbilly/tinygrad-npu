@@ -258,3 +258,27 @@ at ~12 s per interval. Both markers sit in the compile phase; the 565 ms warm pr
 of the same ledger and no name marker tested lands on its blocks. Isolating it needs a phase boundary
 emitted by the worker at the start and end of each request, which is the next instrument: the ledger
 records execution order but not which request a call belongs to.
+
+## L0/L1 against the reference, first comparison
+
+The reference's warm prefill is cluster 54 of the timestamped ledger: **404 calls, 578 ms span,
+489.5 ms of call sums**, against our 429 calls and 605.3 ms. It segments into 12 blocks at
+`CPU:r_toks_320_4_10_32_4`, which occurs exactly 12 times in that cluster. Ours segments at its
+attention call. Our spreads are from 5 trials of `dsocr_prefill_layers.py`.
+
+| interval | reference (ms) | ours (ms) | gap | our spread | verdict |
+| --: | --: | --: | --: | --: | --- |
+| 0, prologue | 3.95 | 14.38 | **+10.43** | 0.56 | **behind, outside spread** |
+| 1, dense block | 20.87 | 8.33 | −12.54 | 0.14 | ahead, outside spread |
+| 2-11, MoE blocks | 31.7-32.6 | 50.4-53.8 | +18.5 to +21.5 | | behind |
+| 12, head | 142.26 | 57.76 | −84.50 | | ahead |
+| total | 489.5 | 607.5 | +118.0 | 12.3 | |
+
+**L0 is the first block whose gap exceeds its spread**: +10.43 ms against a 0.56 ms spread, so it is
+not on par and it is the target the method selects. L1 is the opposite: 12.54 ms ahead against a
+0.14 ms spread, so block 0's work is already well inside the reference's.
+
+The gap is not Python graph construction. `model(ids, ...)` and `.realize()` were timed separately:
+**build 605.8 ms, realize 0.02 ms**, three times over, because this model's custom kernels execute
+during the forward call. Interval 0's 14.38 ms is therefore work before block 0's attention, and the
+next step is to name the calls inside it rather than assume.
