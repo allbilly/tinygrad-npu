@@ -1,0 +1,59 @@
+[preflight] thread_split installed, rkpool registered, replay_c installed, --npu present
+fused 112 groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)
+loaded in 68.3s, 129 linears, prompt tokenizer
+  warmup 1/3 prefill 17.5s 265 submits 0.4s in npu
+{"event": "first_token", "index": 0, "first_token_ms": 17486.63304299953}
+  warmup 1/3 decode 16/63 1.30 tok/s
+  warmup 1/3 decode 32/63 2.17 tok/s
+  warmup 1/3 decode 48/63 2.81 tok/s
+  warmup 1/3 done decode 3.26 tok/s (19.3s) 193.0 submits/token 609.0 tasks/token npu 135.6 ms/token
+{"event": "run", "index": 0, "first_token_ms": 17486.63304299953, "decode_tps": 3.262937614232781, "prefill_submits": 265, "decode_submits": 12159}
+  warmup 1/3 thermal start 61.9 C -> end 69.3 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  warmup 2/3 prefill 5.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 1, "first_token_ms": 5213.896414999908}
+  warmup 2/3 decode 16/63 6.76 tok/s
+  warmup 2/3 decode 32/63 6.76 tok/s
+  warmup 2/3 decode 48/63 6.76 tok/s
+  warmup 2/3 done decode 6.75 tok/s (9.3s) 193.0 submits/token 609.0 tasks/token npu 135.4 ms/token
+{"event": "run", "index": 1, "first_token_ms": 5213.896414999908, "decode_tps": 6.746813638709559, "prefill_submits": 265, "decode_submits": 12159}
+  warmup 2/3 thermal start 69.3 C -> end 72.1 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  warmup 3/3 prefill 1.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 2, "first_token_ms": 1201.4288660002421}
+  warmup 3/3 decode 16/63 6.77 tok/s
+  warmup 3/3 decode 32/63 6.76 tok/s
+  warmup 3/3 decode 48/63 6.76 tok/s
+  warmup 3/3 done decode 6.75 tok/s (9.3s) 193.0 submits/token 609.0 tasks/token npu 135.4 ms/token
+{"event": "run", "index": 2, "first_token_ms": 1201.4288660002421, "decode_tps": 6.745457827685082, "prefill_submits": 265, "decode_submits": 12159}
+  warmup 3/3 thermal start 72.1 C -> end 73.9 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  trial 1/3 prefill 1.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 3, "first_token_ms": 1194.5499980001841}
+  trial 1/3 decode 16/63 6.62 tok/s
+  trial 1/3 decode 32/63 6.69 tok/s
+  trial 1/3 decode 48/63 6.71 tok/s
+  trial 1/3 done decode 6.72 tok/s (9.4s) 193.0 submits/token 609.0 tasks/token npu 136.0 ms/token
+{"event": "run", "index": 3, "first_token_ms": 1194.5499980001841, "decode_tps": 6.717880547740563, "prefill_submits": 265, "decode_submits": 12159}
+  trial 1/3 thermal start 73.9 C -> end 74.8 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  wrote report: 1/3 trials, median ttft 1195 ms decode 6.72 tok/s
+  trial 2/3 prefill 1.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 4, "first_token_ms": 1195.9388969999054}
+  trial 2/3 decode 16/63 6.76 tok/s
+  trial 2/3 decode 32/63 6.76 tok/s
+  trial 2/3 decode 48/63 6.75 tok/s
+  trial 2/3 done decode 6.75 tok/s (9.3s) 193.0 submits/token 609.0 tasks/token npu 135.3 ms/token
+{"event": "run", "index": 4, "first_token_ms": 1195.9388969999054, "decode_tps": 6.749384961090355, "prefill_submits": 265, "decode_submits": 12159}
+  trial 2/3 thermal start 74.8 C -> end 76.7 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  wrote report: 2/3 trials, median ttft 1195 ms decode 6.73 tok/s
+  trial 3/3 prefill 1.2s 265 submits 0.4s in npu
+{"event": "first_token", "index": 5, "first_token_ms": 1195.3984460005813}
+  trial 3/3 decode 16/63 6.75 tok/s
+  trial 3/3 decode 32/63 6.75 tok/s
+  trial 3/3 decode 48/63 6.76 tok/s
+  trial 3/3 done decode 6.74 tok/s (9.3s) 193.0 submits/token 609.0 tasks/token npu 135.4 ms/token
+{"event": "run", "index": 5, "first_token_ms": 1195.3984460005813, "decode_tps": 6.742725318204811, "prefill_submits": 265, "decode_submits": 12159}
+  trial 3/3 thermal start 76.7 C -> end 77.6 C  npu 1000000000.0 cpu6 2256000.0 ddr 2112000000.0
+  wrote report: 3/3 trials, median ttft 1195 ms decode 6.74 tok/s
+{"name": "confirm4-qwen35-4b", "median_ttft_ms": 1195.4, "median_decode_tokens_per_second": 6.7427}
+[replay_c] {'linear': 3, 'c_ms': 0.0, 'py_ms': 0.0, 'arr_ms': 9.533576005196664, 'segs': 0, 'by_seg': {}, 'built': 3, 'fell_back': 0, 'segments': 41, 'calls_c': 2587, 'calls_py': 0, 'compile_ms': 1087.2268299999632, 'exec_ms': 61703.47267100715, 'probe_ms': 0.0, 'reasons': {}} split={'seen': 111, 'rewritten': 21, 'by_name': {'E_8192_4': 1, 'r_16_32_4': 2, 'E_1024_4': 3, 'E_8192_3': 2, 'E_2_16_32_4': 2, 'E_8_32_4_4': 1, 'E_3072_3': 1, 'E_16_64_4': 2, 'r_32_16_4_32_4': 2, 'E_32_32_128_4': 1, 'E_2_16_32_32_4_4': 2, 'E_128_8_32_4_4': 1, 'E_128_16_64_4': 1}}
+
+[thread_split] compile_cached calls 172, names [('qz_row_n_pack', 78), ('E_1950720_8_4', 9), ('E_640_4', 7), ('E_1024_4', 6), ('r_16_32_4', 4), ('E_8192_3', 4), ('E_2_16_32_4', 4), ('E_16_64_4', 4), ('r_640_4', 3), ('E_131072_4', 3), ('E_81920_4', 3), ('E_32_640_4_4', 3)]
+[thread_split] transforms applied: {'E_8192_4': 2, 'r_16_32_4': 4, 'E_1024_4': 6, 'E_8192_3': 4, 'E_2_16_32_4': 4, 'E_8_32_4_4': 2, 'E_3072_3': 2, 'E_16_64_4': 4, 'r_32_16_4_32_4': 2, 'E_32_32_128_4': 1, 'E_2_16_32_32_4_4': 2, 'E_128_8_32_4_4': 1, 'E_128_16_64_4': 1}

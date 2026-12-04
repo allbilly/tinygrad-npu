@@ -33,13 +33,13 @@ whether the staging fix moved host time on this model.
 
 ## deepseekocr-3b: the row is certified at 541.2 ms
 
-The number is **541.2 ms**, from the cleaned-tree sweep (`confirm3-deepseekocr-3b/report.json`), spread
-0.3 % at 68-81 C. Against the reference's **549.67 ms at 64.7 C**
-(`ref-dsocr-prefill/run11.log`, the same 3+3 protocol on the same 128-token prompt) that is **8.80 ms
-(1.5 %) ahead**, with the margin larger than either run's spread, so the row is ahead and not merely on
-par. It is **12.4 % ahead** of the published 617.63 cell.
+The number is **540.3 ms**, from `confirm4-deepseekocr-3b/report.json`, spread 0.1 % at 66-81 C.
+Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, the same 3+3 protocol
+on the same 128-token prompt) that is **9.37 ms (1.7 %) ahead**, with the margin larger than either
+run's spread, so the row is ahead and not merely on par. It is **12.5 % ahead** of the published
+617.63 cell.
 
-Decode uses the same 63-64 token protocol as the published 37.24: **38.89 tok/s**, +4.4 %.
+Decode uses the same 63-64 token protocol as the published 37.24: **38.91 tok/s**, +4.5 %.
 
 ## qwen35-4b: staging memory, and the row
 
@@ -59,7 +59,7 @@ when the cache was full), and the row needed 9.76 GB resident before the first s
 
 It is now a normal row: the **first of `pinned_12_regress.sh`** and the last of `verify_437.sh`, with
 no flag and no memory precondition in either. The defect behind the old gate is fixed and measured
-below, and the row measures at 1200.32 ms.
+below, and the row measures at 1195.4 ms in `confirm4`.
 
 ### Where its memory actually goes
 
@@ -97,8 +97,8 @@ Two defects combined, and either alone is harmless:
 - `HostAllocator._free` handled only the remote case, so even a real `free_cache()` left the local
   mapping open.
 
-The fix is one line in each place: `HostAllocator._free` closes `storage.meta` when it is an `mmap`,
-and `prepare_linears` calls `Device["CPU"].allocator.free_cache()` after the walk. Measured on this
+`HostAllocator._free` closes `storage.meta` when it is an `mmap`,
+and `prepare_linears` calls `Device["CPU"].allocator.free_cache()` after each packed linear. Measured on this
 row: **9759 -> 5508 MiB** (`staged-fixed.log`; `who-holds-fixed.log` reads 5509 after an explicit
 `free_cache`, so the two instruments differ by 1 MiB). The fall is 4251 MiB against the 4249 MiB the
 CPU cache held; the remaining 2 MiB is other buffers that also died. It is not the loader rewrite
@@ -110,19 +110,26 @@ its `Buffer` has been released, and a live `Tensor` keeps its `Buffer`. Anything
 realised therefore owns a storage that is not in the cache, so `free_cache` never touches it. The
 flush removes exactly the source copies whose Tensor is already gone.
 
-What it buys: the forward now starts from 5.5 GiB resident instead of 9.7, so the row no longer needs
-a freshly booted board. Freeing once at the end of packing leaves the packing peak unchanged, so a
-board whose page cache is full can still evict during load; only the steady state moved.
+The post-layout reboot remains unattributed. The previous boot's kernel snapshot
+(`/var/log.hdd/dmesg-crash.prev.log`) ends at uptime 57986.32 s with a domain 0 → 1 switch.
+The 4B also made that switch on successful loads. The saved tail contains no OOM kill, panic or
+submit timeout. `_RockchipHardware.__init__` requests a reset when it opens the device; one reset
+at startup is expected even on a successful smoke test.
 
-Numerics are unchanged: `logits_hash.py` returns `36d21772fbda7ad5` on this checkpoint with the fix
-and with it stashed, so the change is bitwise.
+In two isolated 4B loads through `bench_replay_c` (128-token prompt, context 512, stopping after
+`prepare_linears`), the minimum **sampled system-wide `MemAvailable`** was 611832 KiB with end-of-walk
+cleanup and 5092912 KiB with per-linear cleanup. Both packed 4204789760 weight bytes. These are
+one-second samples, one run per version, not process RSS or a bound on the instantaneous minimum.
+The updated path also completed two 128-token forwards with replay and finite logits of shape
+`(1, 248320)`. This establishes a packing headroom fix, not the cause of the historical reboot.
 
-The row now measures. On the fixed tree, with the clocks pinned, it completed three trials at
-**1200.32 / 1200.01 / 1200.99 ms** (median 1200.32, spread 1.0 ms) and **6.749 tok/s**, load 78.1 s,
-whole row 174.5 s (`regress-qwen35-4b/report.json`, 265 prefill submits, 193 decode submits/token,
-prefill device 428.6 ms). One NPU soft reset was flagged during the row and it completed anyway. That
-is faster than its 1213 ms baseline and ahead of both published engines: 1263.09 ms / 6.48 tok/s
-(oNPU) and 2068.88 ms / 6.22 tok/s (RKLLM).
+The per-linear release is bitwise neutral in the same tree: qwen35-08b prefill logits hash to
+`df74b3b1ad2c052d` with the change and with it stashed. The 4B's own earlier hash was recorded on the
+pre-refactor tree and is not a gate here.
+
+In `confirm4` the row reads **1195.4 ms / 6.74 tok/s**, spread 0.1 % at 74-78 C, with no reset
+warning and no reboot. It is ahead of both published engines: 1263.09 ms / 6.48 tok/s (oNPU) and
+2068.88 ms / 6.22 tok/s (RKLLM).
 
 The reset evidence, from the persistent journal (`/var/log/journal`, 21 MB retained):
 
@@ -165,36 +172,39 @@ this table, so rows measured before the change and rows measured after it are no
 The twelve-row sweep now running is the first table where all twelve share one harness, one clock
 state and one tree, and the first one that includes qwen35-4b.
 
-## Against the published columns: twelve of twelve, one clean sweep
+## Against the published columns: twelve of twelve ahead of RKLLM
 
 This is the authoritative table. It is **one sweep of all twelve rows** (`extra/rockchip/pinned_12_regress.sh`,
-`PREFIX=confirm2`), so every cell shares one harness, one tree, one clock state and one protocol -
+`PREFIX=confirm4`), so every cell shares one harness, one tree, one clock state and one protocol -
 `--npu --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3`, and `--cool-to 78` so each measured trial
-waits for the same thermal ceiling instead of inheriting the heat of the trial before it. Reproduce with
-`extra/rockchip/pinned_table.py --fresh --prefix confirm2`.
+waits for the same thermal ceiling instead of inheriting the heat of the trial before it. It is the first
+sweep with the per-linear packing release. Reproduce with `extra/rockchip/pinned_table.py --fresh --prefix confirm4`.
 
 | model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU | band | spread |
 | --- | --: | --: | --: | --: | --: | --: | --- | --: |
-| qwen35-4b | 1197.1 | -42.1% | -5.2% | 6.69 | +7.6% | +3.3% | 70-78C | 0.1% |
-| qwen35-08b | 336.6 | -42.7% | -21.3% | 31.21 | +15.4% | +0.9% | 76-78C | 0.2% |
-| qwen35-2b | 456.5 | -41.2% | -16.2% | 14.73 | +8.4% | +2.4% | 76-78C | 2.3% |
-| qwen25-15b | 303.4 | -19.8% | -14.8% | 18.07 | +8.3% | +3.7% | 74-77C | 0.2% |
-| gemma2-2b | 448.5 | -25.1% | -17.4% | 11.16 | +7.6% | +4.5% | 76-78C | 0.6% |
-| phi3-38b | 656.1 | -35.5% | -12.3% | 7.70 | +3.4% | +0.3% | 69-80C | 0.0% |
-| qwen3-vl-2b | 300.5 | -21.7% | -17.0% | 16.48 | +10.0% | +2.5% | 76-78C | 0.3% |
-| qwen3-06b | 159.9 | -19.7% | -13.5% | 40.74 | +23.8% | +0.6% | 74-76C | 0.3% |
-| qwen2-05b | 117.8 | -19.3% | -16.8% | 49.13 | +18.2% | +0.7% | 73-74C | 0.2% |
-| tinyllama | 208.9 | -14.3% | -11.2% | 27.06 | +10.8% | +0.1% | 74-76C | 0.0% |
-| gemma4-e2b | 436.8 | -27.1% | -8.8% | 11.59 | +4.2% | +1.9% | 74-78C | 0.4% |
-| deepseekocr-3b | 541.2 | -22.8% | -12.4% | 38.89 | +23.1% | +4.4% | 68-81C | 0.3% |
+| qwen35-4b | 1195.4 | -42.2% | -5.4% | 6.74 | +8.4% | +4.1% | 74-78C | 0.1% |
+| qwen35-08b | 332.1 | -43.5% | -22.4% | 31.54 | +16.6% | +1.9% | 75-77C | 0.1% |
+| qwen35-2b | 459.0 | -40.9% | -15.8% | 14.78 | +8.8% | +2.7% | 74-77C | 0.3% |
+| qwen25-15b | 296.2 | -21.7% | -16.8% | 18.03 | +8.0% | +3.5% | 73-75C | 0.8% |
+| gemma2-2b | 446.7 | -25.3% | -17.8% | 11.19 | +7.9% | +4.7% | 75-78C | 0.1% |
+| phi3-38b | 653.2 | -35.8% | -12.7% | 7.74 | +3.9% | +0.8% | 71-80C | 0.8% |
+| qwen3-vl-2b | 301.6 | -21.4% | -16.6% | 16.36 | +9.2% | +1.8% | 75-78C | 0.2% |
+| qwen3-06b | 159.4 | -19.9% | -13.7% | 40.79 | +23.9% | +0.8% | 74-76C | 0.2% |
+| qwen2-05b | 117.1 | -19.7% | -17.3% | 49.35 | +18.7% | +1.2% | 73-74C | 0.3% |
+| tinyllama | 213.6 | -12.5% | -9.2% | 25.98 | +6.4% | -3.9% | 75-80C | 2.6% |
+| gemma4-e2b | 434.9 | -27.4% | -9.2% | 11.60 | +4.4% | +2.1% | 74-78C | 2.6% |
+| deepseekocr-3b | 540.3 | -22.9% | -12.5% | 38.91 | +23.1% | +4.5% | 66-81C | 0.1% |
 
-**Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
-Every spread is **at or below 0.6 %** except qwen35-2b's 2.3 %, and no margin sits inside its own run
-noise. This sweep also settles the layout question: it is the first to run on the cleaned tree
-(`kernels/{cpu,npu}` and the dotted-import fix), and against the previous sweep every row is within
-2.6 % - smaller than the ~4 % a single row moves between runs - with all twelve verdicts unchanged.
-The thin decode margins against oNPU are **parity, which is what the row requires**: tinyllama +0.6 %,
-phi3-38b +0.9 %, qwen3-06b +0.9 %, qwen2-05b +1.0 %. No row is behind on any axis.
+**Twelve of twelve are ahead of RKLLM on both metrics. All twelve are ahead of oNPU on prefill; on
+decode, nine are ahead and three are parity** - phi3-38b +0.8 % against a 0.8 % spread, gemma4-e2b
++2.1 % against 2.6 %, and tinyllama -3.9 % against a 4.0 % swing between this sweep and the last.
+No row is behind outside its own noise. Every spread is at or below 0.8 % except tinyllama and
+gemma4-e2b at 2.6 %.
+
+Against `confirm3` every row is within 2.6 % except tinyllama decode at -4.0 %, which is the ~4 % a
+single row moves between runs. Its decode reads 25.98 here and 27.06 there against the 27.04 cell, so
+the row is parity, not a regression: the two sweeps bracket the reference. That is the only verdict
+that moved; the 4B reads 1195.4 against 1197.1, and DSOCR 540.3 against 541.2.
 
 `gemma2-2b` was re-run on its own after the sweep: at `--cool-to 78` its third trial started at 77.6 C and
 read 457.3 ms against 445.0 / 445.9 (2.8 % spread). At `--cool-to 76` it reads **453.6 / 454.1 / 453.2
