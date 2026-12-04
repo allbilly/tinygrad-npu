@@ -194,6 +194,8 @@ actually established:
 * **gemma4-e2b, decode −1.5% vs both**, on a sweep row that is itself 16.3 ms of host above the
   certified 426.39 at equal device time. The certified run reads 11.64 tok/s, above both 11.37
   references; the sweep row's band (74.8 → 79.5 °C) is the reason to discount it, not the number.
+  The per-layer decode table settles it: every block is at or below the reference and layer 1 is
+  1.418 against 1.443, so there is no layer to fix (`results/gemma4-decode-layers.md`).
 * **deepseekocr-3b, prefill +16.6% vs oNPU, decode −4.9% vs oNPU.** This row ran at 84.1-85.0 °C;
   the 564.2 ms / 617.6 basis is the 79.5-82.2 °C artefact `dsocr-split-clean2`. At its own band the
   same script read 765 / 776 / 729 ms in an earlier sweep, so 720.2 is 5.9% faster than that basis and
