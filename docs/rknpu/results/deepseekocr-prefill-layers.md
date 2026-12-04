@@ -445,3 +445,23 @@ Reverted. Every mechanism that could be tested inside the block format has now b
 four-row tiling 313.00. The NPU plan was 294 ms per call. The per-core gap of 1.44x has no tested
 mechanism left that does not start from the fp16 format, and the fp16 format's own port needs the
 reference's pool callback rather than the source splitter.
+
+## fp16 with the reference's own pool: the thread fix works, the kernel still loses
+
+The last untried combination was built: `q8_grouped_f16` now calls `rk_run` itself from the generated
+C, with the entry at offset 0 and a part function striding the flat (expert, column-block) job loop by
+four, exactly the reference's `parallel_fn` shape.
+
+| build | ms / 22 calls | scaling |
+| --- | --: | --- |
+| fp16, serial (source splitter skipped it) | 2237.66 | 1x |
+| fp16, self-called pool, 4 groups | **574.63** | 3.9x |
+| shipped int8 `q8_grouped`, splitter on j | **294.80** | 3.9x |
+
+The pool is real and it scales as well as the splitter does. The kernel is still **1.95x slower** than
+the shipped int8 path, and 2.9x slower per GEMM than the reference's 9.07 ms on the same four threads.
+So threading was one of the two missing pieces, and the body's per-core efficiency is the other: this
+transcription of their loop, with our row grouping, reads the weight row set three times per expert
+where their 16-column outer product amortises it.
+
+Reverted. The combination is measured, not assumed, and it loses.
