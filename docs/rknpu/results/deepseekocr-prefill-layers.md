@@ -518,7 +518,20 @@ The reference numbers are medians over every warm occurrence in the run, not one
 "1.63x on down only". The real position is that our expert GEMM is **about 2x slower on gate/up and
 1.68x on down**, roughly 19.4 ms per block and **~194 ms of the 605.3**.
 
-That 194 ms is the addressable gap on this class, and it is the number to work from.
+**The 194 ms does not survive a direct test.** The reference's `rockchip_cpu_expert` was generated
+from its own tree, compiled with `clang -O3 -march=armv8.2-a+dotprod -fPIC -shared`, and timed through
+ctypes in our harness with its own pool address, fp16 weights, 768-pair routing and float activations:
+
+| | 896x1280 (4 threads) | 1280x896 (4 threads) | serial control |
+| --- | --: | --: | --: |
+| reference `rockchip_cpu_expert` | 25.96 ms | 26.27 ms | 102.28 ms |
+| our `q8_grouped` | **13.40 ms** | 14.54 ms | 52.12 ms |
+
+Serial against parallel is 3.94x, so the pool really ran and 25.96 is a four-thread number. Our kernel
+is **1.94x faster than the reference's own function in the same harness on the same data**, so the
+6.66 ms warm medians in its ledger are not a property of this code in this environment. The ~2x gap,
+and the 194 ms derived from it, are a context difference, not a kernel deficit. What those medians
+measure cannot be established from here.
 
 Also worth noting in the same table: our down GEMM is 8 % slower than our own up GEMM (14.54 against
 13.40) for identical MACs, while the reference's down is 34 % *faster* than its up (8.91 against
