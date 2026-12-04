@@ -34,9 +34,37 @@ def kernel_modules() -> dict[str, str]:
   return out
 
 
+WIRING_HELPERS = ("_swiglu_native_module", "_rmsnorm_native_module", "_swiglu2_module", "_gelu_native_module")
+
+
+def check_wiring() -> list[str]:
+  """A wrong kernel path never raises: the helper swallows ImportError and the model runs the generic path.
+  That is invisible except as a few percent of wall time, so it has to be asserted."""
+  import tinygrad.llm.model as M
+  out = []
+  for name in WIRING_HELPERS:
+    fn, supported = getattr(M, name)()
+    if fn is None or supported is None:
+      out.append(f"wiring: {name} returns None - the model is on the generic path")
+      continue
+    mod = getattr(fn, "__module__", "")
+    if not mod.startswith("extra.rockchip.kernels."):
+      out.append(f"wiring: {name} resolved to {mod or '?'}, expected extra.rockchip.kernels.* (dual module object)")
+  return out
+
+
 def main() -> int:
   sys.path.insert(0, str(ROOT))
   sys.path.insert(0, str(ROOT / "extra/rockchip"))
+  if "--selftest" in sys.argv:
+    # The check is only worth having if it fails when a kernel is unreachable. Disable one and require it.
+    import tinygrad.llm.model as M
+    orig = M._gelu_native_module
+    M._gelu_native_module = lambda: (None, None)
+    caught = check_wiring()
+    M._gelu_native_module = orig
+    print(f"selftest: {'PASS - a disabled kernel is caught' if caught else 'FAIL - the check is blind'}")
+    return 0 if caught else 1
   mods = kernel_modules()
   alt = "|".join(sorted(mods, key=len, reverse=True))
   stale = re.compile(rf"extra\.rockchip\.({alt})\b")
@@ -73,6 +101,11 @@ def main() -> int:
   shipped = list((ROOT / "tinygrad").rglob("*.py"))
   ship_dotted = sum(len(re.findall(rf"extra\.rockchip\.kernels\.\w+\.({alt})\b", f.read_text(errors="ignore")))
                     for f in shipped)
+
+  # 4. The wiring check. Every one of these helpers swallows ImportError, so a wrong path makes the model
+  # run the generic path with no error and only a few percent of wall time to show for it. Assert that the
+  # native kernels are actually reachable and that they are the dotted module, not the bare one.
+  failures += check_wiring()
 
   print(f"kernel modules: {len(mods)}   files scanned: {scanned}")
   print(f"spellings: probes/docs bare {bare}, dotted {dotted};  tinygrad/ dotted {ship_dotted}")
