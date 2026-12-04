@@ -377,3 +377,23 @@ rather than to the expert math.
 Reverted. Five expert designs have now been measured against the shipped 294.80 ms: row-scale 761.74
 and 850.85, row-scale with inlined loads 851.13, the NPU plan at 294 ms per call, and this fp16 port
 at 2237.66.
+
+## The per-core gap is 1.44x, not 3x
+
+Forced to one thread, the shipped kernel reads **52.12 ms per call** (1146.62 ms over 22) against
+13.40 on four, a 3.89x scaling, so its split is essentially perfect and threading is not the gap.
+
+The reference's MoE block carries 27.16 ms of expert reductions measured on four threads, so its
+per-core cost is `27.16 x 4 / 3 = 36.2 ms` per GEMM. Against our 52.12 that is **1.44x**, and the
+four-thread numbers agree: 13.40 against 9.07, 1.48x.
+
+| | per GEMM, 4 threads | per GEMM, one core |
+| --- | --: | --: |
+| ours (int8 sdot, per-block scale) | 13.40 | 52.12 |
+| reference (fp16 outer product) | 9.07 | 36.2 |
+| ratio | 1.48x | 1.44x |
+
+This corrects the earlier "3x per-core" statement, which divided the serial fp16 port's 2237.66 ms by
+four without measuring either kernel alone. The real target on this class is 1.44x, worth about
+12.4 ms per MoE block, or **~124 ms of the 605.3** if it were closed completely. The reference's
+remaining block advantage is in its elementwise share, not only the GEMM.
