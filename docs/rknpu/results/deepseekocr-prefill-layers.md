@@ -74,6 +74,28 @@ average each, and intervals 0 and 1 at 14.21 and 8.26 are well inside it. Ours t
 the reference's measured **564.2 ms** at 79.5-82.2 °C and its published **617.6 ms**, so the row is
 7.3 % behind the reference's best and 2.0 % ahead of its published cell, our run at 77.6 °C.
 
+## The CPU GEMM was attacked and is at its structure's ceiling
+
+Two experiments, both measured in model:
+
+| attempt | before | after |
+| --- | --: | --: |
+| hoist the four scale broadcasts out of the 12-row loop | 297.14 ms (22 calls) | 294.80 ms |
+| whole wall under that change | 605.6 ms | 601.9 ms |
+
+0.8 %, inside the run-to-run spread, and reverted: the compiler had already hoisted the `vdupq`, so
+the change removed nothing. The result that matters is why: `thread_split` reports
+`transforms applied: {'q8_grouped': 4}`, so the expert GEMM is already split across the four A76
+cores, and its instruction mix is 2 `sdot` + 1 `vcvt` + 1 `vfma` per block because each Q8 block
+carries its own scale. That caps the structure at half of SDOT peak. Measured 65 G MAC/s against a
+144 G MAC/s ceiling is **90 % of it**. Beating 13.5 ms per call needs a numerics-changing
+requantisation (one scale per row instead of per block), not blocking or threading, and that owes a
+relative-RMS gate.
+
+The reference's own CPU-prefill cohort was checked for a transferable idea and does not provide one:
+its `r6` candidate beat its control (1202 → 1134 ms, −5.7 %) but both sit far above the published
+617.6 ms cell, so they are a different epoch.
+
 ## Where the 457 ms sits, and why tuning cannot close it
 
 The expert GEMM runs at 65 G MAC/s (29 G MAC in 457 ms). The kernel is not naive: it uses `sdot` with
