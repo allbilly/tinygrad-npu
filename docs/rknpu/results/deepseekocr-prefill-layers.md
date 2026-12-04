@@ -506,17 +506,19 @@ each prefill program's bindings, and the two shapes that matter carry:
 exactly what our `q8_grouped` calls compute. The work is identical, so the comparison is like-for-like
 at the GEMM level and the block window was simply cutting across calls.
 
-| GEMM | ours (ms, 4 threads) | reference (ms) | ratio |
+| GEMM | ours (ms, 4 threads) | reference, warm (ms) | ratio |
 | --- | --: | --: | --: |
-| gate + up, each | 13.40 | 13.46 | **1.00x** |
-| down | **14.54** | **8.91** | **1.63x** |
-| three GEMMs per block | 41.34 | 35.83 | 1.15x |
+| gate + up, each | 13.40 | **6.66** (n=132) | **2.01x** |
+| down | 14.54 | **8.65** (n=66) | **1.68x** |
+| three GEMMs per block | 41.34 | 21.97 | 1.88x |
 
-So the expert GEMM is at parity for two of the three calls, and the whole gap on this class is the
-**down projection**, worth 5.6 ms per block and about 62 ms of the 605.3. The block totals of 52.2
-against 32.6 were not comparable: the reference's 32.6 ms window contains only 22.4 ms of the 35.8 ms
-of expert work, because the interval boundary at its attention call falls between the gate and up
-calls.
+The reference numbers are medians over every warm occurrence in the run, not one block window. The
+13.46 / 8.91 pair this table carried before came from the **compile phase**, where the same calls read
+210.9 and 274.1 ms; mixing those with warm calls produced a false "parity on gate/up" and a false
+"1.63x on down only". The real position is that our expert GEMM is **about 2x slower on gate/up and
+1.68x on down**, roughly 19.4 ms per block and **~194 ms of the 605.3**.
+
+That 194 ms is the addressable gap on this class, and it is the number to work from.
 
 Also worth noting in the same table: our down GEMM is 8 % slower than our own up GEMM (14.54 against
 13.40) for identical MACs, while the reference's down is 34 % *faster* than its up (8.91 against
