@@ -37,8 +37,8 @@ Its sweep row and a retry both died with exit 137 (SIGKILL) after eleven checkpo
 page cache. The 54.6 s "prefill" in that log is **warmup 2, the capture trial**, not a steady-state
 forward: `bench_llm.trial` times every warmup through the same path, and on capture the graph is
 traced and all 249 linears are lowered and compiled. The steady state is **1197.1 ms** from
-`probe_prefill_sites` on the same tree, which matches its 1213 ms baseline. There is no 45x prefill
-regression in this row.
+`probe_prefill_sites` on the same tree; the row's 3+3 TTFT on that tree is 1213 ms, and the two
+instruments are not interchangeable. There is no 45x prefill regression in this row.
 
 What fails is everything after capture. The boot that ended with the crash logged nine
 `RKNPU: soft reset, num: 6` and **no OOM-killer line**, so the reset's cause is not established.
@@ -129,13 +129,13 @@ ABBA harnesses did: `Tensor(ids).reshape(1, 128)` is never realized, so `_prepar
 realizes a 512-byte tensor inside every forward at 21-22 ms (`M619`, `M620`). It is now realized at
 setup, like the other two.
 
-On the row's own instrument that is the difference between the measured 456.8 ms and roughly 435,
-which is below the reference's 437.36. The same 22 ms sits in every other row of this table, so
-their numbers improve by a similar amount once the sweep is re-run, and rows before and after this
-change are not comparable.
+With that, the gemma4 row was verified at **426.39 ms** (426.4 / 425.9 / 426.5, spread 0.1%) on
+pinned clocks with zero domain drift, in `verify437-gemma4/report.json`: **10.97 ms ahead** of the
+437.36 wall and 52.7 ms ahead of the published 479.08 cell. The same 22 ms sat in every other row of
+this table, so rows measured before the change and rows measured after it are not comparable.
 
-Verification is blocked: the reboot left DDR at 528 MHz and every CPU on `ondemand`, and
-`prepare_clocks_rk3588.sh` needs root. Re-pin, then re-run the gemma4 row and confirm.
+The twelve-row sweep now running is the first table where all twelve share one harness, one clock
+state and one tree, and the first one that includes qwen35-4b.
 
 ## Against the published columns, not just against our baselines
 

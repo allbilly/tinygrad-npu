@@ -1,9 +1,9 @@
 # RK3588 parity with the published oNPU cells
 
-Two rows in `extra/rockchip/pinned_table.py` miss a published median: **Gemma4-E2B** and
-**TinyLlama-1.1B**. The recent handoff also identified **DeepSeekOCR-3B** as a current-tree
-correctness blocker. Keep it on a separate recovery track. Its old passing report is evidence
-for a working configuration, not a certificate for the current path.
+Gemma4-E2B is now ahead of its published cell on both metrics. **TinyLlama-1.1B** is ahead on
+prefill and 1.1 % behind on decode. **DeepSeekOCR-3B** stays on a separate recovery track: it is a
+current-tree correctness question, and its old passing report is evidence for a working
+configuration, not a certificate for the current path.
 
 | Row         | Selected TTFT → published (ms) | Selected decode → published (tok/s) | Local report under `results/`      |
 | ----------- | -----------------------------: | ----------------------------------: | ---------------------------------- |
@@ -33,6 +33,7 @@ for Gemma4 prefill against the published cell, and **0.404 ms/token** for TinyLl
 | FFN pack | wide pack on all 20 wide blocks (15-34), bitwise; [measured](results/timing-by-layer.md#wide-ffn-pack) block by block. |
 | packed token embedding | `EMBED_PACKED`; the graph gather plus its 65536-row reduce replaced by one packed Q8 gather, −3.40 ms on the prologue interval, bitwise. |
 | harness | the lazy prompt tensor was realized inside every forward at 21-22 ms (`M619`, `M620`); fixed in `bench_llm`, `ab_fused_host` and `probe_prefill_sites`. |
+| host staging after packing | `Allocator.free` cached every host storage that packing read, and `HostAllocator._free` never closed the mapping, so qwen35-4b held 4249 MiB of dead loader buffers: **9759 → 5508 MiB** resident, bitwise `36d21772fbda7ad5`. Every row stages lower, so the twelve-row table is re-measured on this tree. |
 | phase-3 variants | per-group 6.5 / rendered 5.896 / wide 5.243 ns-element, all below the recalibrated rate gate |
 Gemma4 decode also needs verification: its control used only four generated tokens. The live
 Gemma4 API result (461.720 ms, 11.088 tok/s, `results/onpu-gemma4-live/summary.txt`) is useful

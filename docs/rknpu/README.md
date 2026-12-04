@@ -7,7 +7,8 @@ Code is in `extra/rockchip/` (NPU Linear, CPU kernels) and `tinygrad/runtime/ops
 
 | | |
 | --- | --- |
-| prefill, Qwen3.5-4B, 3 warm-ups + 3 measured | **1,198.87 ms** median (replicated at 1,193.30) |
+| prefill, Qwen3.5-4B, last certified row (3 warm-ups + 3 measured) | **1,198.87 ms** median (replicated at 1,193.30); measured on the tree before the staging-memory fix, re-measurement in flight |
+| host staging, Qwen3.5-4B, after packing | **9759 → 5508 MiB** (`Allocator.free_cache` at the end of `prepare_linears`, and `HostAllocator._free` closes the mapping); bitwise `36d21772fbda7ad5` |
 | prefill proxy, `128000 / ttft` | 106.79 tok/s |
 | decode, matched 2+5, 7 decode steps (the reference's protocol) | **151.789 ms/token** median (6.5881 tok/s; best trial 151.57); reference **153.451** — **we are 1.66 ms faster** |
 | decode, 3+3, 64 tokens (oracle prompt) | **151.91 ms/token** median; reference 157.344 |
