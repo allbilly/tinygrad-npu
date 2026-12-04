@@ -31,7 +31,7 @@ at the same 84.1-85.0 °C, so the same-protocol comparison is **765 → 691, 9.7
 +22.5% is the 79 °C baseline against an 85 °C run. Clock drift is zero on all three domains in
 both.
 
-## qwen35-4b could not be measured
+## qwen35-4b: the row that could not be measured
 
 Its sweep row and a retry both died with exit 137 (SIGKILL) after eleven checkpoints had filled the
 page cache. The 54.6 s "prefill" in that log is **warmup 2, the capture trial**, not a steady-state
@@ -85,33 +85,42 @@ Two defects combined, and either alone is harmless:
 
 The fix is one line in each place: `HostAllocator._free` closes `storage.meta` when it is an `mmap`,
 and `prepare_linears` calls `Device["CPU"].allocator.free_cache()` after the walk. Measured on this
-row: **9759 -> 5508 MiB**. It is not the loader rewrite (`--file-backed-cpu-weights` plus deferred
-weight realisation) that the reference uses; it is removing the copies that were never released.
+row: **9759 -> 5508 MiB** (`staged-fixed.log`; `who-holds-fixed.log` reads 5509 after an explicit
+`free_cache`, so the two instruments differ by 1 MiB). The fall is 4251 MiB against the 4249 MiB the
+CPU cache held; the remaining 2 MiB is other buffers that also died. It is not the loader rewrite
+(`--file-backed-cpu-weights` plus deferred weight realisation) that the reference uses; it is removing
+the copies that were never released.
 
 What it buys: the forward now starts from 5.5 GiB resident instead of 9.7, so the row no longer needs
 a freshly booted board. Freeing once at the end of packing leaves the packing peak unchanged, so a
 board whose page cache is full can still evict during load; only the steady state moved.
 
 Numerics are unchanged: `logits_hash.py` returns `36d21772fbda7ad5` on this checkpoint with the fix
-and with it stashed, so the change is bitwise. The row itself is still unmeasured on the fixed tree.
+and with it stashed, so the change is bitwise.
 
-The board rebooted during that gate, which resets DDR to 528 MHz and every CPU to `ondemand`; the
-row and the eleven-row sweep must wait for `prepare_clocks_rk3588.sh` to be run as root, and their
-numbers are not valid before that.
+The row now measures. On the fixed tree, with the clocks pinned, it completed three trials at
+**1200.32 / 1200.01 / 1200.99 ms** (median 1200.32, spread 1.0 ms) and **6.749 tok/s**, load 78.1 s,
+whole row 174.5 s (`regress-qwen35-4b/report.json`, 265 prefill submits, 193 decode submits/token,
+prefill device 428.6 ms). One NPU soft reset was flagged during the row and it completed anyway. That
+is faster than its 1213 ms baseline and ahead of both published engines: 1263.09 ms / 6.48 tok/s
+(oNPU) and 2068.88 ms / 6.22 tok/s (RKLLM).
 
 The reset evidence, from the persistent journal (`/var/log/journal`, 21 MB retained):
 
 | boot | `RKNPU: soft reset, num: 6` |
 | --- | --: |
 | previous (archived) | 9 |
-| this one, since 08:06:39 | 1, at 08:11:00 |
+| this one, since 08:06:39 | 8 by 08:28 (first at 08:11:00) |
 
-The one on this boot landed during the baseline-arm `logits_hash.py` run — the arm *without* the
+The first on this boot landed during the baseline-arm `logits_hash.py` run — the arm *without* the
 memory fix — and that run still completed and printed its digest. So a soft reset does not by itself
-kill a row, and a row completing does not prove it had no reset. Boot boundaries need care here: the
-RTC read 07:17:05 at a boot that actually happened at 08:06:39 (49 minutes behind, corrected by NTP),
-and the boot between the archived one and this one is absent from the journal, so the crash moment
-itself has no kernel log.
+kill a row, and a row completing does not prove it had no reset. The count grows while the board runs,
+so it is only meaningful with a cut-off time.
+
+Boot boundaries need care here: the RTC read 07:17:05 at a boot that actually happened at 08:06:39
+(49 minutes behind, corrected by NTP). Archived journal files for earlier boots do exist under
+`/var/log/journal`, but `journalctl --list-boots` indexes only two of them, and the crash moment was
+not in the indexed set.
 
 ## What the changes should and should not touch
 

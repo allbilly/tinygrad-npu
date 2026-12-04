@@ -98,8 +98,9 @@ The prompt is the fixture's own text, saved as `results/ref-gemma4-body/prompt12
 
 ### Gemma4-E2B: decision plan for 437.36 ms
 
-The certified median is **504.24 ms** (`results/gemma4-cert2/report.json`, 128/63/context 512,
-71.2-73.9 C). The historical `gemma4-pv8` cell was **513.87 ms** (`results/gemma4-pv8/report.json`,
+The median when this section was written was **504.24 ms** (`results/gemma4-cert2/report.json`,
+128/63/context 512, 71.2-73.9 C); the certified cell is now **426.39 ms**, from the status table at
+the top of this file, and 504.24 / 513.87 / 517.25 are the epoch this plan planned against. The historical `gemma4-pv8` cell was **513.87 ms** (`results/gemma4-pv8/report.json`,
 3 warm-ups + 3 measured, 73.9–77.6 °C). A re-certification of the shipped tree after this session's
 edits (`results/gemma4-recheck`, same argv) reads **517.25 ms / 237.90 ms device**, 297 submits and
 1302 tasks, 70.2–73.9 °C, spreads 0.7 ms:
