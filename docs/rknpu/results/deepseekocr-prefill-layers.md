@@ -541,3 +541,22 @@ up/down asymmetry have each survived every structural hypothesis that can be tes
 loop order, accumulator residency, row tiling, weight format, threading via the splitter and via the
 reference's pool, and now prefetch distance. What remains is a per-instruction question, and this host
 has no cycle counters available without root (`perf` absent, `perf_event_paranoid=2`).
+
+## Row alignment is not the down-shape asymmetry
+
+The down GEMM's weight row is 28 x 34 = 952 bytes, which is 8 mod 16, while the up GEMM's is
+40 x 34 = 1360, which is 0 mod 16. Padding the prefill rows to 960 bytes (the up is already aligned, so
+unchanged) tested that directly:
+
+| build | up GEMM | down GEMM |
+| --- | --: | --: |
+| compact rows (shipped) | **294.80 ms** | **159.80 ms** |
+| padded to 16-byte rows | 303.83 ms | 177.44 ms |
+
+The down GEMM is 11 % worse padded and the up GEMM, whose stride did not change, read 303.83 against
+294.80, which is the run-to-run band. Reverted.
+
+Every structural hypothesis for the down GEMM's 1.63x has now been measured and excluded: loop order,
+accumulator residency, four-row tiling, weight format, threading through the splitter and through the
+reference's pool, the verbatim transcription, prefetch distance, and row alignment. What is left needs
+per-instruction attribution the harness cannot give without cycle counters.
