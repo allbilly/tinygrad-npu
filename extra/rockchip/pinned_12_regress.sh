@@ -36,6 +36,9 @@ say "clocks: cpu6=$gov6 ddr=$ddr npu_min=$npu_min"
 # (measured: Gemma4 11.36 tok/s at 68-71 C vs 10.98 at 78-81 C). The board cools from 84 C to 64 C in
 # about five minutes when idle, so waiting costs little and removes the drift instead of recording it.
 T_START=${T_START:-65}
+# Every measured trial waits for this ceiling, so the run's own heat cannot walk the band upward inside
+# the run. Reproduced cause: qwen35-4b 1212.9 / 1251.7 / 1402.4 at 79.5 -> 83.2 C (15.6% spread).
+COOL_TO=${COOL_TO:-78}
 T_MIN=${T_MIN:-58}
 
 # A soft reset is the driver timing out a submit. Counting it before and after a row turns a wedged
@@ -83,7 +86,7 @@ run() { # name ckpt [extra args...]
   say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
-    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 "$@" 2>&1 \
+    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" 2>&1 \
     | grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" | tail -2 | tee -a "$LOG"
   local r1; r1=$(resets)
   if [ "$r1" -gt "$r0" ]; then
@@ -126,7 +129,9 @@ drop_caches
 DEV=CPU timeout 1800 .venv/bin/python -u docs/rknpu/results/dsocr-npu/bench_dsocr_npu.py \
   --q8-experts --ckpt "$CK/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
   --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
-  --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 2>&1 \
-  | grep -E "median ttft|Bad address|Error" | tail -2 | tee -a "$LOG"
+  --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" \
+  > "$OUT/$PREFIX-deepseekocr-3b.log" 2>&1
+# The row failed once with its error swallowed by a `grep` in the pipe, leaving no report and no reason.
+tail -3 "$OUT/$PREFIX-deepseekocr-3b.log" | tee -a "$LOG"
 
 say "done $(date -u +%H:%M:%S)"

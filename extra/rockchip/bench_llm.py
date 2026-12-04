@@ -127,6 +127,11 @@ def main(*, replay_installed: bool = False) -> int:
     parser.add_argument("--expect-submits", type=int, default=None,
                         help="decode submits per token for this route. Default: the frozen control (259). "
                              "A fused route must pass its own count (e.g. 203) or the run is invalid.")
+    parser.add_argument("--cool-to", type=float, metavar="MAX_C",
+                        help="block until the board is at or below MAX_C before every measured trial. A run's "
+                             "own load walks the band upward without it, and the last trial pays: measured "
+                             "qwen35-4b 1212.9 / 1251.7 / 1402.4 at 79.5 -> 83.2 C, a 15.6% spread that is the "
+                             "board, not the model")
     parser.add_argument("--thermal-band", nargs=2, type=float, metavar=("MIN_C", "MAX_C"),
                         help="predeclared timed band from the pilot, required for non-pilot oracle runs")
     parser.add_argument("--null-rounds", type=int, default=0, help="run this many full ABBA rounds with identical arms")
@@ -556,6 +561,7 @@ def main(*, replay_installed: bool = False) -> int:
                              "decode_per_token": round(t["decode_submits_per_token"], 2),
                              "decode_tasks_per_token": round(t["decode_tasks_per_token"], 2),
                              "decode_npu_ms_per_token": round(t["decode_npu_ms_per_token"], 1)} for t in trials],
+            "cool_to_c": args.cool_to,
             "clocks_start": clocks_start,
             # Which core class the host half ran on: A55 (0-3) costs 66 ms/token more than A76
             # (4-7) with identical NPU work, so a report without this cannot be compared.
@@ -572,8 +578,17 @@ def main(*, replay_installed: bool = False) -> int:
         (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         return report
 
+    def wait_cool(max_c: float) -> None:
+        """Hold the measured trials in one thermal state. Passive cooling only: no load, no fan control."""
+        t = float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+        while t > max_c:
+            print(f"  cooling to {max_c:.0f}C (now {t:.1f}C)", flush=True)
+            time.sleep(5)
+            t = float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+
     trials: list[dict] = []
     for _ in range(args.runs):
+        if args.cool_to is not None: wait_cool(args.cool_to)
         trials.append(trial(f"trial {len(trials)+1}/{args.runs}"))
         report = write_report(trials, clocks())
         print(f"  wrote report: {len(trials)}/{args.runs} trials, "
