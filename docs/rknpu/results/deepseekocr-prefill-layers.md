@@ -298,3 +298,38 @@ at **31.7-32.6 ms where ours run at 50.4-53.8**, so its expert GEMM is about 1.6
 the same model and the same board. 90 % of our own ceiling and 1.6x behind another implementation
 cannot both be the last word, and the measured comparison is the one that counts. The target for this
 row is therefore 1.6x on the expert GEMM, not a few percent.
+
+## The reference's expert GEMM, read and costed
+
+`tinygrad/llm/kernels/rockchip_experts.py` in the probe copy, `rockchip_cpu_expert`:
+
+```c
+tile = prefill_rows                                  /* 4 or 6 activation rows per weight load */
+M4 w = convertvector(*(const H4*)(base + k*16 + v*4))  /* fp16 weights, 16 columns per step */
+a[r][v] += broadcast(x[r][k]) * w[v]                 /* outer product, no dequantisation */
+for (block = group; block < columns/16; block += groups)  /* 4 threads split by COLUMN block */
+```
+
+Its ledger confirms the consequence: the reference's DSOCR prefill is **entirely CPU** (6666 calls,
+not one NPU submit; `RockchipMatmul.__call__` was hooked and never fired), and its MoE block is
+32.6 ms, of which the expert reductions are 27.2 ms.
+
+Two mechanisms give it the 1.6x, and neither is a tiling tweak:
+
+| | ours (Q8) | reference (fp16) |
+| --- | --: | --: |
+| weight bytes per matrix | 78.0 MB | 146.8 MB |
+| three matrices x 11 layers | **2.51 GB** | **4.73 GB** |
+| per-block conversion | int32 -> float per 32-element block | none, weights are already float |
+| rows per weight load | 12 | 4 or 6 |
+| thread split | by expert, which routing makes uneven | by output column block, even |
+
+The int8 path cannot adopt it: the per-block scale is the format, and the conversion is what the
+reference does not pay. Porting means repacking 4.73 GB of fp16 expert weights (up from 2.51 GB),
+feeding float activations instead of the quantised codes, and a new kernel with the outer-product
+structure and the column split. That is a format change with its own numerics gate, not a patch to
+`q8_grouped`, and it has not been implemented.
+
+What is established: the target is real (32.6 against 52.2 ms per MoE block on the same board), it is
+CPU-side, and the mechanism is those two things. What is not established: that the 4.73 GB fits
+alongside the rest of this row, which needs a memory check before any of it is built.
