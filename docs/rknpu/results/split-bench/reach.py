@@ -50,7 +50,7 @@ RC.MAX_CALLS_PER_SEG = 1
 RC.REPLAY_SOURCE_OUT = None
 RC.install()
 import importlib
-AN = importlib.import_module("extra.rockchip.attn_native"); sys.modules["attn_native"] = AN
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native"); sys.modules["attn_native"] = AN
 from kernels.npu import npu_linear as NL
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer

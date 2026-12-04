@@ -6,7 +6,7 @@ capacity, not with the query row count. That is a different shape from the eleme
 whose split was refuted, so it is measured on its own.
 
 Trap this script exists to avoid: `import attn_native` (extra/rockchip on sys.path) and
-`extra.rockchip.attn_native` (what `model.py` imports) are DIFFERENT module objects with separate
+`extra.rockchip.kernels.cpu.attn_native` (what `model.py` imports) are DIFFERENT module objects with separate
 `_PROGRAM` and `SPLIT_DECODE`. Toggling the wrong one compares a configuration with itself. This
 script toggles the module the model actually holds and asserts it.
 
@@ -19,11 +19,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import decode_measure as dm
 
-# Make both import paths resolve to ONE object. `model.py` tries `extra.rockchip.attn_native`
+# Make both import paths resolve to ONE object. `model.py` tries `extra.rockchip.kernels.cpu.attn_native`
 # and falls back to `attn_native`; whichever it picks must be the module this script toggles.
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT))
-AN = importlib.import_module("extra.rockchip.attn_native")
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")
 sys.modules["attn_native"] = AN
 MEM_MIN_GBS = 15.0   # same threshold as dump_decode_kernels.py FAST_MEM_GBS
 ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 5

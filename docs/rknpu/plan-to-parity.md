@@ -398,7 +398,7 @@ tree** (26.7479 -> 27.11 median of the four warm runs), and that is paired-gated
 What produced it: `attn_native.V_HOIST` and `attn_native.SOFTMAX_VEC`, both **bitwise** and both
 recorded as "FLAT" earlier in the project. Both verdicts were void: `ab_vhoist.py`,
 `ab_softmax.py` and `run_host_arm.py` toggle the bare-name `attn_native`, while `model.py` imports
-`extra.rockchip.attn_native` - a different module object - so the arms never fired and each
+`extra.rockchip.kernels.cpu.attn_native` - a different module object - so the arms never fired and each
 comparison was a configuration against itself (M518). `ab_attn_decode.py` documents exactly this
 trap; the three scripts never applied it.
 

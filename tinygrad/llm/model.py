@@ -49,7 +49,7 @@ def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|
 
 def _swiglu_native_module():
   try:
-    from extra.rockchip.swiglu_native import gated, supported
+    from extra.rockchip.kernels.cpu.swiglu_native import gated, supported
   except ImportError:
     try:
       from kernels.cpu.swiglu_native import gated, supported
@@ -73,7 +73,7 @@ def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
 
 def _rmsnorm_native_module():
   try:
-    from extra.rockchip.rmsnorm_native import norm, supported
+    from extra.rockchip.kernels.cpu.rmsnorm_native import norm, supported
   except ImportError:
     try:
       from kernels.cpu.rmsnorm_native import norm, supported
@@ -92,7 +92,7 @@ def _rms_apply(norm, x):
 
 def _swiglu2_module():
   try:
-    from extra.rockchip.swiglu_native import gated2, supported2
+    from extra.rockchip.kernels.cpu.swiglu_native import gated2, supported2
   except ImportError:
     try:
       from kernels.cpu.swiglu_native import gated2, supported2
@@ -126,7 +126,7 @@ def _swiglu_gated(gateup:Tensor, half:int) -> Tensor:
 
 def _gelu_native_module():
   try:
-    from extra.rockchip.gelu_native import gated, supported
+    from extra.rockchip.kernels.cpu.gelu_native import gated, supported
   except ImportError:
     try:
       from kernels.cpu.gelu_native import gated, supported
@@ -880,7 +880,7 @@ class TransformerBlock(FFNBlock):
     if (ATTN_KERNEL and idx_mask is None and not hasattr(self, 'attn_sinks') and len(start_pos) == 1
         and (self.config.sliding_window == 0 or self.config.sliding_window >= assigned_kv.shape[3])):
       try:
-        from extra.rockchip.attn_native import attention as _attn_kernel, supported as _attn_ok
+        from extra.rockchip.kernels.cpu.attn_native import attention as _attn_kernel, supported as _attn_ok
       except ImportError:
         try:
           from kernels.cpu.attn_native import attention as _attn_kernel, supported as _attn_ok
@@ -1275,7 +1275,7 @@ class GatedDeltaNetBlock(FFNBlock):
             gated_delta_scan = None
         if GDN_SCAN_SIMD:
           try:
-            from extra.rockchip.scan_native import gated_delta_scan_simd
+            from extra.rockchip.kernels.cpu.scan_native import gated_delta_scan_simd
             gated_delta_scan = gated_delta_scan_simd
           except ImportError:
             try:
@@ -1424,7 +1424,7 @@ class Transformer:
     if GREEDY_SAMPLING:
       if ARGMAX_KERNEL:
         try:
-          from extra.rockchip.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
+          from extra.rockchip.kernels.cpu.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
         except ImportError:
           try:
             from kernels.cpu.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
@@ -1633,7 +1633,7 @@ class Transformer:
       # `extra.` package (same reason attn_native has both). A bare except here silently disabled
       # the whole path once, so only ImportError is caught.
       try:
-        from extra.rockchip.embedding_native import PackedQ8Embedding
+        from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding
       except ImportError:
         try:
           from kernels.cpu.embedding_native import PackedQ8Embedding

@@ -2376,7 +2376,7 @@ class NPULinear:
             from kernels.cpu.logits_native import argmax_tiles, supported as _ok
         except ImportError:
             try:
-                from extra.rockchip.logits_native import argmax_tiles, _ok
+                from extra.rockchip.kernels.cpu.logits_native import argmax_tiles, _ok
             except ImportError:
                 return None
         dense = x.reshape(-1, x.shape[-1]).contiguous()

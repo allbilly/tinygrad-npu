@@ -18,7 +18,7 @@ import decode_measure as dm
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
 import importlib
-AN = importlib.import_module("extra.rockchip.attn_native")
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")
 sys.modules["attn_native"] = AN
 SHIPPED = AN.attention
 

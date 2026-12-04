@@ -2,7 +2,7 @@
 
 Harness: `extra/rockchip/ab_tiny_decode.py` (in-process, A,B,B,A, per-arm temperature, drops a pair
 whose CPU calibration, memory throughput or boundary temperature moved). It imports
-`extra.rockchip.attn_native` - the object `model.py` holds - aliases the bare name to it, and refuses
+`extra.rockchip.kernels.cpu.attn_native` - the object `model.py` holds - aliases the bare name to it, and refuses
 to time an arm unless the generated attention source differs between the arms and the logits are
 bitwise equal over 4 rows (prefill + 3 decode).
 

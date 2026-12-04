@@ -29,7 +29,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 import decode_measure as dm
 
-AN = importlib.import_module("extra.rockchip.attn_native")
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")
 sys.modules["attn_native"] = AN
 REF = HERE.parents[1] / "docs/rknpu/results/fp16kv/attn_fp32_ref.c"
 MEM_MIN_GBS = 15.0   # same threshold as dump_decode_kernels.py FAST_MEM_GBS

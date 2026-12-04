@@ -28,11 +28,11 @@ from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
 from kernels.npu import npu_linear as NL  # noqa: E402
-# `model.py` imports `extra.rockchip.attn_native`; the bare name is a DIFFERENT module object, so
+# `model.py` imports `extra.rockchip.kernels.cpu.attn_native`; the bare name is a DIFFERENT module object, so
 # toggling it left the arm unfired and made this script's A/B a configuration against itself (M518).
 # Use the object the model holds, and give the bare name the same object.
 import importlib  # noqa: E402
-AN = importlib.import_module("extra.rockchip.attn_native")  # noqa: E402
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")  # noqa: E402
 sys.modules["attn_native"] = AN
 
 CKPT = sys.argv[1]

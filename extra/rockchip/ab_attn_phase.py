@@ -10,7 +10,7 @@ sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip"); sys.path.insert
 import thread_split as TS; TS.install()
 from tinygrad.llm.kernels import replay_c as RC; RC.install()
 import importlib
-AN = importlib.import_module("extra.rockchip.attn_native"); sys.modules["attn_native"] = AN
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native"); sys.modules["attn_native"] = AN
 phase = sys.argv[1]
 if phase != "none": AN.ATTN8_PHASE = phase
 TRIALS = int(sys.argv[2]) if len(sys.argv) > 2 else 3

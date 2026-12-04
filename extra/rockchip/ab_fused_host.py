@@ -33,7 +33,7 @@ from collections.abc import Iterable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parents[1]))   # the repo root, so `extra.rockchip.attn_native` is the package module
+sys.path.insert(0, str(HERE.parents[1]))   # the repo root, so `extra.rockchip.kernels.cpu.attn_native` is the package module
 
 import thread_split  # noqa: E402
 thread_split.install()
@@ -55,11 +55,11 @@ from tinygrad import Device, Tensor, TinyJit  # noqa: E402
 from tinygrad.uop.ops import Ops  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from kernels.npu import npu_linear as NL  # noqa: E402
-# The *package* module object: model.py holds `extra.rockchip.attn_native`, and a bare
+# The *package* module object: model.py holds `extra.rockchip.kernels.cpu.attn_native`, and a bare
 # `import attn_native` is a different module object, so toggling it does nothing (M518).
 import importlib  # noqa: E402
-AN = importlib.import_module("extra.rockchip.attn_native")
-RN = importlib.import_module("extra.rockchip.rmsnorm_native")
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")
+RN = importlib.import_module("extra.rockchip.kernels.cpu.rmsnorm_native")
 from kernels.cpu import ffn_pack_native as FP  # noqa: E402
 import tinygrad.llm.gemma4 as _G4  # noqa: E402
 
@@ -76,7 +76,7 @@ def _RC_SEG() -> int:
 def _PLE_CALLS() -> int:
   """Packed side-gather calls, read from whichever module object the model imported."""
   import sys
-  for name in ("extra.rockchip.embedding_native", "embedding_native"):
+  for name in ("extra.rockchip.kernels.cpu.embedding_native", "embedding_native"):
     mod = sys.modules.get(name)
     if mod is not None:
       return getattr(getattr(mod, "PackedQ8Embedding", None), "CALLS", 0)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """In-process ABBA for one decode-only arm on TinyLlama, with the module-identity trap fixed.
 
-Why this exists. `model.py` imports `extra.rockchip.attn_native`; `ab_vhoist.py`, `ab_softmax.py`
+Why this exists. `model.py` imports `extra.rockchip.kernels.cpu.attn_native`; `ab_vhoist.py`, `ab_softmax.py`
 and `run_host_arm.py` toggle the bare-name module `attn_native`, which is a DIFFERENT object. Their
 arms therefore never fired, and the "V hoist FLAT" / "softmax vec FLAT" verdicts they produced are
 void (M518). This harness imports the module the model actually holds, aliases the bare name to it,
@@ -29,7 +29,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
 
 import decode_measure as dm  # noqa: E402  pins the A76 cluster at import
-AN = importlib.import_module("extra.rockchip.attn_native")
+AN = importlib.import_module("extra.rockchip.kernels.cpu.attn_native")
 sys.modules["attn_native"] = AN     # one object under both names, before anything imports the bare name
 
 import thread_split  # noqa: E402

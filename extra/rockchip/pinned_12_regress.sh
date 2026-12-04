@@ -30,6 +30,10 @@ npu_min=$(cat /sys/class/devfreq/fdab0000.npu/min_freq)
 say "clocks: cpu6=$gov6 ddr=$ddr npu_min=$npu_min"
 [ "$gov6" = performance ] && [ "$ddr" = 2112000000 ] && [ "$npu_min" = 1000000000 ] || {
   say "REFUSING: clocks are not pinned"; exit 2; }
+# Full state check, not just clocks: a reboot also clears the submit lock, orphans and the page cache,
+# and one of those is a plausible cause of the reboot that killed this sweep in its first row.
+"$(dirname "$0")/preflight_rk3588.sh" "${MIN_FREE_MB:-4096}" | tee -a "$LOG" || {
+  say "REFUSING: preflight failed"; exit 2; }
 
 # Every row must start from the same state, and there are two state variables that move the number:
 # the page cache (measured: DSOCR prefill_npu 27.2 -> 84.1 ms on the same argv) and temperature
@@ -79,15 +83,25 @@ run() { # name ckpt [extra args...]
     say "=== $name SKIP (3 trials)"; return
   fi
   [ -f "$ck" ] || { say "=== $name MISSING CHECKPOINT $ck"; return; }
+  local need=${MIN_FREE_MB:-4096}
+  local free_mb; free_mb=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+  if [ "$free_mb" -lt "$need" ]; then
+    say "=== $name ABORT: MemAvailable ${free_mb} MB < ${need} MB (page cache is not droppable here)"
+    exit 4
+  fi
+  say "  mem: ${free_mb} MB available (need ${need})"
   wait_cool
   warm_board
   local r0; r0=$(resets)
   drop_caches
   say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
+  # Full per-row log, not a grep in the pipe. The 4B row rebooted the board once and left no trace of
+  # how far it got, because a buffering grep kept every line in memory until the process exited.
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
-    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" 2>&1 \
-    | grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" | tail -2 | tee -a "$LOG"
+    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" \
+    > "$OUT/$PREFIX-$name.log" 2>&1
+  grep -E "median ttft|Bad address|Error|TypeError|UnboundLocal" "$OUT/$PREFIX-$name.log" | tail -2 | tee -a "$LOG"
   local r1; r1=$(resets)
   if [ "$r1" -gt "$r0" ]; then
     # A reset that still finishes three trials is a recovered device, not a wedged row: measured
@@ -109,7 +123,7 @@ run() { # name ckpt [extra args...]
 # of dead staging buffers, so it stages at 5508 MiB and completes: 1200.32 ms / 6.749 tok/s in three
 # trials with one flagged reset (M621, M624). The 54.6 s "prefill" the old comment quoted is warmup 2,
 # the capture trial, not steady state.
-run qwen35-4b $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
+MIN_FREE_MB=9216 run qwen35-4b $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
 run qwen35-08b  $CK/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf
 run qwen35-2b   $CK/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf
 run qwen25-15b  $CK/Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf

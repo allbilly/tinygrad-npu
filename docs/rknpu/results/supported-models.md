@@ -2555,7 +2555,7 @@ Gemma4 is now **1.10x off on decode** (was 1.28x) and **2.32x off on prefill** (
 content-gated like the colliding decode entry, and takes prefill to **1093.12 ms**.
 
 **Then the fused attention replaced the four reductions outright.** The earlier rejection of
-`attn_native` was wrong twice: the hook's `from extra.rockchip.attn_native import ...` raised
+`attn_native` was wrong twice: the hook's `from extra.rockchip.kernels.cpu.attn_native import ...` raised
 ImportError and was swallowed as `return None` (so the kernel never ran), and the "2.8x slower" number
 came from a single trial with one warm-up that included compilation. With the import fixed (both forms,
 as the base block does) and a 3+3:
@@ -3824,9 +3824,9 @@ than assumed:
   and the A76's feature set includes it: a test kernel compiled through the model's own renderer
   contains **32** `fmul/fadd v*.8h` instructions. So no build-flag change was needed, and the 0.11x
   scalarisation seen in `bench_attn_f16.py` was an artefact of its own bare `clang -O2`.
-- **the arm is engaged at TOK=1**, not just prefill: after a forward, `extra.rockchip.attn_native._PROGRAM`
+- **the arm is engaged at TOK=1**, not just prefill: after a forward, `extra.rockchip.kernels.cpu.attn_native._PROGRAM`
   holds `(32, 512, F16)` *and* `(1, 512, F16)`. A first check read the top-level `attn_native` module
-  and saw nothing, because `model.py` imports `extra.rockchip.attn_native` - a second module object.
+  and saw nothing, because `model.py` imports `extra.rockchip.kernels.cpu.attn_native` - a second module object.
 - **the numerics pass their gate**: `ppl_gate` on Qwen3-0.6B reads **7.979760 against 7.9798, ratio
   0.999995** (limit 1.005), on the same 200-token passage, with the arm engaged.
 

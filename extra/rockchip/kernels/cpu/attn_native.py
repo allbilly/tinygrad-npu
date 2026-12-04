@@ -48,7 +48,7 @@ SPLIT_DECODE = True
 # MEASURED +0.74% decode: `ab_tiny_decode.py --arm vhoist`, 4/4 valid pairs, ratios off/on
 # 1.0061/1.0075/1.0084/1.0073, on 40.531 ms vs off 40.819 ms, logits bitwise equal over 4 rows.
 # The earlier "FLAT, 8/8 pairs 1.0001" verdict came from `ab_vhoist.py`, which toggled the bare-name
-# `attn_native` module while `model.py` holds `extra.rockchip.attn_native` - a different object, so
+# `attn_native` module while `model.py` holds `extra.rockchip.kernels.cpu.attn_native` - a different object, so
 # that arm never fired and the comparison was a configuration against itself (M518).
 V_HOIST = True
 # Four-wide softmax exp2, lane-for-lane bitwise; guarded so an A/B can toggle it in one process.

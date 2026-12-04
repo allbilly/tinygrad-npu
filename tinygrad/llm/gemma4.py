@@ -44,7 +44,7 @@ class SegmentedEmbedding:
   def __call__(self, ids:Tensor) -> Tensor:
     if self.table is not None:
       try:
-        from extra.rockchip.embedding_native import PackedQ8Embedding
+        from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding
       except ImportError:
         from kernels.cpu.embedding_native import PackedQ8Embedding
       return PackedQ8Embedding(self.table, self.vocab, self.width)(ids).float()
@@ -86,7 +86,7 @@ def _side_table_readable(entry:tuple) -> bool:
   import tinygrad.llm.model as _M
   if not (_M.PLE_GATHER_PACKED and entry[2] == 8 and Device.DEFAULT == 'CPU'): return False
   try:
-    from extra.rockchip.embedding_native import PackedQ8Embedding  # noqa: F401
+    from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding  # noqa: F401
   except ImportError:
     try:
       from kernels.cpu.embedding_native import PackedQ8Embedding  # noqa: F401
@@ -100,7 +100,7 @@ def _native_rms(norm, x:Tensor) -> Tensor:
   import tinygrad.llm.model as _M
   if not _M.RMS_NORM_NATIVE: return norm(x)
   try:
-    from extra.rockchip.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
+    from extra.rockchip.kernels.cpu.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
   except ImportError:
     try:
       from kernels.cpu.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
@@ -112,7 +112,7 @@ def _native_rms(norm, x:Tensor) -> Tensor:
 
 
 #: Fused block-norm calls. A module-level counter, not `rmsnorm_native.CALLS`: the import inside
-#: `_native_rms` can resolve to `extra.rockchip.rmsnorm_native` while a harness holds
+#: `_native_rms` can resolve to `extra.rockchip.kernels.cpu.rmsnorm_native` while a harness holds
 #: `rmsnorm_native`, and a counter read through the other object reads 0 (M518).
 BLOCK_RMS_CALLS = 0
 #: Fused rope+store calls. Mechanism counter for the `KV_ROPE_FUSED` arm.
@@ -144,7 +144,7 @@ def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
   to the rounding of that multiply. The ids gate checks the result.
   """
   try:
-    from extra.rockchip.attn_native import attention as _attn, supported as _ok
+    from extra.rockchip.kernels.cpu.attn_native import attention as _attn, supported as _ok
   except ImportError:
     try:
       from kernels.cpu.attn_native import attention as _attn, supported as _ok   # extra/rockchip on sys.path
@@ -167,7 +167,7 @@ class Gemma4Block(TransformerBlock):
   # Prefill uses the fused causal kernel: 1093.12 -> 709.37 ms (1.54x) on the official 3+3, and its
   # arithmetic checks against the explicit softmax at 9.0e-7 relative error in float64
   # (docs/rknpu/results/gemma4-src/check_attn.py). `attn.c` bounds its loop at `pos+i`, so the earlier
-  # "2.8x slower" reading was two mistakes: the hook's `from extra.rockchip.attn_native import ...`
+  # "2.8x slower" reading was two mistakes: the hook's `from extra.rockchip.kernels.cpu.attn_native import ...`
   # raised ImportError, which the hook swallowed as `return None`, and the number came from a single
   # trial with one warm-up that included compilation.
   prefill_attention = staticmethod(_native_attention)
@@ -226,7 +226,7 @@ class Gemma4Block(TransformerBlock):
       fused = None
       if _M.KV_ROPE_FUSED:
         try:
-          from extra.rockchip.kv_rope_native import store as _kv_store
+          from extra.rockchip.kernels.cpu.kv_rope_native import store as _kv_store
         except ImportError:
           try:
             from kernels.cpu.kv_rope_native import store as _kv_store
@@ -452,7 +452,7 @@ class Gemma4Transformer(Transformer):
     import tinygrad.llm.model as _M
     if token_entry is not None and token_entry[2] == 8 and Device.DEFAULT == 'CPU':
       try:
-        from extra.rockchip.embedding_native import PackedQ8Embedding as _PE
+        from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding as _PE
       except ImportError:
         try:
           from kernels.cpu.embedding_native import PackedQ8Embedding as _PE
@@ -462,7 +462,7 @@ class Gemma4Transformer(Transformer):
         model.embedding_packed = _PE(token_entry[0].to('CPU').realize(), *token_entry[1])
     if (side_entry is not None and _M.PLE_GATHER_PACKED and side_entry[2] == 8 and Device.DEFAULT == 'CPU'):
       try:
-        from extra.rockchip.embedding_native import PackedQ8Embedding
+        from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding
       except ImportError:
         try:
           from kernels.cpu.embedding_native import PackedQ8Embedding
