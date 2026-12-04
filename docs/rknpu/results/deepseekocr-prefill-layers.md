@@ -1,0 +1,87 @@
+# deepseekocr-3b prefill, layer by layer, and why its NPU lever is rejected
+
+The row's prefill is host-bound: the device reports **28.5 ms** of a 605-720 ms TTFT, and the rest is
+the packed-Q8 expert GEMM on the CPU. This file measures where the time sits per block, and records
+the one lever that can move it, which does not work as written.
+
+## Class table, shipped path
+
+`DEV=CPU .venv/bin/python extra/rockchip/dsocr_prefill_sites.py`, one 128-token prefill:
+
+| class | ms | calls | share |
+| --- | --: | --: | --: |
+| GEMM (expert + projections) | 496.74 | 106 | 83.8 % |
+| elementwise | 35.20 | 184 | 5.9 % |
+| attention | 10.59 | 12 | 1.8 % |
+| other | 0.22 | 36 | 0.0 % |
+| attributed | 593.0 | 429 | 98 % |
+| wall | 605.6 | | |
+
+The expert GEMM alone is `q8_grouped_768_896_1280` at 297.14 ms over 22 calls plus
+`q8_grouped_768_1280_896` at 160.14 ms over 11 calls: **457.3 ms, 75.5 % of the wall**. That is
+29 G MAC in 457 ms, 127 GFLOP/s on the four A76 cores, which is near what the cores can do.
+
+## Per block, ours
+
+`DEV=CPU .venv/bin/python extra/rockchip/dsocr_prefill_layers.py 3`, one attention marker per block,
+13 intervals, median of 3:
+
+| Interval | Covers | ours (ms) |
+| -------: | ------ | --------: |
+| 0 | prologue (embedding + blk 0 head) | 14.21 |
+| 1 | blk 0 rest + blk 1 head | 8.26 |
+| 2 | blk 1 rest + blk 2 head | 50.44 |
+| 3 | blk 2 rest + blk 3 head | 50.43 |
+| 4 | blk 3 rest + blk 4 head | 52.16 |
+| 5 | blk 4 rest + blk 5 head | 53.50 |
+| 6 | blk 5 rest + blk 6 head | 53.83 |
+| 7 | blk 6 rest + blk 7 head | 53.34 |
+| 8 | blk 7 rest + blk 8 head | 52.57 |
+| 9 | blk 8 rest + blk 9 head | 52.91 |
+| 10 | blk 9 rest + blk 10 head | 53.11 |
+| 11 | blk 10 rest + blk 11 head | 52.81 |
+| 12 | blk 11 rest + head | 57.76 |
+| **total** | | **605.31** |
+
+**Layer 0 is not the problem.** Block 0 is dense (the Q8 expert bodies cover 11 blocks), so interval
+1 is 8.26 ms. Blocks 1-11 are 50.4-53.8 ms each, and each of those is one expert GEMM pair plus
+attention. The 457 ms of expert GEMM is spread evenly over exactly those blocks, so no single block
+is an outlier to fix: L0 is already the cheapest block in the model, and L1 through L11 all sit at
+the same cost.
+
+## The reference column does not exist for this model
+
+Its profile JSON (`benchmark-deepseek-cpu-experts-profile-v1.json`) carries 1056 `CPU_programs`
+entries with `phase`, `call_index`, `label`, `source_sha256` and `bindings`, and its
+`native_execution.prefill.profile` is empty. There are durations nowhere, and no ordered call ledger
+for this model exists on disk. A per-layer reference column would need its stack run with
+`ONPU_REPLAY_CALLS_OUT`, which is a separate job and has not been done.
+
+What can be compared is the total. Ours 605.3 ms against the reference's measured **564.2 ms** at
+79.5-82.2 °C and its published **617.6 ms**; so the row is 7.3 % behind the reference's best and
+2.0 % ahead of its published cell, with our run at 77.6 °C.
+
+## The NPU expert plan, measured and rejected
+
+`npu_experts_prefill.py` installs a T>1 plan for the expert GEMM: one body per expert at the router's
+per-expert row count, template-selected per slot. Measured with 3 warm-ups + 3 runs:
+
+| trial | TTFT (ms) |
+| ---: | --: |
+| 1 | 6581.8 |
+| 2 | 12828.0 |
+| 3 | 329.6 |
+
+Spread 38x, so the run is invalid and its median (6581.8) is not a number. The mechanism is visible
+in the phase counters the plan prints at exit: **198 calls, 58,188 ms of phase time**, about 294 ms
+per call, against a CPU GEMM that does the same work in 13.5 ms per call. The plan's own call path is
+21x more expensive per call than the work it replaces, so the third trial's 329.6 ms cannot be the
+NPU path running fast; at 198 calls it is the CPU path.
+
+Rejected on timing, before any numerics gate. Numerics were never reached, so nothing is claimed
+about them.
+
+What would make this row faster is not a flag: it needs the per-expert submit path to cost tens of
+microseconds rather than hundreds of milliseconds, which means the template copy and the three
+address patches have to happen without a per-call recompile or a per-call synchronisation. Until
+then the CPU Q8 expert GEMM at 127 GFLOP/s is this row's floor, and 605 ms is close to it.
