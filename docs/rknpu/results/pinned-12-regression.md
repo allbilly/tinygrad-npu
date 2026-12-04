@@ -186,7 +186,7 @@ waits for the same thermal ceiling instead of inheriting the heat of the trial b
 | qwen3-06b | 159.2 | -20.0% | -13.9% | 40.85 | +24.1% | +0.9% | 74-76C | 0.3% |
 | qwen2-05b | 117.4 | -19.5% | -17.1% | 49.27 | +18.5% | +1.0% | 73-74C | 0.1% |
 | tinyllama | 205.6 | -15.7% | -12.6% | 27.21 | +11.4% | +0.6% | 74-76C | 0.4% |
-| gemma4-e2b | 437.1 | -21.3% | -8.8% | 11.62 | +2.2% | +2.2% | 75-78C | 0.2% |
+| gemma4-e2b | 437.1 | -27.0% | -8.8% | 11.62 | +4.5% | +2.2% | 75-78C | 0.2% |
 | deepseekocr-3b | 540.9 | -22.9% | -12.4% | 38.92 | +23.2% | +4.5% | 68-81C | 0.1% |
 
 **Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
@@ -217,11 +217,13 @@ The two red decode cells in the *sweep* table are both superseded artefacts, not
   ABBA against the reference harness on this board: arm medians **32.172 vs 32.276 ms/token, 0.43 %
   faster, 5/6 pairs** (`results/qwen35-08b.md`).
 * **gemma4-e2b, 11.20 tok/s.** That sweep row is 16.3 ms of host above the certified 426.39 at equal
-  device time. The certified run `verify437-gemma4` reads **11.64 tok/s**, +2.4 % on the 11.37 cell, and
+  device time. The certified run `verify437-gemma4` reads **11.64 tok/s**, +4.7 % on RKLLM's 11.12 and
+  +2.4 % on oNPU's 11.37, and
   the per-layer table has every block at or below the reference, layer 1 at 1.418 against 1.443
   (`results/gemma4-decode-layers.md`).
 
-Qwen3.5-4B is the twelfth: 1200.3 ms / 6.75 tok/s, ahead of both engines on both metrics.
+Qwen3.5-4B is the twelfth: 1195.6 ms / 6.73 tok/s in the confirmation sweep, ahead of both engines on both
+metrics.
 
 ## The certified gemma4 row after the prompt fix
 
@@ -236,6 +238,6 @@ three domains, spread 0.1%:
 | **median** | **426.39** | **11.64** | 237.8 |
 
 Against the columns: 479.08 published oNPU prefill (−11.0%) and 437.36 local API wall (−2.5%),
-decode 11.37 on both (+2.4%). The first attempt at this row read 427.8 / 426.3 / **1315.3**, and the
+decode 11.12 (RKLLM) and 11.37 (oNPU), so +4.5 % and +2.2 %. The first attempt at this row read 427.8 / 426.3 / **1315.3**, and the
 third trial's `prefill_npu_ms` was 681.6 against 237.8 and 237.1, so that run was a device stall and
 was discarded rather than quoted.
