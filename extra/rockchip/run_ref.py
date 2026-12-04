@@ -43,6 +43,11 @@ def main() -> int:
     ap.add_argument("--profile", action="store_true",
                     help="enable ONPU_REPLAY_PROFILE and dump per-call samples to --calls-out")
     ap.add_argument("--calls-out", default="/home/orangepi/pr/tinygrad/docs/rknpu/results/ref-calls.jsonl")
+    ap.add_argument("--recipe", default="4b", choices=("4b", "auto"),
+                    help="4b forces the Qwen3.5-4B environment this script was written for; auto leaves "
+                         "the worker's own per-checksum recipe alone, which is the only correct mode for "
+                         "any other model (the 4B vars set ONPU_INT8_EXPERT_DEPTHS=0 and "
+                         "ONPU_CPU_TOKEN_INPUTS=1, and deepseekocr's recipe wants the opposite)")
     args = ap.parse_args()
 
     if args.prompt is None:
@@ -75,7 +80,7 @@ def main() -> int:
     # `large = True` branch). Without these the worker tries a single >3 GiB NPU
     # allocation and the driver returns EFAULT, which is what blocked the first two
     # attempts: the archive splits weights across 3 IOMMU domains for exactly this.
-    env.update({
+    if args.recipe == "4b": env.update({
         "ONPU_SWIGLU_PREFILL_ROWS": "4", "ONPU_SWIGLU_PACK_STATIC_LAYOUT": "1",
         "ONPU_CPU_TOKEN_INPUTS": "1", "ONPU_ZERO_PAD_VIEWS": "1", "ONPU_SHARED_HOST_POOL": "1",
         "ONPU_PREFILL_CPU_TUNING": "1", "ONPU_CPU_PREFILL_LAYOUT": "1",
@@ -91,6 +96,10 @@ def main() -> int:
         "ONPU_INT8_NATURAL2304": "1", "ONPU_INT8_SDK_PREFILL": "0",
         "ONPU_INT8_EXPERT_DEPTHS": "0",
     })
+    else:
+        for k in [k for k in env if k.startswith("ONPU_") and k not in
+                  ("ONPU_PROFILE", "ONPU_REPLAY_PROFILE", "ONPU_REPLAY_CALLS_OUT")]:
+            del env[k]
     if args.profile:
         # The replay collects per-label times into `profile_ns` but the text path never
         # prints them; ONPU_REPLAY_CALLS_OUT is the only channel that survives the
@@ -142,16 +151,19 @@ def main() -> int:
                 m = event.get("metrics") or {}
                 trials.append(m)
                 tag = "warmup" if len(trials) <= args.warmups else "trial"
-                print(f"{tag} {len(trials)}: ttft_ms={m.get('ttft_ms'):.2f} "
-                      f"prefill_tps={m.get('prefill_tps'):.2f} decode_tps={m.get('decode_tps'):.2f} "
+                # With `--tokens` small the worker reports decode_tps=None; formatting it directly
+                # kills the run after it has already paid the ~90 s load (M627).
+                fmt = lambda v: "n/a" if v is None else f"{v:.2f}"
+                print(f"{tag} {len(trials)}: ttft_ms={fmt(m.get('ttft_ms'))} "
+                      f"prefill_tps={fmt(m.get('prefill_tps'))} decode_tps={fmt(m.get('decode_tps'))} "
                       f"prompt={m.get('prompt_tokens')} temp={float(pathlib.Path('/sys/class/thermal/thermal_zone0/temp').read_text())/1000:.1f}C",
                       flush=True)
                 if len(trials) >= args.warmups + args.runs:
                     meas = [t["ttft_ms"] for t in trials[args.warmups:]]
-                    dec = [t["decode_tps"] for t in trials[args.warmups:]]
+                    dec = [t["decode_tps"] for t in trials[args.warmups:] if t.get("decode_tps") is not None]
                     import statistics as st
                     print(f"\nREFERENCE ttft {[round(x,2) for x in meas]} median {st.median(meas):.2f} ms")
-                    print(f"REFERENCE decode {[round(x,3) for x in dec]} median {st.median(dec):.3f} tok/s")
+                    if dec: print(f"REFERENCE decode {[round(x,3) for x in dec]} median {st.median(dec):.3f} tok/s")
                     print(f"prompt_tokens {trials[-1].get('prompt_tokens')} tokens {args.tokens}")
                     return 0
                 proc.stdin.write(json.dumps({"op": "generate", "id": f"t{len(trials)}", "body": body}) + "\n")

@@ -129,3 +129,24 @@ What would make this row faster is not a flag: it needs the per-expert submit pa
 microseconds rather than hundreds of milliseconds, which means the template copy and the three
 address patches have to happen without a per-call recompile or a per-call synchronisation. Until
 then the CPU Q8 expert GEMM at 127 GFLOP/s is this row's floor, and 605 ms is close to it.
+
+## The reference prefill profile was attempted and its DSOCR path does not emit one
+
+`extra/rockchip/run_ref.py` drives `python -m onpu.worker` and can set `ONPU_REPLAY_PROFILE` and
+`ONPU_REPLAY_CALLS_OUT`. Three attempts:
+
+| attempt | result |
+| --- | --- |
+| `run_ref.py` as written (its hardcoded Qwen3.5-4B environment) | worker exits before `ready` |
+| `--recipe auto`, which leaves the worker's own per-checksum recipe alone | `ready: DeepSeek OCR context=512 after 87.4 s`, prefill 46.5 s, **no `calls.jsonl` written** |
+| the same with the ledger path made absolute | same: no ledger |
+
+The recipe mattered: the 4B block sets `ONPU_INT8_EXPERT_DEPTHS=0` and `ONPU_CPU_TOKEN_INPUTS=1`,
+while deepseekocr's registry entry wants `=1` and `=0`. With the worker's own recipe it loads and
+prefills; but `ONPU_REPLAY_CALLS_OUT` is honoured by `rockchip_replay.py`, and this model's DSOCR
+path does not go through it, so no per-call file appears. The 46.5 s is the profiled run and is not
+a timing.
+
+A per-layer reference column therefore needs either an instrument added to the reference's DSOCR
+execution path, or the model run through the replay path it does not use here. Both are reference-side
+work, not a flag, and neither has been done.

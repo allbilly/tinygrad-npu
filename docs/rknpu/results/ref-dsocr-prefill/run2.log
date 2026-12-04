@@ -1,0 +1,10 @@
+launching: /home/orangepi/tinygrad/.venv/bin/python -m onpu.worker --model /home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf --context ...
+ready: DeepSeek OCR context=512 device=CPU after 87.4s
+Traceback (most recent call last):
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/run_ref.py", line 180, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/home/orangepi/pr/tinygrad/extra/rockchip/run_ref.py", line 155, in main
+    f"prefill_tps={m.get('prefill_tps'):.2f} decode_tps={m.get('decode_tps'):.2f} "
+                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: unsupported format string passed to NoneType.__format__
