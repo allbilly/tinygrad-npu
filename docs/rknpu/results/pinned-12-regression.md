@@ -111,10 +111,11 @@ realised therefore owns a storage that is not in the cache, so `free_cache` neve
 flush removes exactly the source copies whose Tensor is already gone.
 
 The post-layout reboot remains unattributed. The previous boot's kernel snapshot
-(`/var/log.hdd/dmesg-crash.prev.log`) ends at uptime 57986.32 s with a domain 0 → 1 switch.
-The 4B also made that switch on successful loads. The saved tail contains no OOM kill, panic or
-submit timeout. `_RockchipHardware.__init__` requests a reset when it opens the device; one reset
-at startup is expected even on a successful smoke test.
+(`docs/rknpu/results/reboot-4b/previous-boot.log`) ends at uptime 57986.32 s with a domain 0 → 1
+switch. The 4B also made that switch on successful loads. The saved tail contains no OOM kill, panic
+or submit timeout. `_RockchipHardware.__init__` requests a reset when it opens the device; one reset
+at startup is expected even on a successful smoke test. The two loads, the allocator proof and the
+parity hashes are kept in `docs/rknpu/results/reboot-4b/`.
 
 In two isolated 4B loads through `bench_replay_c` (128-token prompt, context 512, stopping after
 `prepare_linears`), the minimum **sampled system-wide `MemAvailable`** was 611832 KiB with end-of-walk
