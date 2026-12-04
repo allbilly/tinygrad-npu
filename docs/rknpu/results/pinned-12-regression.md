@@ -1,26 +1,36 @@
-# The 12-row sweep after the wide pack and the packed token embedding
+# The 12-row sweep after the wide pack, the packed token embedding and the staging fix
 
 Run with `extra/rockchip/pinned_12_regress.sh` (prefix `regress`), the same argv the pinned table
 uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come from the same map
 `pinned_table.py` quotes, so each row compares to the artefact the table already cites.
 `extra/rockchip/compare_regress.py` reproduces this table.
 
-| model | base prefill | new prefill | delta | base decode | new decode | delta | verdict |
-| --- | --: | --: | --: | --: | --: | --: | --- |
-| qwen35-4b | 1221.0 | not measured | — | 6.71 | — | — | see below |
-| qwen35-08b | 348.2 | 345.1 | −0.9% | 31.14 | 31.54 | +1.3% | ok |
-| qwen35-2b | 467.1 | 467.4 | +0.1% | 14.60 | 14.75 | +1.0% | ok |
-| qwen25-15b | 328.8 | 305.3 | −7.1% | 17.63 | 18.00 | +2.1% | ok |
-| gemma2-2b | 469.1 | 452.2 | −3.6% | 11.15 | 11.19 | +0.4% | ok |
-| phi3-38b | 676.3 | 658.3 | −2.7% | 7.79 | 7.74 | −0.6% | ok |
-| qwen3-vl-2b | 320.2 | 308.3 | −3.7% | 16.17 | 16.51 | +2.1% | ok |
-| qwen3-06b | 175.0 | 168.2 | −3.9% | 40.62 | 40.77 | +0.4% | ok |
-| qwen2-05b | 131.4 | 125.7 | −4.3% | 48.84 | 49.25 | +0.8% | ok |
-| tinyllama | 224.5 | 212.1 | −5.6% | 27.15 | 27.03 | −0.5% | ok |
-| gemma4-e2b | 513.9 | 456.8 | −11.1% | 11.38 | 11.62 | +2.1% | ok, now 426.39 certified |
-| deepseekocr-3b | 564.2 | 691.0 | +22.5% | 38.58 | 34.68 | −10.1% | thermal, see below |
+| model | base prefill | prefill | delta | base decode | decode | delta | band, base → new | flag |
+| --- | --: | --: | --: | --: | --: | --: | --- | --- |
+| qwen35-4b | 1221.1 | 1200.3 | −1.7% | 6.71 | 6.75 | +0.5% | 78-81 → 73-77 | ok |
+| qwen35-08b | 348.2 | 337.0 | −3.2% | 31.14 | 30.47 | −2.1% | 78-80 → 76-77 | decode −2.1% |
+| qwen35-2b | 467.1 | 462.7 | −0.9% | 14.60 | 14.54 | −0.5% | 77-79 → 76-78 | ok |
+| qwen25-15b | 328.8 | 296.1 | −10.0% | 17.63 | 17.63 | +0.0% | 68-71 → 74-76 | ok |
+| gemma2-2b | 469.1 | 446.6 | −4.8% | 11.15 | 11.09 | −0.5% | 76-78 → 74-77 | ok |
+| phi3-38b | 676.3 | 654.6 | −3.2% | 7.79 | 7.75 | −0.5% | 72-73 → 75-78 | ok |
+| qwen3-vl-2b | 320.2 | 300.1 | −6.3% | 16.17 | 16.47 | +1.9% | 66-68 → 74-76 | ok |
+| qwen3-06b | 175.0 | 159.2 | −9.0% | 40.62 | 40.92 | +0.7% | 67-69 → 73-74 | ok |
+| qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
+| tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
+| gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
+| deepseekocr-3b | 564.2 | 720.2 | +27.6% | 38.58 | 35.42 | −8.2% | 79-82 → 84-85 | thermal, see below |
 
-Eleven of twelve rows are flat or faster. The two that look wrong are protocol, not code.
+Eleven of twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows,
+−2.1% on qwen35-08b and −8.2% on deepseekocr-3b; those two are the only rows outside the 2% band,
+and only qwen35-08b has no basis explanation. **Every row logged at least one
+`RKNPU: soft reset, num: 6` at its process start** (the 4B logged three, then one more during the row),
+and all twelve completed three trials, so the reset is per process start, not per row failure.
+
+The gemma4 sweep row is not its certified number, and the difference is host, not device: **236.2 ms
+device here against 237.8 in the certified run**, with TTFT 442.7 against 426.39. The whole 16.3 ms is
+host time, at a row that ran to 79.5 °C with eleven checkpoints in page cache; the certified run
+held 75.8-77.6 °C on a clean board. 426.39 stands as the row's number until a paired re-run settles
+whether the staging fix moved host time on this model.
 
 ## deepseekocr-3b is a temperature artefact
 
@@ -160,32 +170,39 @@ state and one tree, and the first one that includes qwen35-4b.
 The table above answers "did the tree move". This one answers "are we ahead of RKLLM and oNPU",
 using the same `REF` map `pinned_table.py` prints.
 
-| model | prefill | RKLLM | vs | oNPU | vs | decode | RKLLM | vs | oNPU | vs |
-| --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| qwen35-08b | 348.2 | 587.7 | −40.8% | 428.0 | −18.6% | 31.14 | 27.05 | +15.1% | 30.94 | +0.7% |
-| qwen35-2b | 467.1 | 777.0 | −39.9% | 544.9 | −14.3% | 14.60 | 13.59 | +7.5% | 14.39 | +1.5% |
-| qwen25-15b | 328.8 | 378.3 | −13.1% | 356.0 | −7.6% | 17.63 | 16.69 | +5.6% | 17.42 | +1.2% |
-| gemma2-2b | 469.1 | 598.4 | −21.6% | 543.2 | −13.6% | 11.15 | 10.37 | +7.5% | 10.68 | +4.4% |
-| phi3-38b | 676.3 | 1017.3 | −33.5% | 748.5 | −9.6% | 7.79 | 7.45 | +4.6% | 7.68 | +1.4% |
-| qwen3-vl-2b | 320.2 | 383.6 | −16.5% | 361.9 | −11.5% | 16.17 | 14.98 | +7.9% | 16.08 | +0.5% |
-| qwen3-06b | 175.0 | 199.1 | −12.1% | 184.8 | −5.3% | 40.62 | 32.91 | +23.4% | 40.48 | +0.3% |
-| qwen2-05b | 131.4 | 145.9 | −9.9% | 141.6 | −7.2% | 48.84 | 41.58 | +17.5% | 48.78 | +0.1% |
-| tinyllama | 224.5 | 243.9 | −8.0% | 235.2 | −4.5% | 27.15 | 24.43 | +11.1% | 27.04 | +0.4% |
-| gemma4-e2b | 442.9 | 555.6 | −20.3% | 479.1 | −7.5% | 10.78 | 11.37 | −5.2% | 11.37 | −5.2% |
-| deepseekocr-3b | 691.0 | 701.2 | −1.5% | 617.6 | +11.9% | 34.68 | 31.60 | +9.7% | 37.24 | −6.9% |
+| model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU |
+| --- | --: | --: | --: | --: | --: | --: |
+| qwen35-4b | 1200.3 | −42.0% | −5.0% | 6.75 | +8.5% | +4.2% |
+| qwen35-08b | 337.0 | −42.7% | −21.3% | 30.47 | +12.6% | −1.5% |
+| qwen35-2b | 462.7 | −40.5% | −15.1% | 14.54 | +7.0% | +1.0% |
+| qwen25-15b | 296.1 | −21.7% | −16.8% | 17.63 | +5.6% | +1.2% |
+| gemma2-2b | 446.6 | −25.4% | −17.8% | 11.09 | +6.9% | +3.8% |
+| phi3-38b | 654.6 | −35.7% | −12.5% | 7.75 | +4.0% | +0.9% |
+| qwen3-vl-2b | 300.1 | −21.8% | −17.1% | 16.47 | +9.9% | +2.4% |
+| qwen3-06b | 159.2 | −20.0% | −13.9% | 40.92 | +24.3% | +1.1% |
+| qwen2-05b | 117.2 | −19.7% | −17.2% | 49.17 | +18.3% | +0.8% |
+| tinyllama | 205.6 | −15.7% | −12.6% | 27.24 | +11.5% | +0.7% |
+| gemma4-e2b | 442.7 | −20.3% | −7.6% | 11.20 | −1.5% | −1.5% |
+| deepseekocr-3b | 720.2 | +2.7% | +16.6% | 35.42 | +12.1% | −4.9% |
 
-Nine of eleven are ahead of both published engines on both metrics. The two exceptions are both
-clock-basis artefacts and both have a basis that is ahead:
+**Nine of twelve are ahead of both engines on both metrics.** The three exceptions, with what is
+actually established:
 
-* **gemma4-e2b**: this run used the `ondemand` governors (the board had rebooted), and decode is
-  the metric that rides CPU frequency. The pinned run of the same tree read **11.62 tok/s**, above
-  both 11.37 references. Its TTFT in that pinned run was 456.8 before the prompt fix and 442.9 here
-  after it.
-* **deepseekocr-3b**: this run sat at 84-85 °C, where the same script's previous sweep read 765 ms.
-  The 79-82 °C artefact is 564.2 ms, which is ahead of both prefill columns.
+* **qwen35-08b, decode −1.5% vs oNPU** (+12.6% vs RKLLM). Real but small, and the same sweep reads
+  it at 30.47 where the pre-fix table read 31.14; the band moved 78-80 → 76-77 °C, and decode rides
+  CPU frequency, so direction and cause disagree. Re-run before treating it as a deficit.
+* **gemma4-e2b, decode −1.5% vs both**, on a sweep row that is itself 16.3 ms of host above the
+  certified 426.39 at equal device time. The certified run reads 11.64 tok/s, above both 11.37
+  references; the sweep row's band (74.8 → 79.5 °C) is the reason to discount it, not the number.
+* **deepseekocr-3b, prefill +16.6% vs oNPU, decode −4.9% vs oNPU.** This row ran at 84.1-85.0 °C;
+  the 564.2 ms / 617.6 basis is the 79.5-82.2 °C artefact `dsocr-split-clean2`. At its own band the
+  same script read 765 / 776 / 729 ms in an earlier sweep, so 720.2 is 5.9% faster than that basis and
+  27.6% slower than the cooler one. It is 2.7% behind RKLLM on prefill and 12.1% ahead on decode.
+  Not a regression, not a win: a row that needs either a cool band or a cache drop to be comparable,
+  and `sudo -n` denied the drop in all twelve rows.
 
-So: 9/11 certified ahead on both metrics, and the other two are ahead once the basis matches.
-Qwen3.5-4B, the twelfth, is the row that OOMed and is still unmeasured.
+Qwen3.5-4B, the twelfth, is no longer missing: 1200.3 ms / 6.75 tok/s, ahead of both engines on both
+metrics.
 
 ## The certified gemma4 row after the prompt fix
 
