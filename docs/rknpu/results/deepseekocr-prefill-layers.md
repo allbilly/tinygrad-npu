@@ -353,6 +353,21 @@ runs on one core while the shipped one is split four ways. Two restructurings (f
 bound) did not change that. Even divided by four the fp16 kernel would be ~560 ms, still behind the
 int8 path, so the naively ported structure is not the reference's speed even before threading.
 
+The splitter's guard is a name list, and `q8_grouped` is registered as `"q8_grouped": 2` with the note
+"j: output rows, disjoint per thread and balanced for any routing", so the shipped kernel is already
+split by output column, which is the balance the reference gets from its pool. Registering
+`q8_grouped_f16` would let the splitter run, and it cannot rescue the port:
+
+| | ms / 22 calls |
+| --- | --: |
+| fp16, serial (measured) | 2237.66 |
+| fp16 with an ideal four-way split | 559.4 |
+| shipped int8, split | **294.80** |
+
+A perfect four-way split leaves fp16 1.9x behind, and all eight cores would only reach about 280 ms, a
+tie rather than a win. The fp16 port's problem is per-core efficiency (about 3x the reference's),
+not its threading, so the pool callback is not the missing mechanism.
+
 What the reference has that this harness does not is an explicit `parallel_fn` pool callback that
 `rockchip_cpu_expert` calls itself. Our kernel parallelism comes from the source splitter, and the
 splitter does not accept this body. A port therefore needs either the splitter taught this kernel or
