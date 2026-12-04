@@ -130,6 +130,27 @@ microseconds rather than hundreds of milliseconds, which means the template copy
 address patches have to happen without a per-call recompile or a per-call synchronisation. Until
 then the CPU Q8 expert GEMM at 127 GFLOP/s is this row's floor, and 605 ms is close to it.
 
+## The per-row-scale requantisation was built and loses
+
+The reviewer's route: requantise every block of a weight row onto that row's largest block scale,
+accumulate int32 across all k, one convert per row. Implemented as `pack_q8_rowscale` plus a
+`q8_grouped_rs` kernel that keeps four activation rows per weight pass with two int32 chains each,
+wired into `Q8Plan.grouped`. Measured in model, same probe:
+
+| kernel | ms (22 calls) | ms/call |
+| --- | --: | --: |
+| shipped block layout | 294.80 | 13.40 |
+| row-scale `q8_grouped_rs` | **761.74** | **34.62** |
+| whole prefill wall | 605.6 | **1296.8** |
+
+2.6x slower, so it fails on timing and was reverted without a numerics run. The cause is structural
+rather than a bug: the shipped kernel iterates 12 activation rows inside each weight load, so one
+weight pass serves twelve dots. Batching four rows to keep the register file inside 32 NEON registers
+drops that reuse to four, and the extra operand loads cost more than the 4 vcvt + 4 vfma per block
+that the row scale removes. The block layout is the better trade on this core.
+
+With the kernel route measured and lost, the per-layer reference column is the remaining route.
+
 ## The reference prefill profile was attempted and its DSOCR path does not emit one
 
 `extra/rockchip/run_ref.py` drives `python -m onpu.worker` and can set `ONPU_REPLAY_PROFILE` and
