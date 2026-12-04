@@ -397,3 +397,28 @@ This corrects the earlier "3x per-core" statement, which divided the serial fp16
 four without measuring either kernel alone. The real target on this class is 1.44x, worth about
 12.4 ms per MoE block, or **~124 ms of the 605.3** if it were closed completely. The reference's
 remaining block advantage is in its elementwise share, not only the GEMM.
+
+## The 1.44x is not accumulator residency
+
+The one mechanism the instruction counts pointed at was tested. `facc[{pairs}]` is a 12 KB stack
+array written ten times per row per column, so a `c == 12` path was added with twelve named
+`float32x4_t` accumulators, unrolled, keeping the block format and the per-block scales unchanged.
+
+| build | q8_grouped, 22 calls |
+| --- | --: |
+| generic `facc[{pairs}]`, split on j | **294.80 ms** |
+| twelve named accumulators, split on the k-block loop | 1175.17 ms |
+| twelve named accumulators, split on j | 400.95 ms |
+
+Worse on both, so the accumulator traffic is not the source of the 1.44x: holding the accumulators as
+named locals costs more in code size and scheduling than the array costs in memory traffic.
+
+The first row of that experiment also exposed a hazard worth keeping: inserting a branch changed which
+loop `thread_split`'s recorded occurrence selected, and the split landed on the k-block loop, where
+the iterations do not own disjoint outputs. `transforms applied` still said `q8_grouped: 4`, so the
+transform log alone does not prove the split is correct; the loop identity has to be checked (`M631`).
+
+Reverted. With the format, the threading, the scale handling and the accumulator residency each
+measured and excluded, the 1.44x per-core gap has no remaining single-mechanism explanation that can be
+tested without cycle counters, and `perf` is unavailable on this kernel (`perf_event_paranoid=2`, no
+root).
