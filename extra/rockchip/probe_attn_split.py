@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE))
 import thread_split  # noqa: E402
 
 thread_split.install()
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 POS = int(sys.argv[1]) if len(sys.argv) > 1 else 191
 REPS = int(sys.argv[2]) if len(sys.argv) > 2 else 200

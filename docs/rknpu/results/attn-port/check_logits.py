@@ -30,7 +30,7 @@ RC.SPLIT_IN_REPLAY = (mode == "on")
 FUSE = sys.argv[3] if len(sys.argv) > 3 else "fuse"
 if FUSE == "nofuse":
   # force the graph residual add, so the two runs differ only in whether attn_output fuses it
-  import npu_linear
+  from kernels.npu import npu_linear
   npu_linear.NPULinear.accepts_residual = False
 RC.install()
 
@@ -43,7 +43,7 @@ from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 CKPT = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else
                     "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/TinyLlama-1.1B/"

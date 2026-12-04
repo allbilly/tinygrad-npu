@@ -14,8 +14,8 @@ import sys
 
 from tinygrad import Tensor
 
-import npu_linear
-from npu_linear import packed_matmul_int8
+from kernels.npu import npu_linear
+from kernels.npu.npu_linear import packed_matmul_int8
 
 
 def _six_launch(dense: Tensor, weight: Tensor, w_scale: Tensor, columns: int, device: str, m: int,

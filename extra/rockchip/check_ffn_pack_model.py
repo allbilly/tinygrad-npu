@@ -23,9 +23,9 @@ import thread_split as TS
 TS.install()
 from tinygrad import Tensor, dtypes  # noqa: E402
 
-import ffn_pack_native as FP  # noqa: E402
-import ffn_tail_native as FT  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu import ffn_tail_native as FT  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 SHAPE = os.environ.get("PACK_SHAPE", "narrow")
 ROWS, HALF, DEPTH, N = 128, (6144 if SHAPE == "narrow" else 12288), 1536, 1536

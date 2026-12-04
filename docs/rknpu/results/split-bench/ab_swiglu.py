@@ -21,7 +21,7 @@ import decode_measure as dm
 import thread_split
 
 thread_split.install()
-import swiglu_native as SW
+from kernels.cpu import swiglu_native as SW
 
 from tinygrad.llm.kernels import replay_c as RC
 
@@ -31,7 +31,7 @@ SW.install()
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
 STEPS, WARM, ROUNDS = 10, 4, 2

@@ -25,7 +25,7 @@ RC.Compiled.run = _run
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 ids = list(dm.Workload.read(HERE / "oracle-prompt.json").prompt_ids)[:2]
 model, _ = Transformer.from_gguf(sys.argv[1], max_context=dm.CONTEXT)

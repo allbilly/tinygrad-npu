@@ -1266,7 +1266,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       # kernel's toposort and `assert_all_same_devices` rejects it. Here the planes arrive as raw
       # addresses in params, invisible to the scheduler, and the payload write is ordered by the same
       # function that submits the down GEMM - no token, no extra pass, no device question.
-      import ffn_pack_native as _FP
+      from kernels.cpu import ffn_pack_native as _FP
       rows_p, half_p, pw_p, blocked_p, separate_p = key.pack
       # `params[11]` is `dump_buf` and `params[12]` is `in_dump_buf` (the packing order at the
       # `struct.pack` call). Reading 12 pointed at a slot nobody fills, which is why every row of
@@ -2373,7 +2373,7 @@ class NPULinear:
         """
         if not HEAD_FUSED_ARGMAX or self.bias is not None or self.depth > K_TILE: return None
         try:
-            from logits_native import argmax_tiles, supported as _ok
+            from kernels.cpu.logits_native import argmax_tiles, supported as _ok
         except ImportError:
             try:
                 from extra.rockchip.logits_native import argmax_tiles, _ok
@@ -2757,7 +2757,7 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
   if not (FFN_TAIL_NATIVE or FFN_PACK_NATIVE) or linear.bias is not None:
     return None
   try:
-    import ffn_tail_native as FT
+    from kernels.cpu import ffn_tail_native as FT
   except ImportError:
     from extra.rockchip import ffn_tail_native as FT
   half = half or getattr(linear, "tile", 0) // 2
@@ -2826,7 +2826,7 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
     if rows < 2 or rows != plans[0].key.m or plans[0].key.m_rows not in (0, rows):
       return None
     try:
-      import ffn_pack_native as FP
+      from kernels.cpu import ffn_pack_native as FP
     except ImportError:
       from extra.rockchip import ffn_pack_native as FP
     FP.Pack.ablate = PACK_ABLATE

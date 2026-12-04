@@ -31,7 +31,7 @@ RC.install()
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CKPT = sys.argv[1]
@@ -56,7 +56,7 @@ def main() -> int:
   NL.replace_linears(model)
   NL.prepare_linears(model)
   if hasattr(model.blk[0], "ffn_gate_exps"):
-    import q8_experts
+    from kernels.npu import q8_experts
     n_q8 = q8_experts.install_q8_experts(model)
   else:
     n_q8 = 0

@@ -29,7 +29,7 @@ from tinygrad.helpers import round_up
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _int8_matmul_body, Device, int8_task_plan_multi
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 # QUARANTINED. The params layout was inconsistent (status and the planes dma both read params[9], the
 # weight address read params[7], and the array had 14 entries while the C read params[15]). Those runs
@@ -175,7 +175,7 @@ void npu_experts_prefill(void *args) {{
 
 def route(sel: Tensor) -> tuple[Tensor, Tensor]:
   """Counting sort of the T*6 pairs into expert-major slots + counts (the CPU `q8_route` kernel)."""
-  from q8_experts import _route_program, EXPERTS
+  from kernels.npu.q8_experts import _route_program, EXPERTS
   pairs = sel.shape[0]
   slots = Tensor.empty(pairs, dtype=dtypes.int32, device=sel.device)
   counts = Tensor.empty(EXPERTS, dtype=dtypes.int32, device=sel.device)

@@ -25,7 +25,7 @@ import tempfile
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
 
 HALF, PW = 6144, 4096
 

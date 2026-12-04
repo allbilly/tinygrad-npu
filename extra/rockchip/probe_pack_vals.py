@@ -24,8 +24,8 @@ def main(arm: str, out_path: str) -> int:
   import decode_measure  # noqa: F401
   import thread_split
   thread_split.install()
-  import npu_linear as NL
-  import ffn_pack_native as FP
+  from kernels.npu import npu_linear as NL
+  from kernels.cpu import ffn_pack_native as FP
   from tinygrad import Tensor
   from tinygrad.llm.gguf import gguf_parse
   from tinygrad.llm.model import Transformer
@@ -34,7 +34,7 @@ def main(arm: str, out_path: str) -> int:
 
   if arm == "on":
     NL.FFN_PACK_NATIVE = True
-  import ffn_pack_native as FP0
+  from kernels.cpu import ffn_pack_native as FP0
   FP0.PACK_DUMP = True   # the dump is part of the Pack's contract, so it exists at capture (M594)
 
   CK = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf"

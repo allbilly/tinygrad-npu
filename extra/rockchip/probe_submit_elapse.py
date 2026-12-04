@@ -24,7 +24,7 @@ from tinygrad import Tensor  # noqa: E402
 from tinygrad.engine.jit import TinyJit  # noqa: E402
 from tinygrad.runtime.autogen import rockchip as rk  # noqa: E402
 
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 elapsed_ns: list[int] = []
 _orig = rk.DRM_IOCTL_RKNPU_SUBMIT

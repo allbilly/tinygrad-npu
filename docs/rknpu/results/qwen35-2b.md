@@ -149,7 +149,7 @@ float4, both serial on the real 128 x 6144 geometry):
 bare (as emitted)  9.105 ms/call    float4  3.573 ms/call   2.55x   bitwise identical (max|diff| 0.0)
 ```
 
-So no fusion was needed — no `raw_out`, no int8 payload between Linears. `extra/rockchip/swiglu_native.py`
+So no fusion was needed — no `raw_out`, no int8 payload between Linears. `extra/rockchip/kernels/cpu/swiglu_native.py`
 is a transcription of the graph's own arithmetic into vector types, four-way over rows through the
 shared pool, used at the one place the contiguous gate/up tensor exists (`ffn_gateup`, optionally
 3-D, so the row count is the product of the leading dims) and only when the activation really is

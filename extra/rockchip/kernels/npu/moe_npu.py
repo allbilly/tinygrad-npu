@@ -33,7 +33,7 @@ from tinygrad.helpers import getenv
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _int8_matmul_body, Device, int8_task_plan_multi
-import npu_linear as NL   # _SUBMIT_REQUEST / _SYNC_REQUEST and _cpu_renderer live there
+from kernels.npu import npu_linear as NL   # _SUBMIT_REQUEST / _SYNC_REQUEST and _cpu_renderer live there
 
 PAD64 = 64          # payload header: one fp32 scale, rounded up to 64 bytes
 

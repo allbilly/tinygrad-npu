@@ -26,7 +26,7 @@ import thread_split  # noqa: E402
 thread_split.install()
 
 from tinygrad import Tensor  # noqa: E402
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 SERIAL = "--serial" in sys.argv
 sys.argv = [a for a in sys.argv if a != "--serial"]

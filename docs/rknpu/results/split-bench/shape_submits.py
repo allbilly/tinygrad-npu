@@ -24,7 +24,7 @@ import decode_measure as dm
 from tinygrad import Device, Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = pathlib.Path("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf")
 # Slot -> host Linear output width. `other` is everything else: 64, 1024, 4096, and the 2048-wide

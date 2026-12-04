@@ -28,7 +28,7 @@ from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.llm.tokenizer import SimpleTokenizer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 TEXT = ("The history of the printing press begins with movable type in East Asia. "
         "By the fifteenth century, metal type and oil-based ink made books cheap enough "

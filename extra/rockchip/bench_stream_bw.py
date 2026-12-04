@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 
 import numpy as np  # noqa: E402
 from tinygrad import Device, Tensor, nn  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 DDR = 33.79e9   # RK3588 LPDDR5 at 2112 MHz, 64-bit, DDR: 2112e6 * 8 * 2
 R = 20

@@ -46,7 +46,7 @@ Answers to the three sub-questions:
 - **Disjoint output ranges: allowed and required.** Nothing in the encoder checks
   overlap; each source's `out_dma` is baked into its body. Disjointness is a caller
   obligation. The region stride is `m*n*4`, **not** `n*4` — the trap is documented at
-  `extra/rockchip/npu_linear.py:723-727` ("the two coincide only at m==1 ... m=64 fails
+  `extra/rockchip/kernels/npu/npu_linear.py:723-727` ("the two coincide only at m==1 ... m=64 fails
   with maxdiff ~1.2").
 - **3 parts per source: yes, mandatory.** `per_source[src][core]` indexes 0..2, so a
   1-part source raises `IndexError` (the bug recorded in commit
@@ -116,7 +116,7 @@ replace the `IndexError` with an explicit check at line 227 —
 if len(parts) != 3: raise ValueError(f'merged source does not split 3 ways: {(m, n, k)} -> {len(parts)}')
 ```
 
-### C2 — `extra/rockchip/npu_linear.py`: a new K-merged plan
+### C2 — `extra/rockchip/kernels/npu/npu_linear.py`: a new K-merged plan
 
 Keep `_FusedInt8Plan` byte-identical so the 1,402.60 source is untouched; add a
 sibling, and a keyed entry point.
@@ -177,7 +177,7 @@ class _FusedInt8PlanK:
 key and the total size above — **not** a re-use of `(m_rows, k)`, or the merged plan
 would collide with `o_proj`'s single-region buffer, which has the same `(128, 4096)` key.
 
-### C3 — `extra/rockchip/npu_linear.py`: the generated C (`_fused_source_k`)
+### C3 — `extra/rockchip/kernels/npu/npu_linear.py`: the generated C (`_fused_source_k`)
 
 Quantise, three independent calls with three independent scales, same arithmetic as
 `_QZ_HELPER`/`qz_row` today (`npu_linear.py:472-477`):
@@ -213,7 +213,7 @@ rounds once where the reference rounds twice (`npu_linear.py:458-461`).
 Syncs: 1 × `sync_mem(fd,1,payload_obj,1181184)` before, 1 ×
 `sync_mem(fd,2,out_obj,3932160)` after, one `DRM_IOCTL_RKNPU_SUBMIT`.
 
-### C4 — `extra/rockchip/npu_linear.py:843-857`: the caller groups the tiles
+### C4 — `extra/rockchip/kernels/npu/npu_linear.py:843-857`: the caller groups the tiles
 
 ```python
 tiles = [(pk, weight, scales) for pc, pk, weight, scales in self.packed if pc == c0]
@@ -229,7 +229,7 @@ else:
 The `merge`/`step` logic at 831-833 stays; the K merge composes with the m-tile merge
 because the merged plan takes `m_rows=128, m_task=64` itself.
 
-### C5 — `extra/rockchip/npu_linear.py:609`: fix the half-offset in the existing path
+### C5 — `extra/rockchip/kernels/npu/npu_linear.py:609`: fix the half-offset in the existing path
 
 `+ m * row_stride` must be `+ m * k` (see §7). The new plan uses `m_task * t.k`; the old
 path should be corrected in the same commit so the two arms agree.
@@ -376,7 +376,7 @@ Invalidating outcomes, in order of likelihood:
 | 0.3589 ms per submit removed | `results/split/FINDINGS.md` (89 ms / 248 submits) | measured |
 | 307 submits, 143.0 ms NPU per decode token | `scanpool-3plus3/report.json` | measured |
 | geometry counts, per-layer grouping, ordering | `results/progcost/trace.jsonl` (1,006 programs; 355 NPU submits, 11 of them lm_head column groups) | measured |
-| encoder requirements, payload/plane pooling, accumulation order | `tinygrad/runtime/ops_rockchip.py`, `extra/rockchip/npu_linear.py` at HEAD + working tree | code |
+| encoder requirements, payload/plane pooling, accumulation order | `tinygrad/runtime/ops_rockchip.py`, `extra/rockchip/kernels/npu/npu_linear.py` at HEAD + working tree | code |
 | payload/plane byte layout, 18-body chain, region offsets | arithmetic in §3 | derived |
 | 23.0 ms, 1,379.6 ms, 1,275.2 ms floor | arithmetic in §6 | derived |
 | `m*row_stride` OOB for `ffn_down` | `npu_linear.py:609` vs `475` vs `_payload_buffer` | derived, **unverified** |

@@ -187,7 +187,7 @@ def main() -> int:
   max_context = args.prompt + args.gen + 16
   load_started = time.time()
   model, _ = Transformer.from_gguf(str(args.ckpt), max_context=max_context)
-  from npu_linear import packed_weight_bytes, prepare_linears, replace_linears, fuse_linears
+  from kernels.npu.npu_linear import packed_weight_bytes, prepare_linears, replace_linears, fuse_linears
   fuse_linears(model)
   n_linears = replace_linears(model)
   prepare_linears(model)

@@ -43,7 +43,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from tinygrad import Tensor  # noqa: E402
 
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 DEV = "ROCKCHIP"
 WARMUPS, TRIALS = 3, 20

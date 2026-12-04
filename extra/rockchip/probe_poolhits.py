@@ -4,7 +4,7 @@ import pathlib, sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import thread_split; thread_split.install()
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 from tinygrad import Device, Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer

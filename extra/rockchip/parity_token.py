@@ -19,8 +19,8 @@ import time
 
 from tinygrad import Tensor
 
-import npu_linear
-from npu_linear import packed_matmul_int8, prepare_linears, replace_linears
+from kernels.npu import npu_linear
+from kernels.npu.npu_linear import packed_matmul_int8, prepare_linears, replace_linears
 
 PROMPT = "The history of the printing press begins with movable type in East Asia."
 

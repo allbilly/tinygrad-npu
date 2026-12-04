@@ -23,7 +23,7 @@ from tinygrad.llm.gguf import gguf_parse
 import tinygrad.llm.model as LM
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf"
 IDS = pathlib.Path(__file__).resolve().parents[2] / "docs/rknpu/results/ref-gemma4-body/input_ids.json"

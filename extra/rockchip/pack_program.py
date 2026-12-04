@@ -27,8 +27,8 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import ffn_pack_native as FP  # noqa: E402
-from ffn_tail_native import _renderer  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu.ffn_tail_native import _renderer  # noqa: E402
 
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp  # noqa: E402
 

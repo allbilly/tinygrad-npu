@@ -15,7 +15,7 @@ import thread_split; thread_split.install()
 
 import numpy as np
 from tinygrad import Tensor
-import scan_native as SN
+from kernels.cpu import scan_native as SN
 
 SHAPE = dict(batch=1, heads=16, tokens=1, value_dim=128, key_dim=128, alpha_dim=1)
 

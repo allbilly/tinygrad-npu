@@ -30,7 +30,7 @@ import time
 from tinygrad import Tensor, dtypes, nn
 from tinygrad.helpers import round_up
 
-from npu_linear import (_dequantize, _matmul_int8, _matmul_parts, int8_payload, pack_weight_int8,
+from kernels.npu.npu_linear import (_dequantize, _matmul_int8, _matmul_parts, int8_payload, pack_weight_int8,
                         packed_matmul_int8, packed_matmul_int8_fused)
 
 # (n, k) from the 4B: ffn gate/up, attn_qkv, ffn down, q/k/v.

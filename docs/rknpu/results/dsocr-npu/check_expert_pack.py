@@ -48,7 +48,7 @@ from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 CK = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf"
 

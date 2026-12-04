@@ -44,7 +44,7 @@ from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.llm.tokenizer import SimpleTokenizer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
 import decode_measure  # noqa: E402  (import pins to the A76 cluster)
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 DEFAULT = ("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/"
            "Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf")

@@ -31,7 +31,7 @@ import thread_split  # noqa: E402
 thread_split.install()
 
 from tinygrad import Tensor  # noqa: E402
-import q8_experts as Q  # noqa: E402
+from kernels.npu import q8_experts as Q  # noqa: E402
 
 N, K, E = 896, 1280, 64
 PAIRS, TOKENS = 768, 128

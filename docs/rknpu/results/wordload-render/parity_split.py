@@ -34,7 +34,7 @@ import bench_kernel as BK
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
 TARGETS = ("r_16_32_4", "E_2_16_32_4")

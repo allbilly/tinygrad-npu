@@ -14,7 +14,7 @@ sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
 import numpy as np
 from tinygrad import Tensor
 from scan import gated_delta_scan
-from scan_native import gated_delta_scan_simd
+from kernels.cpu.scan_native import gated_delta_scan_simd
 
 B, H, T, V, K = (int(x) for x in sys.argv[1:6])
 label = sys.argv[6] if len(sys.argv) > 6 else ""

@@ -22,8 +22,8 @@ import tinygrad.codegen as CG  # noqa: E402
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
-import attn_native as AN  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 FLAG = sys.argv[3] if len(sys.argv) > 3 else 'QK2'
 
 CKPT = sys.argv[1]

@@ -30,7 +30,7 @@ import thread_split  # noqa: E402
 
 thread_split.install()
 
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402

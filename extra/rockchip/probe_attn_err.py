@@ -12,7 +12,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import thread_split  # noqa: E402
 thread_split.install()
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 OUT = HERE.parent.parent / "docs/rknpu/results/attn-err"
 OUT.mkdir(parents=True, exist_ok=True)

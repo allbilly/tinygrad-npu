@@ -17,7 +17,7 @@ import numpy as np
 
 from tinygrad import Tensor, dtypes, nn
 
-from npu_linear import _matmul_int8, _matmul_parts, int8_payload, pack_weight_int8
+from kernels.npu.npu_linear import _matmul_int8, _matmul_parts, int8_payload, pack_weight_int8
 
 # (rows, columns, depth) covering both INT8 row-tile bounds.
 SHAPES = [

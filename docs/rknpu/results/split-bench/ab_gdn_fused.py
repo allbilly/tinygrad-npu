@@ -22,7 +22,7 @@ import tinygrad.llm.model as M
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 STEPS = int(sys.argv[2]) if len(sys.argv) > 2 else 12

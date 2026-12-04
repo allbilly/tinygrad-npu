@@ -30,7 +30,7 @@ from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _int8_matmul_body, int8_sdk_bodies
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from npu_linear import pack_weight_int8  # noqa: E402
+from kernels.npu.npu_linear import pack_weight_int8  # noqa: E402
 
 M, K = 128, 1536
 N = 12288

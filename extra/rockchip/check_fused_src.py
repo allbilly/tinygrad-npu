@@ -13,7 +13,7 @@ Host-only: no device, no NPU, no model load.
 """
 import subprocess, sys, tempfile, pathlib
 sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 KEYS = {
   # m=64 prefill, ffn gate: the key this script has always used

@@ -306,7 +306,7 @@ split as shipped or as gate-pending.
 | --- | --- |
 | file:line | `decomposition-vs-ref.md:262`; `k-split-gate.md:48-49` |
 | claim | "`PAYLOAD_REUSE`, **never tested** — the flag guarded `_row_key`, which returns `None` unconditionally (M100)" / "`PAYLOAD_REUSE=False`: **no-op** — `_row_key` returns `None` unconditionally, so this switch never executed and excluded nothing (M138)" |
-| violation | Rule 7 (the brief's "PAYLOAD_REUSE excluded" framing must not be current). The two sentences are consistent with each other and with the current finding, **but** `findings-evidence-audit.md:52` records `PAYLOAD_REUSE = True` at `HEAD:extra/rockchip/npu_linear.py:966`, i.e. the constant is live and set True, while the code path it guards is dead. As written, "never tested" reads as "not measured yet" rather than "the experiment was a no-op by construction". |
+| violation | Rule 7 (the brief's "PAYLOAD_REUSE excluded" framing must not be current). The two sentences are consistent with each other and with the current finding, **but** `findings-evidence-audit.md:52` records `PAYLOAD_REUSE = True` at `HEAD:extra/rockchip/kernels/npu/npu_linear.py:966`, i.e. the constant is live and set True, while the code path it guards is dead. As written, "never tested" reads as "not measured yet" rather than "the experiment was a no-op by construction". |
 | correct value | "`PAYLOAD_REUSE` is `True` at HEAD (`npu_linear.py:966`) but guards nothing: `_row_key` returns `None` unconditionally, so the `False` arm was byte-identical to the `True` arm. The option participates in no measurement and neither moves nor excludes the `2560x4096` row (M138)." |
 
 ### F4 — MED — the definition of `PAYLOAD_REUSE`'s flag line is not the one the current commit message uses

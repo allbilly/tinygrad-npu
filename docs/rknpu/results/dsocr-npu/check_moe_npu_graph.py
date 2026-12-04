@@ -25,8 +25,8 @@ from tinygrad import Tensor, TinyJit, dtypes  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.runtime.autogen import rockchip as rk  # noqa: E402
 from tinygrad.runtime.ops_rockchip import Device, _int8_padded_depth  # noqa: E402
-import moe_npu  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import moe_npu  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 CK = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf"
 N, K = 896, 1280

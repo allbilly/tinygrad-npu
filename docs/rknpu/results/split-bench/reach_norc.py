@@ -51,7 +51,7 @@ ClangCompiler.compile_cached = cap.observe_original(ClangCompiler.compile_cached
 #RC.install()
 import importlib
 AN = importlib.import_module("extra.rockchip.attn_native"); sys.modules["attn_native"] = AN
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp

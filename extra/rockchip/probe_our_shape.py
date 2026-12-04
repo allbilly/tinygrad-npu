@@ -3,7 +3,7 @@ sys.path.insert(0, '/home/orangepi/pr/tinygrad/extra/rockchip')
 sys.path.insert(0, '/home/orangepi/pr/tinygrad')
 import numpy as np
 from tinygrad import Tensor
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 # n k [m] [cores]: one real fused plan, device time from its own submit counters, so the rate is
 # bytes over device time rather than over the in-model wall.
 N, K = int(sys.argv[1]), int(sys.argv[2])

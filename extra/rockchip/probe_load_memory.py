@@ -59,7 +59,7 @@ def main() -> int:
   model, _ = Transformer.from_gguf(args.ckpt, max_context=512)
   stage("after from_gguf")
 
-  import npu_linear as NL
+  from kernels.npu import npu_linear as NL
   NL.fuse_linears(model)
   stage("after fuse_linears")
   n = NL.replace_linears(model)

@@ -32,7 +32,7 @@ import thread_split; thread_split.install()   # registers rkpool / librkpool
 
 from tinygrad import Device, Tensor  # noqa: E402
 from tinygrad.runtime import ops_rockchip as OR  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 M, N, K = 1, 4096, 2048   # overridden by --n/--k
 

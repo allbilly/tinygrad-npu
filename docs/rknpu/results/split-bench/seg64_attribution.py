@@ -32,7 +32,7 @@ from tinygrad.llm.kernels import replay_c as RC
 import tinygrad.engine.jit as J, tinygrad.engine.realize as R
 from tinygrad.uop.ops import UOp
 from tinygrad.helpers import ansistrip
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = pathlib.Path("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf")
 TARGET = "rockchip_linear_1_2560_4096"

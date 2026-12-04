@@ -31,6 +31,9 @@ from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 _HERE = Path(__file__).resolve().parent
+# The .c bodies live at extra/rockchip/ because the probes outside this package read them there;
+# inside kernels/cpu the wrapper sits two levels below that directory.
+_SRC = _HERE.parent.parent
 _PROGRAM: dict[int, UOp] = {}
 
 
@@ -40,7 +43,7 @@ def _renderer() -> ClangRenderer:
 
 
 def _build(n: int) -> UOp:
-  body = (_HERE / "sigmoid.c").read_text().replace("N_ELEM", str(n))
+  body = (_SRC / "sigmoid.c").read_text().replace("N_ELEM", str(n))
   out = UOp.placeholder((n,), dtypes.float, 0)
   inp = UOp.placeholder((n,), dtypes.float, 1)
   renderer = _renderer()

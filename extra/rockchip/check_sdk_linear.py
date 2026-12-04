@@ -29,7 +29,7 @@ import thread_split as TS
 TS.install()
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import nn  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 
 def main() -> int:

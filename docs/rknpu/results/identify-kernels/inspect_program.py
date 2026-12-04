@@ -26,7 +26,7 @@ from tinygrad import Device, Tensor  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import Ops, UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 WANT = set(sys.argv[1:]) or {"E_80_32_64_4", "r_16_32_4", "r_640_4_64_4"}

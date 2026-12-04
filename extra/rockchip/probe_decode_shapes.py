@@ -19,7 +19,7 @@ sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
 sys.path.insert(0, "/home/orangepi/pr/tinygrad")
 
 from tinygrad import Tensor  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 # (label, n, k, count_of_this_submit_in_a_decode_step)
 SHAPES = {

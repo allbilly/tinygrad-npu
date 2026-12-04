@@ -26,7 +26,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from tinygrad import Tensor, dtypes, nn  # noqa: E402
 
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 

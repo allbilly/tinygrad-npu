@@ -300,9 +300,9 @@ confirmation column says exactly which field to read. Nothing here is proposed a
 
 | # | change | expected gain | effort | where |
 | --- | --- | --: | --- | --- |
-| 1 | compile the decode scan with `ONPU_GDN_DIRECT_DECODE=1` | **18-22** | one line + a parity check | `extra/rockchip/scan_native.py::_build` |
-| 2 | fold the K-tile accumulation into the fused Linear's C | **7-11** | medium, touches generated C | `extra/rockchip/npu_linear.py::_fused_source` / `NPULinear.__call__` |
-| 3 | take the decode graph out of the Python executor | **up to 110** | high, new mechanism | new module beside `extra/rockchip/npu_linear.py`; model hook at `tinygrad/llm/model.py:895` |
+| 1 | compile the decode scan with `ONPU_GDN_DIRECT_DECODE=1` | **18-22** | one line + a parity check | `extra/rockchip/kernels/cpu/scan_native.py::_build` |
+| 2 | fold the K-tile accumulation into the fused Linear's C | **7-11** | medium, touches generated C | `extra/rockchip/kernels/npu/npu_linear.py::_fused_source` / `NPULinear.__call__` |
+| 3 | take the decode graph out of the Python executor | **up to 110** | high, new mechanism | new module beside `extra/rockchip/kernels/npu/npu_linear.py`; model hook at `tinygrad/llm/model.py:895` |
 | 4 | explain and fix `E_62080_4` (1 call, 5-15 ms) | **up to 8** | low to measure, unknown to fix | identify the node first |
 | 5 | overlap CPU kernels with the NPU wait | up to 74 | closed for this architecture (§5) | — |
 | — | NPU device time | ~0 | — | at parity |
@@ -313,7 +313,7 @@ which is what a solved host side looks like.
 
 ### 1. Scan: enable the direct decode row
 
-- **File / function:** `extra/rockchip/scan_native.py::_build` — prepend
+- **File / function:** `extra/rockchip/kernels/cpu/scan_native.py::_build` — prepend
   `#define ONPU_GDN_DIRECT_DECODE 1` to `source` (before `recurrent.c` is spliced in at line 43).
   A per-shape parameter would keep prefill on the general path, but the direct path is already
   guarded to `rows==1 && capacity==1`, so a global define is safe and matches the reference.
@@ -332,7 +332,7 @@ which is what a solved host side looks like.
 
 ### 2. Fold the K-tile accumulate into the fused C
 
-- **File / function:** `extra/rockchip/npu_linear.py::_fused_source` (the `planes` loop, lines
+- **File / function:** `extra/rockchip/kernels/npu/npu_linear.py::_fused_source` (the `planes` loop, lines
   435-442) and `NPULinear.__call__` (the `acc = piece if acc is None else acc + piece` at line
   777).
 - **Change:** give `_FusedKey` a `k_tile` / `k_last` pair; when a Linear has more than one K tile,

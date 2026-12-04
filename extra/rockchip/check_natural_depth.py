@@ -29,7 +29,7 @@ from tinygrad import Tensor  # noqa: E402
 from tinygrad.helpers import round_up  # noqa: E402
 from tinygrad.runtime.autogen import rockchip as rk  # noqa: E402
 from tinygrad.runtime.ops_rockchip import Device, int8_task_plan_multi  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 # (label, m, n, k) - every pair the two models need: Qwen2-0.5B's hidden 896 at m=1 and 1280 at m>1.
 SHAPES = (("qwen2 attn/ffn 896x896", 1, 896, 896),

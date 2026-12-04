@@ -22,7 +22,7 @@ from tinygrad import Context, Tensor, UOp, dtypes
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.ops_rockchip import _encode_task_chain, _matmul_body, _matmul_parts
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 # --- the prefill batch: one submit for all 64 experts, with per-expert m patched at runtime ---------
 #

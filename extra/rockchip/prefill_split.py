@@ -25,7 +25,7 @@ from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.llm.tokenizer import SimpleTokenizer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
 import numpy as np  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 TEXT = ("The history of the printing press begins with movable type in East Asia. "
         "By the fifteenth century, metal type and oil-based ink made books cheap enough "

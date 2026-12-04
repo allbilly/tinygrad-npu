@@ -14,7 +14,7 @@ sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
 import decode_measure  # noqa: F401
 import thread_split; thread_split.install()
 import numpy as np
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer

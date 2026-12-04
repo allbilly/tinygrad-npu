@@ -42,7 +42,7 @@ and recorded the lever:
 > 2.183 -> 1.331 ms (depth 12288), about **39-40%**.
 
 Our gap is **60.4 ms** of prefill (539.5 vs 479.1). 39-40% of a 210.96 ms GELU component is **~82-84 ms** - larger than the
-whole gap. **But that shortcut already exists in this tree** (`M479`): `extra/rockchip/gelu_native.py` is wired at `model.py:127`
+whole gap. **But that shortcut already exists in this tree** (`M479`): `extra/rockchip/kernels/cpu/gelu_native.py` is wired at `model.py:127`
 behind `_gelu_ok(ffn_activation == "gelu_tanh" and fused layout)`, and its docstring records the same measurement -
 "bitwise ... 0/786432 differ ... 2.34x faster per element; the two-buffer layout is already 3.4x faster than that one".
 So the reference's 210.96 ms predates the change that is already shipped here, and the ~82 ms may already be banked.
@@ -159,7 +159,7 @@ Two things follow for dsocr:
 
 ### The gemma4 "SDK prefill selection" is a layout, not a switch (checked)
 
-`grep -i sdk` over `extra/rockchip/npu_linear.py` and `tinygrad/llm/model.py` returns **nothing** - no `SDK_PREFILL`, no
+`grep -i sdk` over `extra/rockchip/kernels/npu/npu_linear.py` and `tinygrad/llm/model.py` returns **nothing** - no `SDK_PREFILL`, no
 `sdk_prefill`, no per-shape selector. All 55 calls of `rockchip_linear_128_12288_1536` take our ported INT8 path and there is
 no second path to select.
 

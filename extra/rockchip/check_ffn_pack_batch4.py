@@ -25,7 +25,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
 
 ROWS, DEP, HALF, PW = 128, 4096, 12288, 4096
 #: `BLOCKED=0` lays the planes out row-major instead of the SDK `[colgroup][row][4]`. The pack must

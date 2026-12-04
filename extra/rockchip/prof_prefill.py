@@ -194,7 +194,7 @@ def main() -> int:
 
   t_load = time.time()
   model, _ = Transformer.from_gguf(str(args.ckpt), max_context=max_context)
-  from npu_linear import packed_weight_bytes, prepare_linears, replace_linears, fuse_linears
+  from kernels.npu.npu_linear import packed_weight_bytes, prepare_linears, replace_linears, fuse_linears
   fused = fuse_linears(model)
   n_linears = replace_linears(model)
   prepare_linears(model)

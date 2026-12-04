@@ -88,7 +88,7 @@ def our_source() -> str:
   code = f'''
 import sys
 sys.path.insert(0, "extra/rockchip"); sys.path.insert(0, ".")
-import attn_native as AN
+from kernels.cpu import attn_native as AN
 print(AN._source({TOKENS}, {CONTEXT}, heads={HEADS}, kv_heads={KV_HEADS}, dim={DIM}))
 '''
   out = subprocess.run([str(ROOT / ".venv/bin/python"), "-c", code], cwd=str(ROOT), capture_output=True, text=True)

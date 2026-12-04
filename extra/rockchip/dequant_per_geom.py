@@ -12,7 +12,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import thread_split; thread_split.install()
 from tinygrad import Device, Tensor
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 GEOMS = [(64,9216,2560,64),(64,2560,4096,96),(64,8192,2560,24),(64,4096,2560,24),
          (64,10240,2560,8),(64,32,2560,96),(128,2560,1024,32),(1,24576,2560,10)]

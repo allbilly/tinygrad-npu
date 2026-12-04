@@ -17,11 +17,11 @@ import thread_split
 thread_split.install()
 from tinygrad.llm.kernels import replay_c
 replay_c.install()
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 NL.SKIP_SYNCS = arm == "sync"
 NL.SKIP_QZ = arm == "qz"
 NL.SKIP_DQ = arm == "dq"
-import attn_native as AN
+from kernels.cpu import attn_native as AN
 # `model.py` imports `extra.rockchip.attn_native`; the bare name is a DIFFERENT module object, so
 # every attention arm below was setting a constant nothing read and the ablation never fired (M518).
 import importlib

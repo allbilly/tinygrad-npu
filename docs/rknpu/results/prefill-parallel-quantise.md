@@ -54,7 +54,7 @@ re-run cannot arbitrate a 12 ms question. The archived figure is the one being b
 
 ## What the lever was
 
-`PARALLEL_QUANT` in `extra/rockchip/npu_linear.py`: four-way quantise through the `rkpool` dispatch,
+`PARALLEL_QUANT` in `extra/rockchip/kernels/npu/npu_linear.py`: four-way quantise through the `rkpool` dispatch,
 inside the fused C, writing straight into the NPU-mapped payload so no copy is added.
 
 | | serial | 4-way |

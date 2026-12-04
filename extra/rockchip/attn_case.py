@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
 import numpy as np
 from tinygrad import Tensor
-from attn_native import attention
+from kernels.cpu.attn_native import attention
 
 T, CAP, POS = (int(x) for x in sys.argv[1:4])
 

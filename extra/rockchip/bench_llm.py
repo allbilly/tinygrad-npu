@@ -233,8 +233,8 @@ def main(*, replay_installed: bool = False) -> int:
     npu_linears = 0
     npu_bytes = 0
     if args.npu:
-        from npu_linear import packed_weight_bytes, prepare_linears, replace_linears
-        from npu_linear import fuse_linears
+        from kernels.npu.npu_linear import packed_weight_bytes, prepare_linears, replace_linears
+        from kernels.npu.npu_linear import fuse_linears
         # npu_linear.fuse_linears' own docstring says "MEASURED AND REJECTED -- do not call this"
         # (prefill 2771 -> 3179 ms, +14.7%) but kept "because the qkv half alone may pay at m==1".
         # This bench has always called it, so every quoted row includes it. The constant makes the

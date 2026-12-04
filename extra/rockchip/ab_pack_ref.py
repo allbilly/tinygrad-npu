@@ -78,7 +78,7 @@ def blocked(rng, cols: int) -> np.ndarray:
 
 def dispatch_kernel(d: pathlib.Path, pool: int):
   """The pack under the real `rkq_dispatch` pool: four row bands, one dispatch, as in the model."""
-  import ffn_pack_native as FP
+  from kernels.cpu import ffn_pack_native as FP
   loop = FP.loop_batch4(ROWS, DEP, 0, HALF, PW, True, True, lo="lo", hi="hi", dump=False)
   src = ("static float *g_fix_vals = 0;\n#define PACK_VALS_DUMP g_fix_vals\n"
          + FP.helpers() + FP.plane_helpers(ROWS, PW, True, True, HALF) + f"""
@@ -165,7 +165,7 @@ def main() -> int:
     print("ours ok", flush=True)
   if only == "disp":
     import thread_split; thread_split.install()   # registers rkpool, else `_pool_addr()` is None
-    import npu_linear as NL
+    from kernels.npu import npu_linear as NL
     pool = NL._pool_addr()
     print("pool_addr", pool, flush=True)
     lib = dispatch_kernel(d, pool)

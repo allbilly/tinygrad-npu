@@ -50,7 +50,7 @@ def main() -> int:
     from tinygrad.llm.model import Transformer
     from tinygrad.llm.tokenizer import SimpleTokenizer
     from tinygrad.uop.ops import UOp
-    import npu_linear as NL
+    from kernels.npu import npu_linear as NL
 
     kv, _ = gguf_parse(ckpt)
     try:

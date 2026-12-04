@@ -4,7 +4,7 @@
 
 ## What it does
 
-`extra/rockchip/ffn_tail_native.py` reads the gate/up int32 planes, dequantises them with the fused
+`extra/rockchip/kernels/cpu/ffn_tail_native.py` reads the gate/up int32 planes, dequantises them with the fused
 Linear's own expression (`(float)raw * a * w`, contraction off), applies the graph's `gelu_tanh`
 float4 body, and writes fp32. It replaces the in-call dequantise plus the separate activation kernel
 for gemma4's 35 FFN blocks.

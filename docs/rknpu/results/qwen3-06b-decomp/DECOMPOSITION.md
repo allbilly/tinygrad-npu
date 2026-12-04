@@ -119,7 +119,7 @@ A candidate fusion was checked and **excluded**: `model.NORM_IN_QUANT` is eligib
 in-process parity + A/B harness (`ab_norm_quant.py`), but its gate is `hasattr(self, "attn_qkv") and x.shape[1] == 1`
 - it folds the **pre-attention** norm into the quantise, not qk-norm. It cannot remove these launches.
 
-The kernel for this already exists and is **unwired**: `extra/rockchip/rmsnorm_native.py` does exactly the
+The kernel for this already exists and is **unwired**: `extra/rockchip/kernels/cpu/rmsnorm_native.py` does exactly the
 reduce+scale fusion ("the graph emits this as two kernels per call ... one kernel does both, with the graph's own
 arithmetic, in its own order, to stay bitwise"). Its own self-test, run now:
 

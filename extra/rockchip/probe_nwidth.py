@@ -26,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from tinygrad import Device, Tensor  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 M, K = 64, 2560
 REPS = int(sys.argv[1]) if len(sys.argv) > 1 else 40

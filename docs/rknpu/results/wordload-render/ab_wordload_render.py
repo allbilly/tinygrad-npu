@@ -36,7 +36,7 @@ from tinygrad.codegen import to_program_cache
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"
 STEPS, WARM, ROUNDS = 10, 4, 2

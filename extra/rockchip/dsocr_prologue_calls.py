@@ -26,8 +26,8 @@ RC.install()
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
-import q8_experts  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
+from kernels.npu import q8_experts  # noqa: E402
 
 CKPT = ("/home/orangepi/vlm-bench/baseline-20261021/checkpoints/"
         "DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf")

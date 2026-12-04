@@ -32,6 +32,9 @@ from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 _HERE = Path(__file__).resolve().parent
+# The .c bodies live at extra/rockchip/ because the probes outside this package read them there;
+# inside kernels/cpu the wrapper sits two levels below that directory.
+_SRC = _HERE.parent.parent
 H_, KVH_, D_ = 16, 4, 256
 
 _PROGRAM: dict[tuple[int, int], UOp] = {}
@@ -193,7 +196,7 @@ PV_NEW = """        H8 b0 = (H8){0, 0, 0, 0, 0, 0, 0, 0}, b1 = (H8){0, 0, 0, 0, 
 
 def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, dim: int = D_,
             fp32: bool = False, f16: bool = False) -> str:
-  body = (_HERE / "attn.c").read_text()
+  body = (_SRC / "attn.c").read_text()
   if "#ifdef PROBE" in body:
     body = body[:body.index("#ifdef PROBE")]
   from thread_split import pool_address

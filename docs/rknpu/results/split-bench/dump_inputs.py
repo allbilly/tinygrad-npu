@@ -24,7 +24,7 @@ if "Clang" not in _renderer:
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 from tinygrad.llm.kernels import replay_c as RC
 
 MAX = int(sys.argv[1]) if len(sys.argv) > 1 else 40

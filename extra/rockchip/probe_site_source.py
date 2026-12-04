@@ -47,7 +47,7 @@ def main() -> int:
   args = ap.parse_args()
 
   from tinygrad.llm.model import Transformer
-  import npu_linear as NL
+  from kernels.npu import npu_linear as NL
 
   model, _ = Transformer.from_gguf(args.ckpt, max_context=512)
   if not args.no_npu:

@@ -33,7 +33,7 @@ from tinygrad.runtime.ops_cpu import CPUProgram  # noqa: E402
 from tinygrad.runtime.ops_rockchip import Device, int8_task_plan_multi  # noqa: E402
 from tinygrad.runtime.autogen import rockchip as rk  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 from tinygrad.runtime.ops_rockchip import _int8_padded_depth  # noqa: E402
 
 CK = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf"

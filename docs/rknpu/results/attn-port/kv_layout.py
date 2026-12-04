@@ -18,7 +18,7 @@ from tinygrad import Tensor, dtypes
 from tinygrad.uop.ops import Ops, UOp
 import importlib
 AN = importlib.import_module("extra.rockchip.attn_native"); sys.modules["attn_native"] = AN
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 from tinygrad.llm.model import Transformer
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf"

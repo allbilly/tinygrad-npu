@@ -1,6 +1,6 @@
 # DeepSeekOCR NPU prefill: where the ~13 s for 6 blocks could be
 
-Scope: read-only analysis of `extra/rockchip/npu_experts_prefill.py` and the code it calls.
+Scope: read-only analysis of `extra/rockchip/kernels/npu/npu_experts_prefill.py` and the code it calls.
 No measurement was taken for this document. Every number below is either **arithmetic**
 from the source or **quoted** from a named artifact; nothing here is a new reading.
 
@@ -48,7 +48,7 @@ Note `padded == k` for both shapes, so every `k` in the C body is the model's re
 
 ## 2. Every phase in the emitted C function, with its operation count
 
-All line numbers are in `extra/rockchip/npu_experts_prefill.py`, inside the `_source`
+All line numbers are in `extra/rockchip/kernels/npu/npu_experts_prefill.py`, inside the `_source`
 f-string (`:47-144`).
 
 | # | phase | lines | operation count per call | gate/up | down | per block (g+u+d) |
@@ -257,7 +257,7 @@ durations into a small host array the plan already owns — this is the only pla
 cost can be attributed without the harness changing submission order, and it runs inside the
 existing 6-block `--npu-prefill` invocation.
 
-Exact sites in `_source` (`extra/rockchip/npu_experts_prefill.py`), one slot per phase:
+Exact sites in `_source` (`extra/rockchip/kernels/npu/npu_experts_prefill.py`), one slot per phase:
 
 | slot | line | what to time |
 | --: | --- | --- |

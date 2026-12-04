@@ -54,7 +54,7 @@ beforehand, no `bench_llm` was running, and one process was used throughout.
 
 `sanity.json` and `check_fused_src.py` in this directory are **not** from this task; they were left
 by the coordinating session and are untouched. The working tree also carried that session's
-`PARALLEL_DEQUANT` work in `extra/rockchip/npu_linear.py`; it defaults to `False` and its serial
+`PARALLEL_DEQUANT` work in `extra/rockchip/kernels/npu/npu_linear.py`; it defaults to `False` and its serial
 branch emits the committed source verbatim (`_fused_source`: `pool is None` → `par_prelude=""`,
 `par_dispatch=f"{planes}"`, `par_group=""`), so the fused Linear executed here is the baseline one.
 

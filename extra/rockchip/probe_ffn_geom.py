@@ -19,7 +19,7 @@ from tinygrad.llm.kernels import replay_c as RC
 RC.install()
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf"
 

@@ -4,7 +4,7 @@ import sys
 sys.path.insert(0, "/home/orangepi/pr/tinygrad"); sys.path.insert(0, "/home/orangepi/pr/tinygrad/extra/rockchip")
 import numpy as np
 from tinygrad import Tensor
-import ffn_pack_native as FP
+from kernels.cpu import ffn_pack_native as FP
 
 rows, dep, half, pw = 128, 4096, 12288, 4096
 rng = np.random.default_rng(11)

@@ -25,7 +25,7 @@ from tinygrad import Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.runtime.ops_cpu import CPUProgram
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 TARGETS = ("r_896_6_40_32", "r_320_6_4_28_32")
 seen: set[str] = set()

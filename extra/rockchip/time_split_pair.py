@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE))
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.engine.jit import TinyJit  # noqa: E402
 
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 N, K = 2560, 4096
 rng = np.random.default_rng(0)

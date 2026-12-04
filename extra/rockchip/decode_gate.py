@@ -452,7 +452,7 @@ def build_model(*, stock: bool, context: int, embd: bool):
   from tinygrad.llm.model import Transformer
   from tinygrad.llm.tokenizer import SimpleTokenizer
   from tinygrad.llm.gguf import gguf_parse
-  import npu_linear as NL
+  from kernels.npu import npu_linear as NL
   kv, _ = gguf_parse(CKPT)
   model, _ = Transformer.from_gguf(CKPT, max_context=context)
   installed = 0

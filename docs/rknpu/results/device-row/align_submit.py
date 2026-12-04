@@ -19,7 +19,7 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT / "extra/rockchip")); sys.path.insert(0, str(ROOT))
 from tinygrad import Device, Tensor
 from tinygrad.engine.jit import TinyJit
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 REPS = int(sys.argv[1]) if len(sys.argv) > 1 else 10
 ALLOCS = int(sys.argv[2]) if len(sys.argv) > 2 else 8

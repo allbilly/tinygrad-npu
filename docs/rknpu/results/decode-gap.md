@@ -1036,7 +1036,7 @@ is the strongest agreement between a CPU delta and a wall delta yet measured her
 | `rockchip_argmax_1_248320`, ported SIMD kernel | 1.55 ms | **0.10 ms** |
 | reference `gpt2_argmax` | -- | 0.086 ms |
 
-The ported kernel (`extra/rockchip/argmax_native.py`, the reference's 4 x float4 first-maximum
+The ported kernel (`extra/rockchip/kernels/cpu/argmax_native.py`, the reference's 4 x float4 first-maximum
 kernel, adapted to this tree's packed-args ABI) is bit-identical to `argmax` at (1,16), (1,64) and
 (1,248320). In the model it costs **0.10 ms** against the reference's 0.086 -- **now at parity**.
 

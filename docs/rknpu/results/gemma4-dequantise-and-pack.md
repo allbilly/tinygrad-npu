@@ -294,7 +294,7 @@ the strength of the weak gate - but the label was wrong and is corrected here (M
 
 ## 12. KV+rope fusion (`KV_ROPE_FUSED`), implemented and rejected
 
-`extra/rockchip/kv_rope_native.py` existed with a bitwise self-test but had never been wired for
+`extra/rockchip/kernels/cpu/kv_rope_native.py` existed with a bitwise self-test but had never been wired for
 gemma4. Wired into `Gemma4Attention._attend` for the 15 non-shared layers (a shared layer reads the
 source layer's cache and stores nothing), replacing `apply_rope(k)` -> `Tensor.stack(k,v)` ->
 masked store with one kernel.

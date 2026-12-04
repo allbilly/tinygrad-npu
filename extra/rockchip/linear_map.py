@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 from tinygrad import nn, Tensor  # noqa: E402,F401
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 
 def walk(node, prefix: str, out: list, depth: int = 0) -> None:

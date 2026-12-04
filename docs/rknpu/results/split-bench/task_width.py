@@ -31,7 +31,7 @@ import numpy as np  # noqa: E402
 from tinygrad import Device, Tensor  # noqa: E402
 from tinygrad.engine.jit import TinyJit  # noqa: E402
 from tinygrad.runtime import ops_rockchip as RK  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 M, N, K = 1, 2560, 4096                 # the ffn_down K tile at decode
 BYTES = N * K                           # weight bytes touched per call, identical in every arm

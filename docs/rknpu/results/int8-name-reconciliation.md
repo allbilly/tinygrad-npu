@@ -66,7 +66,7 @@ the reference profile is therefore the number of rows that task actually wrote.
 ### 1.2 Ours: `rockchip_linear_{m}_{n}_{k}` = (per-source rows, columns, depth)
 
 ```python
-# extra/rockchip/npu_linear.py:583
+# extra/rockchip/kernels/npu/npu_linear.py:583
 sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.n}_{key.k}"))
 ```
 
@@ -74,7 +74,7 @@ sink = UOp.sink(out, inp, params, arg=KernelInfo(f"rockchip_linear_{key.m}_{key.
 which never reaches the name:
 
 ```python
-# extra/rockchip/npu_linear.py:602-632
+# extra/rockchip/kernels/npu/npu_linear.py:602-632
     def __init__(self, dev, m: int, n: int, k: int, depth_in: int, cores: int, column_offset: int,
                  row_stride: int, row_offset: int, k_offset: int, weight_dma: int, w_scale_addr: int, m_rows: int = 0):
         rows_total = m_rows or m
@@ -98,7 +98,7 @@ which never reaches the name:
 submit:
 
 ```python
-# extra/rockchip/npu_linear.py:706-719 — _fused_plan
+# extra/rockchip/kernels/npu/npu_linear.py:706-719 — _fused_plan
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
     # narrow n (e.g. ssm_beta, n=num_v_heads=32), and the two-source chain needs 3 parts per source.
     m_task, m_rows = ((64, m) if (m == 128 and k > 2048
@@ -112,7 +112,7 @@ submit:
 with the caller selecting `step = 128` for a 128-token prefill:
 
 ```python
-# extra/rockchip/npu_linear.py:837-845
+# extra/rockchip/kernels/npu/npu_linear.py:837-845
         row_tile = (128 if k_max <= 2048 else 64) if self.int8 else max(1, min(64, 65536 // k_max))
         ...
         merge = (2 * row_tile if (self.int8 and rows == 2 * row_tile

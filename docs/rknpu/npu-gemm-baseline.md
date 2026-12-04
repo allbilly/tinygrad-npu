@@ -4,7 +4,7 @@
 
 # NPU GEMM baseline — INT8, Qwen3.5 4B
 
-Every `nn.Linear` replaced by `NPULinear` (`extra/rockchip/npu_linear.py`),
+Every `nn.Linear` replaced by `NPULinear` (`extra/rockchip/kernels/npu/npu_linear.py`),
 issuing one matmul per (row, column, K) tile. Attention, norms, softmax, rope,
 embedding, sampling and the KV cache stay on the CPU host.
 
@@ -118,7 +118,7 @@ native-replay port, not a kernel tweak.
 
 ## The fused INT8 Linear: one C function per Linear
 
-`packed_matmul_int8_fused` (`extra/rockchip/npu_linear.py`) replaces the six
+`packed_matmul_int8_fused` (`extra/rockchip/kernels/npu/npu_linear.py`) replaces the six
 launches above with **one CALL** whose body is a single C function. It
 
 1. quantizes the fp32 activation straight into an NPU mapping (per-row

@@ -30,7 +30,7 @@ def main() -> int:
         return 2
 
     sys.path.insert(0, HERE)
-    import npu_linear
+    from kernels.npu import npu_linear
 
     original = npu_linear.packed_matmul_int8_fused
     stats = {"calls": 0, "ns": 0, "max_ns": 0}

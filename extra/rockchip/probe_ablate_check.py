@@ -9,8 +9,8 @@ import numpy as np
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
-import attn_native as AN
+from kernels.npu import npu_linear as NL
+from kernels.cpu import attn_native as AN
 ck=sys.argv[1]
 QK, PV = AN.QK_NEW, AN.PV_NEW
 QK_SKIP = """    for (int j = 0; j <= last; j++) { sc[0][j] = 0.0f; sc[1][j] = 0.0f; }"""

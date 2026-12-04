@@ -25,7 +25,7 @@ RC.install()
 
 import numpy as np
 from tinygrad import Tensor
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 M, K, N0, N1 = 128, 3072, 12288, 4096   # Phi3's fused gate/up prefill geometry
 

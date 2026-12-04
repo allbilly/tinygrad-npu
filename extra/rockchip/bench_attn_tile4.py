@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import decode_measure  # noqa: E402,F401  pin the A76 cluster
 import thread_split  # noqa: E402
 thread_split.install()
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 WORK = HERE / "attn_tile4"
 H, KVH, D, CAP, TOK, POS = 16, 4, 256, 512, 128, 0

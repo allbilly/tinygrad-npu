@@ -19,7 +19,7 @@ from tinygrad.llm.model import FFNBlock, TransformerConfig
 from tinygrad.runtime.ops_rockchip import RockchipBuffer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 import thread_split as TS
 
 ROWS, K, N = 128, 4096, 1536

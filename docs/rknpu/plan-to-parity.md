@@ -514,7 +514,7 @@ domain, so the barrier cannot return before A finished.
    wall(BLOCK + CPU work), (c) no error from either ioctl. Any one failing ends this plan.
 2. **Move the dequantise into the window - one C-level reorder, no new kernel.** The fused call is
    already three stages in one function: quantise, submit, dequantise (`_fused_source` in
-   `extra/rockchip/npu_linear.py`, the `planes_serial` block after the submit). The change is the
+   `extra/rockchip/kernels/npu/npu_linear.py`, the `planes_serial` block after the submit). The change is the
    order of the last two, for `m == 1` only:
 
    ```

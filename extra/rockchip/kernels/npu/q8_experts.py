@@ -29,7 +29,7 @@ import numpy as np
 
 from tinygrad import Tensor, dtypes
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 BLOCK = 32          # Q8_0 group
 BYTES = 34          # fp16 scale + 32 int8 codes

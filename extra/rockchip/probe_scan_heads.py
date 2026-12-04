@@ -17,7 +17,7 @@ import thread_split; thread_split.install()
 import numpy as np
 from tinygrad import Tensor
 from tinygrad.engine.jit import TinyJit
-import scan_native as SN
+from kernels.cpu import scan_native as SN
 
 
 def bench(heads: int, steps: int = 20):

@@ -21,7 +21,7 @@ from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
 import tinygrad.engine.realize as RZ
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 WANT = os.environ.get("TRACE_KERNEL", "E_524288_3")
 CKPT = "/home/orangepi/vlm-bench/baseline-20261021/checkpoints/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf"

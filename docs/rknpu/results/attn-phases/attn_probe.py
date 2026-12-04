@@ -23,7 +23,7 @@ ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT / "extra" / "rockchip"))
 sys.path.insert(0, str(ROOT))
 
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 HEAD = """#include <stdio.h>
 #include <stdlib.h>

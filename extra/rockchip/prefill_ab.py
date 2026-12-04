@@ -19,7 +19,7 @@ TS.install()
 import tinygrad.codegen as CG
 from tinygrad.llm.kernels import replay_c as RC
 RC.install()
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 NL.FUSE_QKV_GATE = sys.argv[1] == "1"
 TRIALS = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 from tinygrad import Tensor

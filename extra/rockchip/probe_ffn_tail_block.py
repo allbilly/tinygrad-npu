@@ -24,7 +24,7 @@ import numpy as np  # noqa: E402
 from tinygrad import Tensor, dtypes  # noqa: E402
 from tinygrad.llm.gguf import gguf_parse  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 
 def gelu_ref(g: np.ndarray, u: np.ndarray) -> np.ndarray:

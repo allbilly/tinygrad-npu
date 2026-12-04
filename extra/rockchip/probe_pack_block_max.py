@@ -26,7 +26,7 @@ def dump(out_path: str) -> int:
   import decode_measure  # noqa: F401
   import thread_split
   thread_split.install()
-  import npu_linear as NL
+  from kernels.npu import npu_linear as NL
   from tinygrad import Tensor
   from tinygrad.llm.gguf import gguf_parse
   from tinygrad.llm.model import Transformer
@@ -36,7 +36,7 @@ def dump(out_path: str) -> int:
   NL.FFN_PACK_NATIVE = True
   # Capture the plane addresses when the Pack is built: the fused plans pool their allocations, so a
   # post-run `plan.out.addr` is not necessarily the buffer that was written (M576).
-  import ffn_pack_native as FP
+  from kernels.cpu import ffn_pack_native as FP
   recorded: list[tuple] = []
   _orig_pack_init = FP.Pack.__init__
   def _pack_init(self, *a, **kw):

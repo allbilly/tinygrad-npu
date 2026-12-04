@@ -167,7 +167,7 @@ def main() -> int:
   from tinygrad.llm.model import Transformer
   from tinygrad.runtime.support.compiler_cpu import ClangCompiler
   from tinygrad.uop.ops import Ops, UOp
-  import npu_linear as NL
+  from kernels.npu import npu_linear as NL
 
   if Device.DEFAULT != "CPU": parser.error("the source capture expects a CPU host device (DEV=CPU:CLANG)")
   # thread_split closes over the old compiler method. Install the inner hook first.

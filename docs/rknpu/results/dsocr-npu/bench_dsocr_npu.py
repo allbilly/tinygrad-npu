@@ -24,8 +24,8 @@ thread_split.install()
 from tinygrad.llm.kernels import replay_c  # noqa: E402
 replay_c.install()
 
-import moe_npu  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import moe_npu  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 import tinygrad.llm.model as M  # noqa: E402
 
 # `--q8-experts` installs the packed-Q8 CPU bodies instead of the NPU plans. The install runs after
@@ -51,9 +51,9 @@ _orig_prepare = NL.prepare_linears
 def _prepare(model, *a, **kw):
   result = _orig_prepare(model, *a, **kw)
   if Q8_EXPERTS and any(hasattr(b, "ffn_gate_exps") for b in getattr(model, "blk", [])):
-    import q8_experts
+    from kernels.npu import q8_experts
     if NPU_PREFILL:
-      import npu_experts_prefill as NP
+      from kernels.npu import npu_experts_prefill as NP
       from tinygrad.runtime.ops_rockchip import Device
       n_npu = NP.install_npu_prefill(model, Device["ROCKCHIP"], 128, layers=NPU_PREFILL_LAYERS)
       print(f"[npu-prefill] installed {n_npu} layers", flush=True)

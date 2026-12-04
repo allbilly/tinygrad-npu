@@ -117,7 +117,7 @@ Three named blockers, all observed, none structural:
 
 1. `UnsupportedReplay('no NPU work')` — `rockchip_replay.py:402` requires at least one NPU
    `Ops.CALL` or an `RNPA` attention binary. Our NPU work is a **CPU** program that issues the
-   ioctl itself (`extra/rockchip/npu_linear.py:493-506`, `_FusedInt8Plan.__call__` `:552`), so the
+   ioctl itself (`extra/rockchip/kernels/npu/npu_linear.py:493-506`, `_FusedInt8Plan.__call__` `:552`), so the
    gate rejects a graph that is entirely replayable. Observed: `results/port-replay-try5.log`
    (`"reason": "no NPU work"`, `native_runs: 0`). This is the blocking one.
 2. `ModuleNotFoundError: tinygrad.runtime.support.rockchip_attention` —
@@ -145,8 +145,8 @@ Depends on 3.1: `DecodeLoop.__init__` asserts `self.native is not None`
 | | |
 | --- | --- |
 | status | **(b)** — the C file is byte-identical, the `#define` is never emitted |
-| replaces | 24 `cpu_gated_delta_scan` calls/token. Our entry (`extra/rockchip/scan_native.py:61-65`) only ever calls the general path, which transposes the whole state through `float columns[256*256]` (`recurrent.c:80,88-89`) before doing 128×128 MACs. At `capacity==1` that transpose is pure overhead. |
-| where it goes | `extra/rockchip/scan_native.py:43-46` — prepend `#define ONPU_GDN_DIRECT_DECODE 1` to the body; the existing baked `start=1` (`:64`) already satisfies `start>0` |
+| replaces | 24 `cpu_gated_delta_scan` calls/token. Our entry (`extra/rockchip/kernels/cpu/scan_native.py:61-65`) only ever calls the general path, which transposes the whole state through `float columns[256*256]` (`recurrent.c:80,88-89`) before doing 128×128 MACs. At `capacity==1` that transpose is pure overhead. |
+| where it goes | `extra/rockchip/kernels/cpu/scan_native.py:43-46` — prepend `#define ONPU_GDN_DIRECT_DECODE 1` to the body; the existing baked `start=1` (`:64`) already satisfies `start>0` |
 | estimate | **−14 to −22 ms/token**, or **−5 ms** on the reference's own measurement |
 | reasoning | our per-call cost from the trace is 0.025–0.035 s per 24 calls = **1.0–1.5 ms/call** (`results/native-prof.log` `graph_rows`, 2-decimal rounding). `direct_row` removes the transpose and both re-reads. The reference's ratio is 0.154605 / 0.387674 = 0.40 (`ref-tinygrad-extract.md:729`), so 60 % of the call is removable → 0.6–0.9 ms × 24. The same archive's **end-to-end A/B on this exact model** measured 6.235 → 6.424 tok/s = **4.7 ms/token** (`ref-tinygrad-extract.md:728`). Plan with 5 ms, hope for 20 |
 | verify | function-boundary bitwise: `direct_row` is documented "exact key-ordered recurrence" (`recurrent.c:15-16`) so the scan output buffer must match byte-for-byte; then 3+3 for the rate |
@@ -160,7 +160,7 @@ Guard check against our geometry: `rows=1`, `capacity=1` (baked `tokens=1`), `al
 | --- | --- |
 | status | **(b)** implemented, deliberately disabled |
 | replaces | 48 submits/token for `ffn_gate` + `ffn_up` with 24, by the code's own count |
-| where it goes | `extra/rockchip/npu_linear.py:887` — the `if False and all(hasattr(node, "ffn_gate"), ...)` branch |
+| where it goes | `extra/rockchip/kernels/npu/npu_linear.py:887` — the `if False and all(hasattr(node, "ffn_gate"), ...)` branch |
 | estimate | **−4 to −9 ms/token** |
 | reasoning | the device still does the same MACs, so what disappears is 24 submits' worth of dispatch and ioctl wrapper — 24 × ~0.2 ms ≈ 5 ms — plus one quantise per fused pair, minus whatever the 24.5 %-wider tile costs on the device. The docstring says the fused width 19456 "still splits into two submits" above the 12288 **prefill** limit, but "at m==1 the limit is 24576 so decode gets one submit instead of two" (`npu_linear.py:855-857`). It was disabled because of a **prefill** regression (+14.7 %, `:837-841`), which is not a decode argument |
 | verify | full 3+3 — submit count changes, arithmetic is bit-identical by construction (`npu_linear.py:846-853`), so also check identical ids |
@@ -182,7 +182,7 @@ Guard check against our geometry: `rows=1`, `capacity=1` (baked `tokens=1`), `al
 | --- | --- |
 | status | **(c)** — the reference's version of this is `ONPU_NORM_QUANT_DECODE` (#13), which is *off* at 4 B |
 | replaces | our decode norm is a reduce + a scale program (`r_640_4` ×65 and `E_640_4` ×97 in `results/native-prof.log` `graph_rows`; 640×4 = 2560 = hidden width, so the pair is inferred, not confirmed) followed by the fused Linear, which **re-quantises the row inside its own C function** (`npu_linear.py:552-568`). The norm tail and the quantise can be one program. |
-| where it goes | `extra/rockchip/npu_linear.py:411-492` (`_fused_source`) — add an optional norm+quant prelude with the gamma pointer and eps baked |
+| where it goes | `extra/rockchip/kernels/npu/npu_linear.py:411-492` (`_fused_source`) — add an optional norm+quant prelude with the gamma pointer and eps baked |
 | estimate | **−12 to −16 ms/token** before 3.1; **−1 to −2 ms after** |
 | reasoning | 65 `r_640_4` + 97 `E_640_4` = 162 programs are width-2560-shaped; if the norm accounts for two per layer plus the final one, ~130 are ours to remove. At 106 µs of bookkeeping each that is ~14 ms; the arithmetic merge itself is small (~1 ms). **This value is almost entirely dispatch, so it evaporates the moment 3.1 lands.** Do not do this before 3.1. |
 | verify | function-boundary bitwise on the uint8 payload + per-row scale (the quantise contract is `npu_linear.py:126-155`) |
@@ -193,7 +193,7 @@ Guard check against our geometry: `rows=1`, `capacity=1` (baked `tokens=1`), `al
 | --- | --- |
 | status | **(c)** |
 | replaces | the gate/up dequantise, the separate `silu(gate)*up` pass (`extra/rockchip/swiglu.c`, wired as a standalone elementwise kernel) and the re-quantise inside the down Linear |
-| where it goes | new kernel alongside `extra/rockchip/swiglu_native.py`; the reference's shape is `llm/kernels/rockchip_int8.py:588-671` (`_ffn_pack` / `ffn_pack`), with `_sigmoid_source` (`rockchip_cpu.py:56-67`) providing the bit-exact scalar sigmoid |
+| where it goes | new kernel alongside `extra/rockchip/kernels/cpu/swiglu_native.py`; the reference's shape is `llm/kernels/rockchip_int8.py:588-671` (`_ffn_pack` / `ffn_pack`), with `_sigmoid_source` (`rockchip_cpu.py:56-67`) providing the bit-exact scalar sigmoid |
 | estimate | **−3 to −6 ms/token** before 3.1; **−1 to −2 ms after** |
 | reasoning | 24 GDN layers × 2 programs removed, and one fewer fp32 round trip of 4608 floats. The reference measures its pack at 0.726 ms/token for 28 calls on MiniCPM3 (`oNPU/progress.md:361`) |
 | verify | function-boundary bitwise on the fp16 packed output — requires the scalar `_sigmoid_source` path, exactly as `rockchip_cpu.py:724` selects it for non-tiled (decode) shapes |
@@ -244,7 +244,7 @@ Two concrete hazards if they are attempted anyway:
   applied at `ClangCompiler.compile_cached` reached **7 of ~30** kernels without it. This bites any
   plan to rewrite *generated* `E_*`/`r_*` programs, e.g. a norm-flattening transform. Our own
   hand-built kernels are safe (they call `compile_cached` directly,
-  `extra/rockchip/scan_native.py:98`), because they are single-task compiles.
+  `extra/rockchip/kernels/cpu/scan_native.py:98`), because they are single-task compiles.
 
 `ONPU_GDN_DECODE_SPIN` additionally has a correctness argument against it: pooling a **stateful**
 scan means a partial completion can never be replayed serially — the reference makes the same point

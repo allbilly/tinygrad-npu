@@ -23,10 +23,10 @@ slower". **That comparison is not real.** Recorded evidence:
 
 Why `qwen35-4b` is FP16 and not INT8:
 
-- `git show HEAD:extra/rockchip/npu_linear.py` contains **zero** occurrences of
+- `git show HEAD:extra/rockchip/kernels/npu/npu_linear.py` contains **zero** occurrences of
   `int8`, `quantize_rows` or `pack_weight_int8`. The entire INT8 weight path is
   an **uncommitted working-tree diff**; no commit ever added it
-  (`git log --all --oneline -- extra/rockchip/npu_linear.py` returns only
+  (`git log --all --oneline -- extra/rockchip/kernels/npu/npu_linear.py` returns only
   `933d2580f` and `1fc3f4b3e`, both FP16-only).
 - `git show HEAD:extra/rockchip/bench_llm.py` has no `npu_weight_bytes` field, so
   a report without that field was produced by the HEAD script, i.e. the FP16
@@ -48,7 +48,7 @@ load is `prepare()`, and 86% of that is the `quantize_rows` op chain.**
 
 Harness: `_Domains.place` monkeypatched to return `"CPU"`, so the final
 `.to(device)` is a no-op and `/dev/dri/card1` is never opened. Everything else is
-the production `NPULinear.prepare()` (`extra/rockchip/npu_linear.py:203-222`).
+the production `NPULinear.prepare()` (`extra/rockchip/kernels/npu/npu_linear.py:203-222`).
 
 ### 1.1 Whole-model total
 
@@ -134,10 +134,10 @@ by this model. It must still be implemented — other checkpoints hit it.
 ### 2.1 What to build
 
 Replace the `quantize_rows` call in `pack_weight_int8`
-(`extra/rockchip/npu_linear.py:83-89`) with a single hand-written kernel that
+(`extra/rockchip/kernels/npu/npu_linear.py:83-89`) with a single hand-written kernel that
 reads the fp16 tile and writes int8 codes plus fp32 per-row scales, in the
 `_QUANTIZE_SOURCE` / `_quantize_program` style already in the file
-(`extra/rockchip/npu_linear.py:92-142`).
+(`extra/rockchip/kernels/npu/npu_linear.py:92-142`).
 
 The existing `_QUANTIZE_SOURCE` takes `const float *input` because it serves the
 *activation* path (`int8_payload`, `npu_linear.py:145-154`, fed `x.float()`).
@@ -354,8 +354,8 @@ generated token ids must be identical. Then one full 128/64 run to confirm
 
 | file | change |
 | --- | --- |
-| `extra/rockchip/npu_linear.py` | add `_WEIGHT_QUANTIZE_SOURCE` + `_weight_quantize_source(rows, depth, padded, header)` + `_weight_quantize_program(...)`; change `pack_weight_int8` (`:83-89`) to call it instead of `quantize_rows` |
-| `extra/rockchip/npu_linear.py` | keep `quantize_rows` (`:77-80`) — it is the reference for Gate A and still used by nothing else in the weight path |
+| `extra/rockchip/kernels/npu/npu_linear.py` | add `_WEIGHT_QUANTIZE_SOURCE` + `_weight_quantize_source(rows, depth, padded, header)` + `_weight_quantize_program(...)`; change `pack_weight_int8` (`:83-89`) to call it instead of `quantize_rows` |
+| `extra/rockchip/kernels/npu/npu_linear.py` | keep `quantize_rows` (`:77-80`) — it is the reference for Gate A and still used by nothing else in the weight path |
 | `docs/rknpu/npu-gemm-baseline.md` | record the new `load_seconds` and the stage split once Gate C passes |
 
 No change to `tinygrad/llm/model.py`, no change to the matmul, no change to the

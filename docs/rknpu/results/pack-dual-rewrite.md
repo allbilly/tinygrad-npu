@@ -92,5 +92,5 @@ quoted as a per-layer saving either way.
 
 * `extra/rockchip/check_pack_dual.py` — bitwise + timing gate for the dual writer.
 * `extra/rockchip/probe_pack_classes.py` — class counters per arm, no site timer.
-* `extra/rockchip/ffn_pack_native.py` — `loop_dual` (correct and bitwise, unused).
+* `extra/rockchip/kernels/cpu/ffn_pack_native.py` — `loop_dual` (correct and bitwise, unused).
 * Raw logs: `docs/rknpu/results/pack-classes/off.log`, `off2.log`, `on.log`.

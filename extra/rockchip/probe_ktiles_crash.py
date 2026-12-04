@@ -1,7 +1,7 @@
 import sys; sys.path.insert(0,'/home/orangepi/pr/tinygrad/extra/rockchip')
 import numpy as np
 from tinygrad import Tensor
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 n,k=896,4864
 W=(np.random.default_rng(5).standard_normal((n,k))*0.05).astype(np.float32)
 def pack(w):

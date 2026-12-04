@@ -39,7 +39,7 @@ from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from ffn_tail_native import _ACT, _TYPES, _DEQ, _renderer  # noqa: E402
+from kernels.cpu.ffn_tail_native import _ACT, _TYPES, _DEQ, _renderer  # noqa: E402
 
 
 #: Four-lane exp2 with the reference's `rockchip_exp2_unchecked` schedule: the same polynomial, the

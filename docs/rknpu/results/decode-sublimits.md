@@ -248,7 +248,7 @@ Ordered by expected effect per line of risk. Each is a single-function change.
 
 ### A. Take the `direct_row` branch in the decode scan — one line, host work only
 
-- **Where**: `extra/rockchip/scan_native.py:_build` (`:41-45`), which assembles the C source, or
+- **Where**: `extra/rockchip/kernels/cpu/scan_native.py:_build` (`:41-45`), which assembles the C source, or
   `extra/rockchip/recurrent.c:17-19`.
 - **Change**: prepend `#define ONPU_GDN_DIRECT_DECODE 1` to the generated source. The macro already
   exists, is `#ifndef`-guarded, and the predicate at `recurrent.c:75-79` tests
@@ -272,7 +272,7 @@ Ordered by expected effect per line of risk. Each is a single-function change.
 
 ### B. Merge `ffn_down`'s three K tiles into one submit — 64 fewer submits, bitwise
 
-- **Where**: `extra/rockchip/npu_linear.py:_FusedInt8Plan.__init__` (`:527-534`) and the `planes` block
+- **Where**: `extra/rockchip/kernels/npu/npu_linear.py:_FusedInt8Plan.__init__` (`:527-534`) and the `planes` block
   of `_fused_source` (`:434-442`); `_fused_plan` (`:612-629`) to key on three sources.
 - **Change**: for `depth > K_TILE`, call `int8_task_plan_multi` with the three tiles as three sources
   (`(m, n, k, payload, weight_dma+k_offset*k, out_plane+k)`), 9 bodies = 3 tasks per core, and have the
@@ -290,7 +290,7 @@ Ordered by expected effect per line of risk. Each is a single-function change.
 
 ### C. Concatenate `attn_qkv` + `attn_gate` per GDN block — 24 fewer submits, bitwise
 
-- **Where**: `extra/rockchip/npu_linear.py:fuse_linears` (`:861-895`) — a second pair next to the existing
+- **Where**: `extra/rockchip/kernels/npu/npu_linear.py:fuse_linears` (`:861-895`) — a second pair next to the existing
   `attn_q`/`attn_k`/`attn_v` case — plus the split at `model.py:GatedDeltaNetBlock._attention` (`:768`,
   `:777-780`).
 - **Change**: build one Linear of `8192+4096 = 12288` columns (`_cat_linears`, `:815-831`). Exact for the

@@ -30,7 +30,7 @@ from tinygrad import Device, Tensor
 from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 REF = pathlib.Path(__file__).resolve().parents[2] / "docs/rknpu/results/ref-gemma4-schedule/run3/calls.jsonl"
 

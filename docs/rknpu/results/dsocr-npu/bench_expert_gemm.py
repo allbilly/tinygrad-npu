@@ -25,7 +25,7 @@ from tinygrad.llm.kernels import replay_c as RC
 RC.install()
 
 from tinygrad import Tensor, TinyJit  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 from tinygrad.runtime.ops_rockchip import _int8_padded_depth  # noqa: E402
 
 CPU_GATE_UP_MS, CPU_DOWN_MS = 15.18, 6.46      # measured, after the 4-way split

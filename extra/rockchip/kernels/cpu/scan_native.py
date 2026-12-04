@@ -31,6 +31,9 @@ from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 _HERE = Path(__file__).resolve().parent
+# The .c bodies live at extra/rockchip/ because the probes outside this package read them there;
+# inside kernels/cpu the wrapper sits two levels below that directory.
+_SRC = _HERE.parent.parent
 
 
 def _renderer() -> ClangRenderer:
@@ -40,7 +43,7 @@ def _renderer() -> ClangRenderer:
 
 def _build(batch: int, heads: int, tokens: int, value_dim: int, key_dim: int, alpha_dim: int) -> UOp:
   from thread_split import pool_address
-  body = (_HERE / "recurrent.c").read_text() \
+  body = (_SRC / "recurrent.c").read_text() \
     .replace("int cpu_gated_delta_scan(", "static int cpu_gated_delta_scan(") \
     .replace("int cpu_gated_delta_scan_pooled(", "static int cpu_gated_delta_scan_pooled(")
   # CPUProgram jumps to offset 0, so the entry must be the first function; the body starts with

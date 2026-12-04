@@ -19,7 +19,7 @@ import numpy as np
 
 from tinygrad import Tensor, dtypes, nn
 
-from npu_linear import (K_TILE, _int8_padded_depth, pack_weight_int8, packed_matmul_int8,
+from kernels.npu.npu_linear import (K_TILE, _int8_padded_depth, pack_weight_int8, packed_matmul_int8,
                         packed_matmul_int8_fused)
 
 # (n, k, m, rows, column_offset) — the 4B's projections, decode rows and prefill tiles.

@@ -52,7 +52,7 @@ def _swiglu_native_module():
     from extra.rockchip.swiglu_native import gated, supported
   except ImportError:
     try:
-      from swiglu_native import gated, supported
+      from kernels.cpu.swiglu_native import gated, supported
     except ImportError:
       return None, None
   return gated, supported
@@ -76,7 +76,7 @@ def _rmsnorm_native_module():
     from extra.rockchip.rmsnorm_native import norm, supported
   except ImportError:
     try:
-      from rmsnorm_native import norm, supported
+      from kernels.cpu.rmsnorm_native import norm, supported
     except ImportError:
       return None, None
   return norm, supported
@@ -95,7 +95,7 @@ def _swiglu2_module():
     from extra.rockchip.swiglu_native import gated2, supported2
   except ImportError:
     try:
-      from swiglu_native import gated2, supported2
+      from kernels.cpu.swiglu_native import gated2, supported2
     except ImportError:
       return None, None
   return gated2, supported2
@@ -129,7 +129,7 @@ def _gelu_native_module():
     from extra.rockchip.gelu_native import gated, supported
   except ImportError:
     try:
-      from gelu_native import gated, supported
+      from kernels.cpu.gelu_native import gated, supported
     except ImportError:
       return None, None
   return gated, supported
@@ -611,7 +611,7 @@ class FFNBlock:
       # DeepSeekOCR prefill: the six experts on the NPU, one submit per projection, `m` per expert from a
       # template table (extra/rockchip/npu_experts_prefill.py). Graph op, so the capture re-executes it.
       if (npu := getattr(self, "_npu_prefill", None)) is not None and x.shape[1] > 1:
-        from npu_experts_prefill import route
+        from kernels.npu.npu_experts_prefill import route
         g_plan, u_plan, d_plan = npu
         T, topk, dim, w_ff = x.shape[1], self.config.num_experts_per_tok, self.config.dim, self.config.hidden_dim
         pairs = T * topk
@@ -883,7 +883,7 @@ class TransformerBlock(FFNBlock):
         from extra.rockchip.attn_native import attention as _attn_kernel, supported as _attn_ok
       except ImportError:
         try:
-          from attn_native import attention as _attn_kernel, supported as _attn_ok
+          from kernels.cpu.attn_native import attention as _attn_kernel, supported as _attn_ok
         except ImportError:
           _attn_ok = None
       if _attn_ok is not None and _attn_ok(T, self.config.n_heads, self.config.n_kv_heads,
@@ -1279,7 +1279,7 @@ class GatedDeltaNetBlock(FFNBlock):
             gated_delta_scan = gated_delta_scan_simd
           except ImportError:
             try:
-              from scan_native import gated_delta_scan_simd
+              from kernels.cpu.scan_native import gated_delta_scan_simd
               gated_delta_scan = gated_delta_scan_simd
             except ImportError:
               pass
@@ -1427,7 +1427,7 @@ class Transformer:
           from extra.rockchip.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
         except ImportError:
           try:
-            from argmax_native import argmax as _fast_argmax, supported as _argmax_ok
+            from kernels.cpu.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
           except ImportError:
             _argmax_ok = None
         if _argmax_ok is not None and _argmax_ok(logits):
@@ -1636,7 +1636,7 @@ class Transformer:
         from extra.rockchip.embedding_native import PackedQ8Embedding
       except ImportError:
         try:
-          from embedding_native import PackedQ8Embedding
+          from kernels.cpu.embedding_native import PackedQ8Embedding
         except ImportError:
           PackedQ8Embedding = None
       if PackedQ8Embedding is not None:

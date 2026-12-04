@@ -20,7 +20,7 @@ import decode_measure  # noqa: F401  # pins affinity to the A76 cluster
 import thread_split; thread_split.install()
 import numpy as np
 from tinygrad import Tensor
-import swiglu_native as SN
+from kernels.cpu import swiglu_native as SN
 
 HALF = int(sys.argv[1]) if len(sys.argv) > 1 else 4864
 CALLS = int(sys.argv[2]) if len(sys.argv) > 2 else 200

@@ -130,7 +130,7 @@ def main() -> int:
   ids = tokenizer.encode(PROMPT)[:args.prompt]
   max_context = args.prompt + args.gen + 16
   model, _ = Transformer.from_gguf(str(args.ckpt), max_context=max_context)
-  from npu_linear import prepare_linears, replace_linears, fuse_linears
+  from kernels.npu.npu_linear import prepare_linears, replace_linears, fuse_linears
   fuse_linears(model); replace_linears(model); prepare_linears(model)
 
   temperature = Tensor([0.0])

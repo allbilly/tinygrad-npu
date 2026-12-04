@@ -26,7 +26,7 @@ from tinygrad.llm.gguf import gguf_parse
 from tinygrad.llm.model import Transformer
 from tinygrad.llm.tokenizer import SimpleTokenizer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 # argv: [mode] [checkpoint] [output name] - defaults keep the Qwen3.5-4B table this tool was written
 # for. The per-model table is what `attr_fused_phases.py` needs to split fused vs non-fused vs outside.

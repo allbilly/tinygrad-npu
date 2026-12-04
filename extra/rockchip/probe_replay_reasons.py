@@ -8,7 +8,7 @@ RC.install()
 from tinygrad import Tensor
 from tinygrad.llm.model import Transformer
 from tinygrad.uop.ops import UOp
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 ck=sys.argv[1]
 ids=list(dm.Workload.read(HERE/"oracle-prompt.json").prompt_ids)
 model,_=Transformer.from_gguf(ck, max_context=512)

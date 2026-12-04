@@ -18,7 +18,7 @@ sys.path.insert(0, str(HERE))
 import thread_split  # noqa: E402
 
 thread_split.install()
-import ffn_tail_native as FT  # noqa: E402
+from kernels.cpu import ffn_tail_native as FT  # noqa: E402
 from tinygrad import Tensor, dtypes  # noqa: E402
 
 

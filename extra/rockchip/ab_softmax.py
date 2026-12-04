@@ -27,7 +27,7 @@ import tinygrad.llm.model as M  # noqa: E402
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 # `model.py` imports `extra.rockchip.attn_native`; the bare name is a DIFFERENT module object, so
 # toggling it left the arm unfired and made this script's A/B a configuration against itself (M518).
 # Use the object the model holds, and give the bare name the same object.

@@ -23,7 +23,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 OUT = pathlib.Path(__file__).resolve().parent.parent.parent / "docs/rknpu/results/qz-half"
 HARNESS = r"""

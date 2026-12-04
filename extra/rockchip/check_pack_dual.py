@@ -28,7 +28,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
 
 ROWS, HALF, PW = 128, 6144, 4096
 G0, G1 = (0, 4096), (4096, 2048)     # the narrow gemma4 down groups, contiguous, 4096 + 2048
@@ -185,7 +185,7 @@ def main() -> int:
   # Pooled: the shipped pair is TWO dispatches; the dual is ONE. Same buffers, same 4-band split.
   import thread_split  # noqa: E402  registers rkpool, else `_pool_addr()` is None
   thread_split.install()
-  import npu_linear as NL  # noqa: E402
+  from kernels.npu import npu_linear as NL  # noqa: E402
   pool = NL._pool_addr()
   if pool is None:
     print("pool unavailable: no `rkq_dispatch` number", flush=True)

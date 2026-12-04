@@ -43,7 +43,7 @@ What `gate-split1.log` records at the ASCII line numbers the doc itself quotes:
 ```
 
 and `gate-control.log` records `1011:K_SPLIT_4096 = False   # control arm for the logged gate`.
-The working tree today (`extra/rockchip/npu_linear.py:1011`) reads
+The working tree today (`extra/rockchip/kernels/npu/npu_linear.py:1011`) reads
 `K_SPLIT_4096 = True   # diagnostic split arm; the probe runner sets this too`.
 
 So three statements coexist: the split run's own constants dump says the flag was **False**, the
@@ -54,7 +54,7 @@ strings, not a dump of the executing module — so the header cannot even be use
 the flag value.
 
 Settled by: `k-split/gate-split1.log:3-7` (and the working-tree value at
-`extra/rockchip/npu_linear.py:1011`, which reads `True` today).
+`extra/rockchip/kernels/npu/npu_linear.py:1011`, which reads `True` today).
 Fix: make the gate print the executing module's actual `K_SPLIT_4096/_DEPTHS/_LAYERS/_PRIVATE` from
 `npu_linear` inside the log, re-capture `{1}` through that path, and state one value for the shipped
 default.
@@ -108,7 +108,7 @@ fused function's dump pointer (`npu_linear.py:1200-1201`), read back by
 `npu_linear.py:1466` (`got = np.ctypeslib.as_array(buf)`). It is not read through a "params[11]"
 slot in the excerpt that exists in this tree. A reader trying to find `params[11]` will not find it.
 
-Settled by: `extra/rockchip/npu_linear.py:1200` and `:1466`.
+Settled by: `extra/rockchip/kernels/npu/npu_linear.py:1200` and `:1466`.
 Fix: replace "params[11] dump" with "the `dump_buf` pointer passed into `_fused_split_pair`".
 
 ### K5 — High — the shipped arm does not run the same kernel the split arm is compared against
@@ -126,7 +126,7 @@ was run against the in-tree emitted kernel, but its conclusion ("the kernel is b
 the difference is in how the second program is delivered") is only as strong as that unstated
 equivalence.
 
-Settled by: `extra/rockchip/npu_linear.py:1186-1205` (the `paired` branch precedes the `FUSED_CALL`
+Settled by: `extra/rockchip/kernels/npu/npu_linear.py:1186-1205` (the `paired` branch precedes the `FUSED_CALL`
 branch) and `k-split/gate.md`'s `byte-equal vs single tile` block.
 Fix: add the exact kernel the standalone comparison used, and say whether it is the kernel the
 `GATE OK` control arm executes.

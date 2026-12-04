@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import decode_measure  # noqa: E402,F401  pin the A76 cluster
 import thread_split  # noqa: E402
 thread_split.install()
-import attn_native as AN  # noqa: E402
+from kernels.cpu import attn_native as AN  # noqa: E402
 
 WORK = HERE / "attn_hoist"
 H, KVH = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (16, 8)

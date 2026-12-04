@@ -72,7 +72,7 @@ decode rate is 2.3x stale and its "~155 ms host half" contradicts the 179.7 ms t
 | AG "1.51 tok/s, 19% SOL" | `scanpool-3plus3` (3.4616, 43%) | **no** |
 | AG "prefill 1.4s 355 submits 0.4s in npu" | `scanpool-3plus3.log:36` verbatim | yes |
 | AG py-spy 0.4.3, ptrace_scope absent, perf absent, paranoid 2, Node 24.12.0 | host check | yes |
-| `rockchip_replay.py` 1,040 lines, untracked; `PARALLEL_DEQUANT=False` | `tinygrad/llm/kernels/rockchip_replay.py`, `extra/rockchip/npu_linear.py:417` | yes |
+| `rockchip_replay.py` 1,040 lines, untracked; `PARALLEL_DEQUANT=False` | `tinygrad/llm/kernels/rockchip_replay.py`, `extra/rockchip/kernels/npu/npu_linear.py:417` | yes |
 | AG 7,202.6 s / 51.769 °C gate | `~/oNPU/plan.md:30` | yes |
 
 Not checked, by constraint: anything requiring the NPU, a benchmark, or a device import. The `probe_kdepth`

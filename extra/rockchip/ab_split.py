@@ -22,7 +22,7 @@ if "noreplay" not in sys.argv:
     RC.install()
 from tinygrad import Tensor
 from tinygrad.engine.jit import TinyJit
-import npu_linear as NL
+from kernels.npu import npu_linear as NL
 
 GEOMS = [(64, 9216, 2560, "ffn_up   m64 n9216 k2560"),
          (64, 2560, 4096, "ffn_down m64 n2560 k4096")]

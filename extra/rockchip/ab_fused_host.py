@@ -54,13 +54,13 @@ PIN_ERROR = DM.pin_big_cores()
 from tinygrad import Device, Tensor, TinyJit  # noqa: E402
 from tinygrad.uop.ops import Ops  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 # The *package* module object: model.py holds `extra.rockchip.attn_native`, and a bare
 # `import attn_native` is a different module object, so toggling it does nothing (M518).
 import importlib  # noqa: E402
 AN = importlib.import_module("extra.rockchip.attn_native")
 RN = importlib.import_module("extra.rockchip.rmsnorm_native")
-import ffn_pack_native as FP  # noqa: E402
+from kernels.cpu import ffn_pack_native as FP  # noqa: E402
 import tinygrad.llm.gemma4 as _G4  # noqa: E402
 
 #: The wide blocks the tree ships packed. Captured once at import so an arm can add one block and

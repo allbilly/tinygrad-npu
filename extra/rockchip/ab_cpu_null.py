@@ -33,7 +33,7 @@ RC.install()
 from tinygrad import Tensor  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 from tinygrad.uop.ops import UOp  # noqa: E402
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 
 workload = dm.Workload.read(HERE / "oracle-prompt.json")
 ids = list(workload.prompt_ids)

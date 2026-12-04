@@ -64,7 +64,7 @@ Settling artefacts:
 - conflicting values: `extra/rockchip/run_split_probe.py` sets `K_SPLIT_4096 = True`,
   `K_SPLIT_DEPTHS = None`, `SPLIT_PROBE = True` and **does not touch `K_SPLIT_LAYERS`**, so the run
   inherits the working-tree constant `K_SPLIT_LAYERS: set[int] | None = {1}`
-  (`extra/rockchip/npu_linear.py:1018`). With `K_SPLIT_DEPTHS = None` the split fires on every
+  (`extra/rockchip/kernels/npu/npu_linear.py:1018`). With `K_SPLIT_DEPTHS = None` the split fires on every
   4096-deep tile and `K_SPLIT_PRIVATE` defaults `True` (line 1019). So "keeps `{1}`" is true only
   because of an uncommitted constant, not because the script sets it.
   The gate reproduction in the same block has the mirror problem: it shows an assignment
@@ -137,7 +137,7 @@ Settling artefacts:
   > `The 32 depth-4096 linears are construction indices 1,5,9,...,125 (129 linears total).`
 - conflicting values: recomputation from the code supports the arithmetic but not the doc's
   provenance. `NPULinear.__init__` assigns `layer_index = _LAYER_SEQ[0]; _LAYER_SEQ[0] += 1`
-  (`extra/rockchip/npu_linear.py:1084`), i.e. a **construction counter**, not a layer id, and
+  (`extra/rockchip/kernels/npu/npu_linear.py:1084`), i.e. a **construction counter**, not a layer id, and
   `_LAYER_SEQ` is never reset (`grep _LAYER_SEQ` returns only line 1020 and 1084). `replace_linears`
   runs after `fuse_linears` in every harness (`decode_gate.py:460`), so the count depends on the fused
   model, and nothing records `_LAYER_SEQ` in an artefact. The stride of 4 is consistent with 4

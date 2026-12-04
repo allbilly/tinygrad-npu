@@ -49,7 +49,7 @@ loop over the output). It is **three mechanical differences in the generated C**
 
 | mechanism | reference | ours |
 | --- | --- | --- |
-| vector width, dequantise | `float4`/`int4`, `*(float4*)(dest+c)=(value*(float4)a)*(*(const float4*)(scales+c))` — `~/tinygrad/tinygrad/llm/kernels/rockchip_int8.py:195-197`, `:206-210` | scalar `for (int j...) dst[j] = (float)src[j] * a * w_scale[...]` — `extra/rockchip/npu_linear.py:432-438`, `:487-490` |
+| vector width, dequantise | `float4`/`int4`, `*(float4*)(dest+c)=(value*(float4)a)*(*(const float4*)(scales+c))` — `~/tinygrad/tinygrad/llm/kernels/rockchip_int8.py:195-197`, `:206-210` | scalar `for (int j...) dst[j] = (float)src[j] * a * w_scale[...]` — `extra/rockchip/kernels/npu/npu_linear.py:432-438`, `:487-490` |
 | threads, dequantise | `parallel = rows*columns>=131072`, 3 `pthread_create` + main = 4-way, `rockchip_int8.py:212-223` | none; an optional pool split exists but is off (`PARALLEL_DEQUANT = False`, `npu_linear.py:420`, emitter `:495-526`) |
 | threads, quantise | `parallel = rows*depth>=32768`, 4-way, `rockchip_int8.py:76`, `:82-87` | none; the NEON row loop is already vectorised and bit-exact (`npu_linear.py:340-410`, `vcvtnq_s32_f32` at `:375-382`) but runs on one core inside the fused C function (`:478-481`) |
 
@@ -160,7 +160,7 @@ A realistic landing is a pack at 40-54 ms, i.e. a saving of **45-59 ms**; the re
 Design choice that keeps risk low: **keep the three GEMMs exactly as they are** (two gate/up
 submits, three down K tiles) and replace only the CPU tail. This is deliberately *not*
 `fuse_linears`' gate/up GEMM concat, which is measured +14.7% prefill and stays behind
-`if False` at `extra/rockchip/npu_linear.py:977`.
+`if False` at `extra/rockchip/kernels/npu/npu_linear.py:977`.
 
 1. **Raw-output mode for the fused Linear.** `_FusedKey` gains a `raw_out: bool`
    (`npu_linear.py:311-337`), included in the plan key (`:710-711`). In `_fused_source`, the
@@ -172,7 +172,7 @@ submits, three down K tiles) and replace only the CPU tail. This is deliberately
    gate and up — same geometry — would alias and the second submit would overwrite the first. Add
    a slot index to the key for raw FFN outputs (`:685`, `:693`). Same for the payload if the pack
    writes it.
-3. **The pack kernel.** New emitter beside `extra/rockchip/swiglu_native.py`, which already
+3. **The pack kernel.** New emitter beside `extra/rockchip/kernels/cpu/swiglu_native.py`, which already
    reproduces `E_393216_3` bit-exactly (`swiglu.c:16-37`, the same `exp2` polynomial and the
    divide, `maxdiff 0` per its docstring) and already gates on `dims[-1]==9216`
    (`swiglu_native.py:62`). Extend that body with: `int4` load + `a_scale[row] * w_scale[col]`

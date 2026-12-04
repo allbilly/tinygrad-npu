@@ -96,6 +96,26 @@ inward move does not.
 
 ## Steps
 
+**A. Done.** The 17 modules named above now live in `kernels/cpu/` and `kernels/npu/`; imports were
+rewritten in 187 top-level files and 55 files under `docs/`, and the moved modules' `_SRC` points at
+`extra/rockchip/` for the `.c` bodies, which stay there because probes outside the package read them by
+that path.
+
+Verified behaviour-neutral, and the verification is worth stating because the first reading looked like a
+regression. qwen2-05b, same argv, `--cool-to 78`:
+
+| tree | trials (ms) | median | band |
+| --- | --: | --: | --- |
+| before the move | 116.8 / 116.6 / 116.6 | 116.6 | 66.5-67.5 C |
+| after the move | 120.4 / 120.6 / 120.5 | 120.5 | 62.8-64.7 C |
+| after the move | 122.3 / 121.3 / 121.7 | 121.7 | 64.7-65.6 C |
+| **before, re-run** | 121.7 / 121.0 / 121.2 | **121.2** | 67.5-68.4 C |
+
+The re-run of the pre-move tree read 121.2, so the 116.6 was the outlier: this row moves ~4 % between
+runs while being 0.2 % stable inside one. A two-run comparison would have "proved" a 3.5 % regression
+from a pure file move. `smoke_matmul.py` prints `max_abs_err=0.0000 rel=0.00000`.
+
+
 **A. Move the library inward.** Six modules carry the shipped kernel path and every other file only
 imports them.
 

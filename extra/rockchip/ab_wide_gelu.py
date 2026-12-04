@@ -18,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import thread_split; thread_split.install()   # the model's E_ kernels get the same 4-way split
-import ffn_tail_native as FT  # noqa: E402
+from kernels.cpu import ffn_tail_native as FT  # noqa: E402
 from tinygrad import Tensor, dtypes  # noqa: E402
 
 ROWS, WIDE = 128, 12288

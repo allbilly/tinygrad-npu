@@ -46,7 +46,7 @@ class SegmentedEmbedding:
       try:
         from extra.rockchip.embedding_native import PackedQ8Embedding
       except ImportError:
-        from embedding_native import PackedQ8Embedding
+        from kernels.cpu.embedding_native import PackedQ8Embedding
       return PackedQ8Embedding(self.table, self.vocab, self.width)(ids).float()
     result = None
     for index,chunk in enumerate(self.chunks):
@@ -89,7 +89,7 @@ def _side_table_readable(entry:tuple) -> bool:
     from extra.rockchip.embedding_native import PackedQ8Embedding  # noqa: F401
   except ImportError:
     try:
-      from embedding_native import PackedQ8Embedding  # noqa: F401
+      from kernels.cpu.embedding_native import PackedQ8Embedding  # noqa: F401
     except ImportError:
       return False
   return True
@@ -103,7 +103,7 @@ def _native_rms(norm, x:Tensor) -> Tensor:
     from extra.rockchip.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
   except ImportError:
     try:
-      from rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
+      from kernels.cpu.rmsnorm_native import norm as _n, norm_noweight as _nw, supported as _ok
     except ImportError:
       return norm(x)
   w = getattr(norm, 'weight', None)
@@ -147,7 +147,7 @@ def _native_attention(q:Tensor, kv:Tensor, end:int|UOp) -> Tensor|None:
     from extra.rockchip.attn_native import attention as _attn, supported as _ok
   except ImportError:
     try:
-      from attn_native import attention as _attn, supported as _ok   # extra/rockchip on sys.path
+      from kernels.cpu.attn_native import attention as _attn, supported as _ok   # extra/rockchip on sys.path
     except ImportError:
       return None
   tokens, capacity = q.shape[2], kv.shape[3]
@@ -229,7 +229,7 @@ class Gemma4Block(TransformerBlock):
           from extra.rockchip.kv_rope_native import store as _kv_store
         except ImportError:
           try:
-            from kv_rope_native import store as _kv_store
+            from kernels.cpu.kv_rope_native import store as _kv_store
           except ImportError:
             _kv_store = None
         if _kv_store is not None:
@@ -455,7 +455,7 @@ class Gemma4Transformer(Transformer):
         from extra.rockchip.embedding_native import PackedQ8Embedding as _PE
       except ImportError:
         try:
-          from embedding_native import PackedQ8Embedding as _PE
+          from kernels.cpu.embedding_native import PackedQ8Embedding as _PE
         except ImportError:
           _PE = None
       if _PE is not None:
@@ -465,7 +465,7 @@ class Gemma4Transformer(Transformer):
         from extra.rockchip.embedding_native import PackedQ8Embedding
       except ImportError:
         try:
-          from embedding_native import PackedQ8Embedding
+          from kernels.cpu.embedding_native import PackedQ8Embedding
         except ImportError:
           PackedQ8Embedding = None
       if PackedQ8Embedding is not None:

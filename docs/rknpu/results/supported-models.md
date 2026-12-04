@@ -1694,7 +1694,7 @@ Consequences for the tables in this document:
   the entry point suggests: `rockchip_npu_experts` (166) imports `rockchip_cpu` (**731**), `rockchip_routed_int8`
   (110) and `rockchip_bucketed_int8` (122), which in turn need `rockchip_int8`, `rockchip_grouped_int8` and
   `runtime/support/rockchip_int8`. **None of those six modules exist in this fork** - our expert path is
-  `extra/rockchip/q8_experts.py` (CPU grouped GEMM), a different design. So the port is ~2,000 lines against
+  `extra/rockchip/kernels/npu/q8_experts.py` (CPU grouped GEMM), a different design. So the port is ~2,000 lines against
   fork-specific renderer APIs (`Target('CPU', renderer='CLANG')`, `supported_depth`), and a half-ported expert
   path is the class of change that has wedged this NPU before. It is not a same-session change.
 
@@ -1883,7 +1883,7 @@ decode intervals, context 512, pinned clocks (NPU 1 GHz, DDR 2112 MHz, CPU4/6 22
 | 5 | Qwen3.5-2B | **467.6 ms** | **14.53 tok/s** | 544.88 ms | 14.39 tok/s | both ahead (published; parity vs reproduced 478.85/14.53) |
 | 12 | Gemma2-2B | **482.77 ms** (483.8/481.8/482.8, merged column chain) | **11.074 tok/s** | 543.21 ms | 10.68 tok/s | **both ahead**: prefill +12.6% |
 | 8 | Qwen3-VL-2B | 355.24 ms | **15.899 tok/s** | **314.51 ms live** | **15.272 tok/s live** | prefill **behind 11.4%**, decode **ahead 4.1%** (live replaces the unreproducible 361.86/16.08) |
-| 7 | DeepSeekOCR-3B | **968.01 ms** | **37.25 tok/s** (3+3, clocks pinned) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies + token-grouped bucketed GEMM (`extra/rockchip/q8_experts.py`): decode at parity (37.25 vs 37.24), prefill 968 vs 617.63; 63 ids identical to the recorded row |
+| 7 | DeepSeekOCR-3B | **968.01 ms** | **37.25 tok/s** (3+3, clocks pinned) | 617.63 ms | 37.24 tok/s | packed-Q8 CPU expert bodies + token-grouped bucketed GEMM (`extra/rockchip/kernels/npu/q8_experts.py`): decode at parity (37.25 vs 37.24), prefill 968 vs 617.63; 63 ids identical to the recorded row |
 | 10 | Phi3-3.8B | **735.84 ms** (735.8/733.8/735.9; runs: 736.34, 744.17, 735.84) | **7.691 tok/s** (9 trials, median 7.691, 7 of 9 >= 7.68) | 748.45 ms | 7.68 tok/s | **both ahead**: prefill +1.7%, decode +0.14% |
 | 1 | Qwen3-0.6B | **193 ms** (`qwen3-06b-recheck`, 3+3, pinned clocks) - reproduces the published 194.69 within 1%; the old `qwen3-06b` 232.32 was a slow session | **38.45 tok/s** | 184.83 ms | 40.48 tok/s | prefill -5.3%, decode -4.3% after the ffn residual moved into `ffn_down`'s dequantise (bitwise, `logits_sha256_16` 2df5214dac2ceaa9 both arms) |
 | 3 | Qwen2.5-1.5B | **333.13 ms** (332.58/333.36/333.13; was 352.01) - **no `report.json` for this number**; the only artefact is `qwen25-15b` at **417.44 ms / 16.831 tok/s** | **17.570 tok/s** | 355.97 ms | 17.42 tok/s | **unverified**: the published cell is +6.4%/+0.9%, but the artefact on disk is **behind both** (-14.7% prefill, -3.4% decode); its report was overwritten by a later run, so this row needs re-measuring before it is called ahead |
@@ -2109,7 +2109,7 @@ semantics, reproducible in 8 lines of C:
 for (int k = 0; k < 6; k++) { int pos = 0; for (int i = 0; i < 64; i++) if (perm[i] == 58+k) { pos = i; break; } eidx[k] = pos; }
 ```
 
-* **The fused program works end to end.** `extra/rockchip/moe_npu.py` emits one C function per (n, k)
+* **The fused program works end to end.** `extra/rockchip/kernels/npu/moe_npu.py` emits one C function per (n, k)
   that computes the six indices, quantises the activation once, patches the 18 command-buffer bodies,
   submits once and dequantises six planes. Gated on a synthetic permutation/activation against float64:
 
@@ -2193,7 +2193,7 @@ expert weights arrive f16, and the upstream `ExpertWeights` (in `llm/kernels/amd
 `x @ weight[sel]`: 79 s prefill, 0.61 s per decode step, `thread_split.MOE_HITS == {}`, and `replay_c`
 segfaulted on the captured gather.
 
-`extra/rockchip/q8_experts.py` restores the arithmetic the recorded row was measured with, without the
+`extra/rockchip/kernels/npu/q8_experts.py` restores the arithmetic the recorded row was measured with, without the
 AMD emitter (which is GPU-shaped: `cannot limit dim dims=(320,)` on CPU):
 
 | piece | what it does |
@@ -2256,7 +2256,7 @@ both expert bodies with zeros and warms normally): **TTFT 142.40 ms** with the e
 against 968.01 ms with it, so **826 ms of the prefill (85%) is the CPU expert GEMM**. That reprices the
 row: the floor is 142 ms, not ~600.
 
-The NPU prefill plan (`extra/rockchip/npu_experts_prefill.py`) is built and gated at kernel level. It
+The NPU prefill plan (`extra/rockchip/kernels/npu/npu_experts_prefill.py`) is built and gated at kernel level. It
 copies a per-`m` register template into each expert's command slot at runtime, then patches lhs/rhs/dst:
 
 | derived fact | value |
@@ -3816,7 +3816,7 @@ of non-arithmetic call cost, which kernel optimisation cannot touch - the same c
 ablation reached for `qwen2-05b` (attention-free still 47.84 against 48.78).
 
 **The fp16 arm, wired in model and gated: +1.5%, not the 2.9% the bare kernel projected.**
-`extra/rockchip/attn_native.py` now emits an H8 (8-lane) QK and PV body for the `nh==2, dim==128` arm,
+`extra/rockchip/kernels/cpu/attn_native.py` now emits an H8 (8-lane) QK and PV body for the `nh==2, dim==128` arm,
 gated by `FP16_ATTN` (shipped **False**). Three things had to be true first, and all were checked rather
 than assumed:
 

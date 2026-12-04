@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 import thread_split  # noqa: E402
 
 thread_split.install()
-import npu_linear as NL  # noqa: E402
+from kernels.npu import npu_linear as NL  # noqa: E402
 from tinygrad.llm.model import Transformer  # noqa: E402
 
 BW = 31.3e9          # GB/s measured from the device counter (probe_submit_cost.py)
