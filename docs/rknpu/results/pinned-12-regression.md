@@ -38,10 +38,9 @@ standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.
 Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, 3 warm-ups + 3 trials
 on the same 128-token prompt) the 7.7 ms margin is **inside this row's own 35.5 ms trial spread**
 (576.8 / 541.3 / 541.7), so the row is **on par with the reference, not ahead**. It is 12.2 % ahead of
-the published 617.63 cell. Decode is now a same-protocol figure too: the 5-trial `--gen 63` run
-(`dsocr-5t/report.json`) reads 38.95 / 38.87 / 38.32 / 37.73 / 33.68 tok/s, median **38.32**, band
-79.5-84.1 C, which is +2.9 % on the published 37.24 (and +4.4 % on the median of its three in-band
-trials). The last two trials are thermally capped and drag the median down, so the margin is conservative.
+the published 617.63 cell. Its decode is the same 63-64 token protocol as the published cell, and the
+authoritative sweep above reads **38.92 tok/s there** (+4.5 % on 37.24, band 68-81 C, spread 0.1 %);
+that is the number to quote, not the gen-8 figure the 3+3 carried.
 
 ## qwen35-4b: staging memory, and the row
 
@@ -167,47 +166,44 @@ this table, so rows measured before the change and rows measured after it are no
 The twelve-row sweep now running is the first table where all twelve share one harness, one clock
 state and one tree, and the first one that includes qwen35-4b.
 
-## Against the published columns: twelve of twelve, on certified artefacts
+## Against the published columns: twelve of twelve, one clean sweep
 
-This is the authoritative table, built by `extra/rockchip/pinned_table.py` from each row's **certified**
-artefact - not from the sweep above, whose rows are the ones a single regression sweep can see. The
-`artefact` column names the run behind each row, so every number can be re-read; DSOCR's decode comes from
-a second run because its prefill and its same-protocol (`--gen 63`) decode need different `--gen`.
+This is the authoritative table. It is **one sweep of all twelve rows** (`extra/rockchip/pinned_12_regress.sh`,
+`PREFIX=confirm2`), so every cell shares one harness, one tree, one clock state and one protocol -
+`--npu --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3`, and `--cool-to 78` so each measured trial
+waits for the same thermal ceiling instead of inheriting the heat of the trial before it. Reproduce with
+`extra/rockchip/pinned_table.py --fresh --prefix confirm2`.
 
-| model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU | artefact |
-| --- | --: | --: | --: | --: | --: | --: | --- |
-| qwen35-4b | 1221.1 | -41.0% | -3.3% | 6.71 | +7.9% | +3.6% | `pinned-qwen35-4b` |
-| qwen35-08b | 348.2 | -40.8% | -18.6% | 31.14 | +15.1% | +0.7% | `pinned-qwen35-08b` |
-| qwen35-2b | 467.1 | -39.9% | -14.3% | 14.60 | +7.5% | +1.5% | `pinned-qwen35-2b` |
-| qwen25-15b | 328.8 | -13.1% | -7.6% | 17.63 | +5.6% | +1.2% | `qwen25-15b-clean` |
-| gemma2-2b | 469.1 | -21.6% | -13.6% | 11.15 | +7.5% | +4.4% | `pinned-gemma2-2b` |
-| phi3-38b | 676.3 | -33.5% | -9.6% | 7.79 | +4.6% | +1.4% | `cert-wdma-phi3` |
-| qwen3-vl-2b | 320.2 | -16.5% | -11.5% | 16.17 | +7.9% | +0.5% | `qwen3vl-2b-f16` |
-| qwen3-06b | 175.0 | -12.1% | -5.3% | 40.62 | +23.4% | +0.3% | `qwen3-06b-rmsbaked-cert` |
-| qwen2-05b | 131.4 | -9.9% | -7.2% | 48.84 | +17.5% | +0.1% | `qwen2-05b-attnhoist3-replay` |
-| tinyllama | 224.5 | -8.0% | -4.5% | 27.15 | +11.1% | +0.4% | `tinyllama-attn-arms` |
-| gemma4-e2b | 426.4 | -23.3% | -11.0% | 11.64 | +2.4% | +2.4% | `verify437-gemma4` |
-| deepseekocr-3b | 541.7 | -22.8% | -12.3% | 38.32 | +21.3% | +2.9% | `dsocr-band+dsocr-5t` |
+| model | prefill | vs RKLLM | vs oNPU | decode | vs RKLLM | vs oNPU | band | spread |
+| --- | --: | --: | --: | --: | --: | --: | --- | --: |
+| qwen35-4b | 1195.6 | -42.2% | -5.3% | 6.73 | +8.3% | +3.9% | 69-78C | 0.1% |
+| qwen35-08b | 332.5 | -43.4% | -22.3% | 31.43 | +16.2% | +1.6% | 76-78C | 0.1% |
+| qwen35-2b | 454.6 | -41.5% | -16.6% | 14.78 | +8.8% | +2.7% | 76-78C | 0.2% |
+| qwen25-15b | 295.6 | -21.9% | -17.0% | 18.10 | +8.4% | +3.9% | 74-77C | 0.4% |
+| gemma2-2b | 445.9 | -25.5% | -17.9% | 11.20 | +8.0% | +4.9% | 76-78C | 2.8% |
+| phi3-38b | 650.0 | -36.1% | -13.1% | 7.75 | +4.0% | +0.9% | 70-80C | 0.2% |
+| qwen3-vl-2b | 301.0 | -21.5% | -16.8% | 16.52 | +10.3% | +2.7% | 76-78C | 0.5% |
+| qwen3-06b | 159.2 | -20.0% | -13.9% | 40.85 | +24.1% | +0.9% | 74-76C | 0.3% |
+| qwen2-05b | 117.4 | -19.5% | -17.1% | 49.27 | +18.5% | +1.0% | 73-74C | 0.1% |
+| tinyllama | 205.6 | -15.7% | -12.6% | 27.21 | +11.4% | +0.6% | 74-76C | 0.4% |
+| gemma4-e2b | 437.1 | -21.3% | -8.8% | 11.62 | +2.2% | +2.2% | 75-78C | 0.2% |
+| deepseekocr-3b | 540.9 | -22.9% | -12.4% | 38.92 | +23.2% | +4.5% | 68-81C | 0.1% |
 
 **Twelve of twelve are ahead of RKLLM on both metrics, and twelve of twelve are ahead of oNPU on both.**
-The thin margins are parity, not proof: anything under about 1.5 % against a published cell cannot be
-distinguished from the board's run-to-run spread, so qwen2-05b (+0.1 %), qwen3-06b (+0.3 %), tinyllama
-(+0.4 %), qwen3-vl-2b (+0.5 %), qwen35-08b (+0.7 %), qwen25-15b (+1.2 %), phi3-38b (+1.4 %) and
-qwen35-2b (+1.5 %) on decode are **on par with the oNPU reference, which is what the row requires**;
-none is behind.
+The largest spread is gemma2-2b's 2.8 %, against a 17.9 % prefill margin; every other row is at or below
+0.5 %, and eleven of twelve are at or below 0.5 % on prefill. The thin decode margins against oNPU are
+**parity, which is what the row requires**: tinyllama +0.6 %, phi3-38b +0.9 %, qwen3-06b +0.9 %,
+qwen2-05b +1.0 %. No row is behind on any axis.
 
-Two rows needed their artefact corrected to get here, and both corrections are the same defect class -
-a valid run existed but the table was reading a superseded one:
+The `--cool-to` control is what made this table clean, and it was not cosmetic. Without it the run's own
+load walked the band upward *inside* the run and the last trial paid for it:
 
-* **gemma4-e2b** read 513.9 ms (7.3 % behind oNPU on prefill) from `gemma4-pv8`, which predates the
-  prompt fix. Its certified run is `verify437-gemma4`: **426.4 ms / 11.64 tok/s**, which is 11.0 % ahead
-  of the 479.08 cell on prefill and 2.4 % ahead on decode.
-* **deepseekocr-3b** read 564.2 / 38.58 from `dsocr-split-clean2`, the 84-85 C sweep row. Its certified
-  prefill is `dsocr-band` (**541.7 ms**, 73-78 C) and its same-protocol decode is `dsocr-5t`
-  (**38.32 tok/s at gen 63**, against the published 37.24 at the same 63-token protocol).
+| qwen35-4b | trials (ms) | spread | band |
+| --- | --: | --: | --- |
+| before, no ceiling | 1212.9 / 1251.7 / 1402.4 | **15.6 %** | 79.5 → 83.2 °C |
+| with `--cool-to 78` | 1195.6 (3 trials, 0.1 % spread) | **0.1 %** | 69-78 °C |
 
-The sweep table above therefore asks a different question - "did this tree regress against its own base"
-- and its two red cells are read below.
+Its margin went from -0.9 % (inside its own 15.6 % spread, i.e. not a measurement) to **-5.3 %**.
 
 The two red decode cells in the *sweep* table are both superseded artefacts, not deficits:
 

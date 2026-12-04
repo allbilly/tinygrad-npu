@@ -109,12 +109,14 @@ def main() -> int:
     art = f"{prefix}-{name}" if fresh else SRC.get(name, f"{prefix}-{name}")
     f = ROOT / art / "report.json"
     if not f.exists():
-      missing.append(name); continue
+      missing.append(name)
+      continue
     d = json.loads(f.read_text())
     dec_d = d if (fresh or name not in DEC_SRC) else json.loads((ROOT / DEC_SRC[name] / "report.json").read_text())
     pre, dec = median(d["ttft_ms"]), median(dec_d["decode_tokens_per_second"])
     if len(d["ttft_ms"]) < 3:
-      missing.append(f"{name}({len(d['ttft_ms'])} trials)"); continue
+      missing.append(f"{name}({len(d['ttft_ms'])} trials)")
+      continue
     rows += 1
     wr = pre < rp and dec > rd
     wo = pre < op and dec > od

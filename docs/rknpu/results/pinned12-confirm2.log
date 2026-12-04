@@ -1,0 +1,82 @@
+clocks: cpu6=performance ddr=2112000000 npu_min=1000000000
+  warm start: 58C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen35-4b 08:13:44 temp=58.2C
+  wrote report: 2/3 trials, median ttft 1196 ms decode 6.73 tok/s
+  wrote report: 3/3 trials, median ttft 1196 ms decode 6.73 tok/s
+DONE qwen35-4b 08:17:59
+  warm start: 63C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen35-08b 08:18:19 temp=63.8C
+  wrote report: 2/3 trials, median ttft 333 ms decode 31.39 tok/s
+  wrote report: 3/3 trials, median ttft 332 ms decode 31.43 tok/s
+WARN qwen35-08b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen35-08b 08:19:24
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen35-2b 08:19:34 temp=65.6C
+  wrote report: 2/3 trials, median ttft 454 ms decode 14.79 tok/s
+  wrote report: 3/3 trials, median ttft 455 ms decode 14.78 tok/s
+WARN qwen35-2b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen35-2b 08:21:28
+  warm start: 63C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen25-15b 08:21:48 temp=63.8C
+  wrote report: 2/3 trials, median ttft 296 ms decode 18.10 tok/s
+  wrote report: 3/3 trials, median ttft 296 ms decode 18.10 tok/s
+WARN qwen25-15b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen25-15b 08:23:29
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== gemma2-2b 08:23:39 temp=65.6C
+  wrote report: 2/3 trials, median ttft 445 ms decode 11.17 tok/s
+  wrote report: 3/3 trials, median ttft 446 ms decode 11.20 tok/s
+WARN gemma2-2b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE gemma2-2b 08:25:56
+  warm start: 64C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== phi3-38b 08:26:16 temp=64.7C
+  wrote report: 2/3 trials, median ttft 650 ms decode 7.76 tok/s
+  wrote report: 3/3 trials, median ttft 650 ms decode 7.75 tok/s
+DONE phi3-38b 08:29:26
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen3-vl-2b 08:29:46 temp=64.7C
+  wrote report: 2/3 trials, median ttft 301 ms decode 16.51 tok/s
+  wrote report: 3/3 trials, median ttft 301 ms decode 16.52 tok/s
+WARN qwen3-vl-2b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen3-vl-2b 08:31:23
+  warm start: 64C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen3-06b 08:31:43 temp=64.7C
+  wrote report: 2/3 trials, median ttft 159 ms decode 40.52 tok/s
+  wrote report: 3/3 trials, median ttft 159 ms decode 40.85 tok/s
+WARN qwen3-06b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen3-06b 08:32:31
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== qwen2-05b 08:32:41 temp=64.7C
+  wrote report: 2/3 trials, median ttft 117 ms decode 49.04 tok/s
+  wrote report: 3/3 trials, median ttft 117 ms decode 49.27 tok/s
+WARN qwen2-05b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE qwen2-05b 08:33:22
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== tinyllama 08:33:32 temp=64.7C
+  wrote report: 2/3 trials, median ttft 206 ms decode 27.21 tok/s
+  wrote report: 3/3 trials, median ttft 206 ms decode 27.21 tok/s
+WARN tinyllama: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE tinyllama 08:34:32
+  warm start: 65C (floor 58C)
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+=== gemma4-e2b 08:34:42 temp=65.6C
+  wrote report: 2/3 trials, median ttft 437 ms decode 11.62 tok/s
+  wrote report: 3/3 trials, median ttft 437 ms decode 11.62 tok/s
+WARN gemma4-e2b: 1 NPU soft reset(s) during the row; it completed 3 trials and is flagged
+DONE gemma4-e2b 08:38:08
+=== deepseekocr-3b 08:38:08
+  cache drop: DENIED (sudo -n); row runs with whatever cache exists
+
+[thread_split] compile_cached calls 99, names [('qz_row_n_pack', 32), ('E_975360_8_4', 4), ('q8_grouped', 4), ('q8_experts', 4), ('E_320_4', 4), ('E_6', 3), ('E_40960_4', 3), ('E_192_4', 3), ('E_2293760_8_4', 2), ('q8_route', 2), ('rockchip_q8_embed_1_1280', 2), ('r_320_4', 2)]
+[thread_split] transforms applied: {'q8_grouped': 4, 'q8_experts': 4, 'E_32_320_4_4': 1, 'E_128_320_4': 1, 'E_57344_4': 2, 'E_229376_3': 1, 'E_768_224_4': 1}
+done 08:40:55
