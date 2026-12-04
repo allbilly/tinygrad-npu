@@ -149,7 +149,17 @@ still: `q8_grouped_rs12_768_896_1280` read **850.85 ms** against 294.80, wall 14
 the accumulator, not the scale: `facc[{pairs}]` is a 12 KB stack array, so the shipped kernel updates
 each row's accumulator once per four-block group (10 updates per row per j) while the row-scale
 version, converting once per row, has to update an int32 accumulator once per block (40 updates). Four
-times the accumulator traffic buys back less than the 48 converts and fmas per group that it removes. The cause is structural
+times the accumulator traffic buys back less than the 48 converts and fmas per group that it removes.
+Inlining the activation loads, so the live set is 12 accumulators + 2 weight vectors + 2 temporaries
+instead of 12 live pointers on top, changed nothing: **851.13 ms**, identical to the pointer version.
+
+Three row-scale builds now measure 761.74 / 850.85 / 851.13 ms against 294.80. The register budget is
+the wall, and it is arithmetic: 12 int32 accumulators plus the 12 activation pointers plus the weight
+vectors exceed 32 NEON registers, so either the accumulators spill (money paid per block) or the
+pointers are reloaded per operand (money paid per sdot). The shipped kernel avoids the choice by
+holding the weights in registers and keeping the 12 float accumulators in memory, updated once per
+four-block group. That is why the block layout wins on this core, and no rearrangement of the
+row-scale loop escapes the budget. The cause is structural
 rather than a bug: the shipped kernel iterates 12 activation rows inside each weight load, so one
 weight pass serves twelve dots. Batching four rows to keep the register file inside 32 NEON registers
 drops that reuse to four, and the extra operand loads cost more than the 4 vcvt + 4 vfma per block
