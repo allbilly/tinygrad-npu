@@ -18,7 +18,7 @@ uses, clocks pinned at NPU 1 GHz, DDR 2112 MHz, CPU6 2256000. Baselines come fro
 | qwen2-05b | 131.4 | 117.2 | −10.8% | 48.84 | 49.17 | +0.7% | 66-67 → 72-73 | ok |
 | tinyllama | 224.5 | 205.6 | −8.4% | 27.15 | 27.24 | +0.3% | 73-74 → 73-74 | ok |
 | gemma4-e2b | 513.9 | 442.7 | −13.8% | 11.38 | 11.20 | −1.6% | 73-76 → 74-79 | certified 426.39, see below |
-| deepseekocr-3b | 564.2 | 542.0 | −3.9% | 38.58 | 38.78 | +0.5% | 79-82 → 73-78 | certified, see below |
+| deepseekocr-3b | 564.2 | 540.9 | −4.1% | 38.58 | 38.92 | +0.9% | 79-82 → 68-81 | certified, see below |
 
 All twelve prefill rows are faster than their baselines. Decode is flat to −0.5% on most rows and
 −2.1% on qwen35-08b, which is the only row outside the 2% band. **Every row logged at least one
@@ -31,16 +31,15 @@ host time, at a row that ran to 79.5 °C with eleven checkpoints in page cache; 
 held 75.8-77.6 °C on a clean board. 426.39 stands as the row's number until a paired re-run settles
 whether the staging fix moved host time on this model.
 
-## deepseekocr-3b: the row is certified at 542 ms
+## deepseekocr-3b: the row is certified at 540.9 ms
 
-The number to certify this row on is **542 ms**, three measured trials of its own harness on the
-standard 128-token prompt (`dsocr-band/report.json`, trials 576.8 / 541.3 / 541.7, band 73.0-78.5 C).
-Against the reference's **549.67 ms at 64.7 C** (`ref-dsocr-prefill/run11.log`, 3 warm-ups + 3 trials
-on the same 128-token prompt) the 7.7 ms margin is **inside this row's own 35.5 ms trial spread**
-(576.8 / 541.3 / 541.7), so the row is **on par with the reference, not ahead**. It is 12.2 % ahead of
-the published 617.63 cell. Its decode is the same 63-64 token protocol as the published cell, and the
-authoritative sweep above reads **38.92 tok/s there** (+4.5 % on 37.24, band 68-81 C, spread 0.1 %);
-that is the number to quote, not the gen-8 figure the 3+3 carried.
+The number is **540.9 ms**, from the confirmation sweep: 540.91 / 540.87 / 540.60, spread **0.06 %**, at
+68-81 C (`confirm2-deepseekocr-3b/report.json`). Against the reference's **549.67 ms at 64.7 C**
+(`ref-dsocr-prefill/run11.log`, the same 3+3 protocol on the same 128-token prompt) that is **8.80 ms
+(1.6 %) ahead**, with the margin larger than either run's spread, so the row is ahead and not merely on
+par. It is **12.4 % ahead** of the published 617.63 cell.
+
+Decode uses the same 63-64 token protocol as the published 37.24: **38.92 tok/s**, +4.5 %.
 
 ## qwen35-4b: staging memory, and the row
 

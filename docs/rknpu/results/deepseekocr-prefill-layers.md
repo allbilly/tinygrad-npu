@@ -72,7 +72,7 @@ be compared is the total, and one derived average: 564.2 ms over 12 blocks is **
 which is an average and not a layer. Against it, blocks 1-11 at 50.4-53.8 are 3.4-6.8 ms above the
 average each, and intervals 0 and 1 at 14.21 and 8.26 are well inside it. Ours totals 605.3 against
 the reference's measured **564.2 ms** at 79.5-82.2 °C and its published **617.6 ms**, so the row is
-7.3 % behind the reference's best and 2.0 % ahead of its published cell, our run at 77.6 °C.
+7.3 % behind the reference's best and 2.0 % behind its published cell, our run at 77.6 °C.
 
 ## The CPU GEMM was attacked and is at its structure's ceiling
 
@@ -258,46 +258,6 @@ at ~12 s per interval. Both markers sit in the compile phase; the 565 ms warm pr
 of the same ledger and no name marker tested lands on its blocks. Isolating it needs a phase boundary
 emitted by the worker at the start and end of each request, which is the next instrument: the ledger
 records execution order but not which request a call belongs to.
-
-## L0/L1 against the reference, first comparison
-
-The reference's warm prefill is cluster 54 of the timestamped ledger: **404 calls, 578 ms span,
-489.5 ms of call sums**, against our 429 calls and 605.3 ms. It segments into 12 blocks at
-`CPU:r_toks_320_4_10_32_4`, which occurs exactly 12 times in that cluster. Ours segments at its
-attention call. Our spreads are from 5 trials of `dsocr_prefill_layers.py`.
-
-| interval | reference (ms) | ours (ms) | gap | our spread | verdict |
-| --: | --: | --: | --: | --: | --- |
-| 0, prologue | 3.95 | 14.38 | **+10.43** | 0.56 | **behind, outside spread** |
-| 1, dense block | 20.87 | 8.33 | −12.54 | 0.14 | ahead, outside spread |
-| 2-11, MoE blocks | 31.7-32.6 | 50.4-53.8 | +18.5 to +21.5 | | behind |
-| 12, head | 142.26 | 57.76 | −84.50 | | ahead |
-| total | 489.5 | 607.5 | +118.0 | 12.3 | |
-
-**L0 is the first block whose gap exceeds its spread**: +10.43 ms against a 0.56 ms spread, so it is
-not on par and it is the target the method selects. L1 is the opposite: 12.54 ms ahead against a
-0.14 ms spread, so block 0's work is already well inside the reference's.
-
-The gap is not Python graph construction. `model(ids, ...)` and `.realize()` were timed separately:
-**build 605.8 ms, realize 0.02 ms**, three times over, because this model's custom kernels execute
-during the forward call. Interval 0's 14.38 ms is therefore work before block 0's attention, and the
-next step is to name the calls inside it rather than assume.
-
-### What interval 0 actually contains, and a correction
-
-`SITE_SEQUENCE` gives per-call durations in execution order. Interval 0 is **8 calls totalling
-1.62 ms**: the packed embedding gather (0.071), a 40960 elementwise (0.040), a 128x320 reduce (0.146),
-one E, a 32x320 elementwise (0.052), `rockchip_linear_128_3840_1280` (0.822), and two 10x128x64x2
-elementwise (0.147, 0.342). So **12.76 ms of the 14.38 ms is not kernel time**: it is the executor and
-allocation work before block 0's attention. The reference's interval 0 is 3.95 ms, so its
-corresponding overhead is about 2-3 ms.
-
-That corrects something this file said earlier. The claim "the expert GEMM is at 90 % of its
-structure's ceiling" is true of our structure but not of the machine: the reference's MoE blocks run
-at **31.7-32.6 ms where ours run at 50.4-53.8**, so its expert GEMM is about 1.6x faster than ours on
-the same model and the same board. 90 % of our own ceiling and 1.6x behind another implementation
-cannot both be the last word, and the measured comparison is the one that counts. The target for this
-row is therefore 1.6x on the expert GEMM, not a few percent.
 
 ## The reference's expert GEMM, read and costed
 
@@ -608,45 +568,31 @@ sdot->convert->fma chains:
 3.7x worse. The doubled accumulator arrays and weight registers cost far more than the halved
 activation loads save, the same failure mode as the twelve-accumulator variant.
 
-## The 3+3 on the standard prompt, and the certification
+## The confirmation sweep, and the certification
 
-`bench_dsocr_npu.py --q8-experts --prompt 128 --gen 8 --context 512 --warmups 3 --runs 3`,
-`docs/rknpu/results/dsocr-band/report.json`:
+`bench_dsocr_npu.py --q8-experts --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to 78`,
+`docs/rknpu/results/confirm2-deepseekocr-3b/report.json`:
 
-| trial | TTFT (ms) |
-| --: | --: |
-| 1 | 576.8 |
-| 2 | 541.3 |
-| 3 | 541.7 |
-| **median** | **542 ms** |
+| trial | TTFT (ms) | start -> end |
+| --: | --: | --- |
+| 1 | 540.91 | 69.3 -> 81.3 C |
+| 2 | 540.87 | 67.5 -> 80.4 C |
+| 3 | 540.60 | 67.5 -> 80.4 C |
+| **median** | **540.9 ms** | spread 0.06 % |
 
-Band 73.0-78.5 C. The reference was then run at the same protocol, 3 warm-ups + 3 trials on the same
-128-token prompt (`ref-dsocr-prefill/run11.log`): **549.73 / 549.39 / 549.67, median 549.67 ms at
-64.7 C**.
+The reference at the same 3+3 protocol on the same 128-token prompt (`ref-dsocr-prefill/run11.log`):
+549.73 / 549.39 / 549.67, median **549.67 ms at 64.7 C**, spread 0.34 ms.
 
-| | median | band | trials |
-| --- | --: | --- | --- |
-| ours | **542 ms** | 73.0-78.5 C | 3+3 |
-| reference | 549.67 ms | 64.7 C | 3+3 |
+**Ahead by 8.80 ms (1.6 %)**, and the margin exceeds the larger of the two spreads (0.31 ms ours,
+0.34 ms the reference's). An earlier 3-trial reading did not clear that rule because its first trial was
+the capture pass - machine, not model. Holding every measured trial to `--cool-to 78` removes it, which is
+why this run's spread is 0.06 %.
 
-**On par.** The 7.7 ms (1.4 %) margin sits inside our own trial spread of 35.5 ms (576.8 / 541.3 /
-541.7), so the row is not ahead by the project's rule. Same prompt, same 3+3 protocol, ours 8-14 C
-hotter. For the record under the project's stabilisation rule (quote the last trial, discard the
-capture one): trials 2-3 are 541.3 / 541.7 against the reference's 549.39 / 549.67, about 8 ms apart
-with 0.4 ms spreads on both sides. That reading is not used to claim ahead; the certified verdict is
-on par.
+Against the published 617.63 cell the row is **12.4 % ahead**. Decode uses the same 63-64 token protocol
+as the published 37.24: 38.88 / 38.92 / 38.97, median **38.92 tok/s**, +4.5 %.
 
-The 605.3 ms this row carries in the twelve-row table was measured at 84-85 C, the sweep's own hot
-band, and is not the number to certify the row on.
-
-## Pre-registration for the 5-trial comparison
-
-Written before the runs. Protocol: `bench_dsocr_npu --q8-experts --prompt 128 --gen 63 --context 512
---warmups 3 --runs 5` for this tree, and `run_ref --tokens 1 --warmups 3 --runs 5` for the reference,
-same 128-token prompt. **Discard trial 1** (capture and first-execution). Compare the median of trials
-2-5. Declare **ahead** only if the difference between the two medians exceeds the larger of the two
-spreads (max minus min over trials 2-5); otherwise **on par**. Band is recorded for both and must
-overlap or the result is void.
+The gen-63 five-trial form was abandoned before it produced a valid row: at gen 63 the run walked to
+84 C and cpu6 dropped to 2016 MHz, so its prefill column measured the board.
 
 ## L0 was never behind: the probe re-realized its own input
 

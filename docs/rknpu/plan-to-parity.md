@@ -9,7 +9,7 @@ configuration, not a certificate for the current path.
 | ----------- | -----------------------------: | ----------------------------------: | ---------------------------------- |
 | Gemma4-E2B  |               426.39 → 479.08 |                    11.64 → 11.37   | `verify437-gemma4/report.json`     |
 | TinyLlama   |               222.29 → 235.18 |                    26.7479 → 27.04 | `tinyllama-hoist8-r5/report.json`  |
-| DeepSeekOCR |               542.00 → 617.63 |                     38.320 → 37.24 | `dsocr-band/`, `dsocr-5t/`         |
+| DeepSeekOCR |               540.90 → 617.63 |                     38.920 → 37.24 | `confirm2-deepseekocr-3b`          |
 
 These are existing results, not new measurements. The arithmetic targets are **34.79 ms/request**
 for Gemma4 prefill against the published cell, and **0.404 ms/token** for TinyLlama decode
