@@ -2997,11 +2997,11 @@ def materialize_norms(model) -> int:
 
 def prepare_linears(model) -> int:
     """Pack weights for every NPULinear reachable from `model`; returns the count."""
-    # `materialize_norms` is NOT called here. It exists for the norm-fused quantise, which is off
-    # (mistake.md M389/M393), and it crashed gemma4-e2b outright: that model has an RMSNorm with
-    # `weight=None`, so the walk died in `prepare_linears` and the row could not run at all.
-    # Enabling NORM_IN_QUANT again requires calling it before the capture - a lazy f32->f16 weight
-    # cannot be realized inside one ("usage of device CPU disallowed", M389).
+    # `materialize_norms` is NOT called here. It exists for the norm-fused quantise, which was
+    # rejected (mistake.md M389/M393), and it crashed gemma4-e2b outright: that model has an RMSNorm
+    # with `weight=None`, so the walk died here and the row could not run at all. Re-enabling the
+    # fusion requires calling it before the capture - a lazy f32->f16 weight cannot be realized
+    # inside one ("usage of device CPU disallowed", M389).
 
     def prepare(linear):
         if isinstance(linear, NPULinear):
