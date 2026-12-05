@@ -1,6 +1,5 @@
 from __future__ import annotations
 import copy, enum, functools, itertools, json, math, pathlib, re
-import numpy as np
 from dataclasses import dataclass, replace
 from typing import Callable
 from tinygrad import Tensor, nn, UOp, TinyJit, getenv, function, dtypes, Device, Context
@@ -457,13 +456,6 @@ FFN_TAIL_ACTIVATION = None
 #: Index of the block currently executing, so a hook can select one layer. A list because the block
 #: loop writes it and the hook reads it without a `global` declaration at both sites.
 FFN_LAYER = [-1]
-# Hand the block's rmsnorm to the projection's quantise: the fused C applies `(x*rms)*w` before its
-# max scan, so the graph's norm kernel and its pass disappear. CLOSED on both counts (mistake.md M393):
-# the FFN site is exact (1e-6 at every cached length from 8 up) but 0.9988x in a paired 8-pair ABBA -
-# the removed dispatch was not exposed time, the same result SwiGLU fusion got (M380) - while the
-# attention site changes the 4th greedy token at an 8-token prompt (82579 vs 18484) despite being
-# bitwise at plan level. Ships OFF; `probe_norm_quant_in_model.py` is the two-arm reproduction.
-NORM_IN_QUANT = False
 RMS_NORM_NATIVE = True
 # The five per-layer block norms (`attn_norm`, `attn_post_norm`, `ffn_norm`, `ffn_post_norm`,
 # `post_norm`) through the same fused kernel the q/k/v norms use. The class prices at 14.38 ms in
@@ -497,12 +489,6 @@ KV_ROPE_FUSED = False
 KV_FP32 = False
 
 
-def _norm_quant_ok(config) -> bool:
-  # The gate is the model WIDTH (`config.dim`), not `config.hidden_dim`: that field is the FFN width,
-  # which no row has, so the previous `hidden_dim == 1024` clause could never fire and the "shipped"
-  # norm-into-quantise gain was row noise (mistake.md M389). Enabling this also needs the bias add
-  # and the shape restore the old early return skipped (M390).
-  return bool(NORM_IN_QUANT) and config.dim in (896, 1024, 2048)
 # Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
 # real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
 # gate hashed a dead buffer for a whole session). False everywhere except a gate.
@@ -626,21 +612,12 @@ class LoopConfig:  # run blocks [start, end) count times
 # fp32 causal GQA attention written for this CPU (extra/rockchip/attn_native.py): 17.54 ms per
 # block at 15.28 GFLOP/s against the generated kernel's 252 ms at 1.06 GFLOP/s, a 14.4x gain, and
 # within 5.0e-06 of an fp64 reference. Only used at T=128, 16 heads / 4 kv heads / 256 dim.
-# Ablation switch: when True the attention sublayer returns zeros, so its true in-model cost is
-# the difference in prefill. Isolated per-block timing of the generated kernel (252 ms) does not
-# transfer -- the in-model cost has to be measured (AGENTS.md: never quote isolation as in-model).
-ATTN_STUB = False
 ATTN_KERNEL = True
 # Hand the ffn residual to `ffn_down`'s dequantise when the plan accepts it (the same construction
 # `project` uses for `attn_output`). Deletes one hidden-width add per layer; bitwise by construction,
 # gated on logits_sha256_16 with this switch off.
 FFN_RESIDUAL_FUSED = True
 GDN_SCAN_SIMD = True
-# Fused rmsnorm+gate+cast for GDN decode (extra/rockchip/gdn_norm_gate.py). Reverted: greedy parity
-# passes 16/16, but the paired A/B (10 pairs, ABBA, one process, temps matched, mem 18.5 GB/s) gave
-# median 1.0004 with 7/10 wins -- a null. It replaces ~24 elementwise calls with 24 of 15 us, which
-# is not where the elementwise class actually spends its time. Set True only to re-run that A/B.
-GDN_FUSED = False
 GDN_SCAN = True
 
 @dataclass(frozen=True)
@@ -864,8 +841,7 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=False)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None,
-                    norm:tuple|None=None) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
     def _down(t:Tensor, pack=None) -> Tensor:
       # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
       # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
@@ -948,7 +924,7 @@ class FFNBlock:
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
       # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
-      gateup = self.ffn_gateup(x, norm=norm) if norm is not None else self.ffn_gateup(x)
+      gateup = self.ffn_gateup(x)
       w = self._gateup_width
       if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
         return _down(_swiglu_gated(gateup, w))
@@ -978,27 +954,14 @@ class FFNBlock:
     @function(precompile=True, allow_implicit=True)
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
-      # Decode only: at T=128 the explicit `E_*` norm is cheaper than folding it into the quantise
-      # (measured: TTFT 179.9 -> 188.3 ms on qwen3-06b with the fusion on for prefill too).
-      _nq = _norm_quant_ok(self.config) and hasattr(self, "attn_qkv") and x.shape[1] == 1
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
-        nrm = None
-        if _nq:
-          # The fused quantise computes the rms multiplier from the activation itself, so the graph
-          # emits no norm and no denominator pass at all - `(weight, eps)` is all it needs.
-          nrm = (self.attn_norm.weight, float(self.attn_norm.eps))
-        else:
-          h = self.attn_norm(h)
+        h = self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
         # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
         # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
-        # and their `_attention` still takes the 3-argument form. Passing it unconditionally is a
-        # TypeError on every Qwen3.5 model, which is why those rows had never run on this bench path.
-        if residual is None:
-          return (self._attention(h, start_pos, mask, norm=nrm) if _nq
-                  else self._attention(h, start_pos, mask)), mask
-        return (self._attention(h, start_pos, mask, residual, norm=nrm) if _nq
-                else self._attention(h, start_pos, mask, residual)), mask
+        # and their `_attention` still takes the 3-argument form.
+        if residual is None: return self._attention(h, start_pos, mask), mask
+        return self._attention(h, start_pos, mask, residual), mask
       if self.fused_residual_attn:
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
         # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
@@ -1016,10 +979,7 @@ class FFNBlock:
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      def _ffn(h, r=None):
-        if _nq:
-          return (self._feed_forward(h, tokens, r, norm=(self.ffn_norm.weight, float(self.ffn_norm.eps))), None)
-        return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
@@ -1044,7 +1004,7 @@ class TransformerBlock(FFNBlock):
     self.indexer = Indexer(config) if config.indexer else None
 
   def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None,
-                 residual:Tensor|None=None, norm:tuple|None=None) -> Tensor:
+                 residual:Tensor|None=None) -> Tensor:
     def project(t:Tensor) -> Tensor:
       # `attn_output` is an NPULinear when the fused offload is installed; it accepts a residual and
       # adds it inside its dequantise. Any other Linear (or a declined plan) adds it here instead.
@@ -1055,7 +1015,7 @@ class TransformerBlock(FFNBlock):
       # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
       # and one activation quantisation instead of three. Exact: the weight scales are per output
       # row, so the concatenated GEMM reproduces each column bit for bit.
-      qkv = self.attn_qkv(x, norm=norm) if norm is not None else self.attn_qkv(x)
+      qkv = self.attn_qkv(x)
       qw, kw, vw = self._qkv_widths
       q, k, v = qkv[..., :qw], qkv[..., qw:qw+kw], qkv[..., qw+kw:qw+kw+vw]
     else:
@@ -1641,26 +1601,7 @@ class GatedDeltaNetBlock(FFNBlock):
         core = Tensor(outs[0].stack(*outs[1:], dim=1).contiguous().uop.after(state_store, *conv_writes))
 
     # output; undo the padding before the output projection
-    # Decode fuses the three passes (rmsnorm reduce, norm elementwise, gate activation + multiply +
-    # cast) into one hand-written kernel: `extra/rockchip/gdn_norm_gate.py`, whose fp16 output
-    # matches the float32 expression element-for-element on random rows. It is a numerical change
-    # (the mean is summed in a different order), so it is gated by greedy token parity, not bitwise.
-    _fused_z = None
-    if (GDN_FUSED and not symbolic and isinstance(T, int) and T == 1 and core.dtype == dtypes.float
-        and x.dtype == dtypes.half and tuple(core.shape[2:]) == (self.num_v_heads, self.head_v_dim)):
-      try:
-        from extra.rockchip.gdn_norm_gate import norm_gate as _norm_gate
-      except ImportError:
-        try:
-          from gdn_norm_gate import norm_gate as _norm_gate
-        except ImportError:
-          _norm_gate = None
-      if _norm_gate is not None:
-        _fused_z = _norm_gate(core, self.ssm_norm.weight.float(),
-                              out_gate.reshape(B, T, self.num_v_heads, self.head_v_dim),
-                              self.ssm_norm.eps, unwrap(self.config.ssm).silu_gate)
-    z = _fused_z if _fused_z is not None else \
-        (self.ssm_norm(core) * (out_gate.silu() if unwrap(self.config.ssm).silu_gate else out_gate.sigmoid())).cast(x.dtype).contiguous()
+    z = (self.ssm_norm(core) * (out_gate.silu() if unwrap(self.config.ssm).silu_gate else out_gate.sigmoid())).cast(x.dtype).contiguous()
     if symbolic: z = z[:, :T]
     return self.ssm_out(z.reshape(B, T, -1))
 
