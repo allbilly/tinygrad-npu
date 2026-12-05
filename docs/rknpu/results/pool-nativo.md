@@ -116,10 +116,10 @@ Gemma2 was the one borderline row in the earlier build: +1.99% on its sweep and 
 re-run, with decode and NPU time unchanged. That was not thermal drift; it tracks the slot layout.
 The build under test had padded each job slot to 64 bytes, so the caller published to three cache
 lines and polled three instead of one. The compact layout (the `.so`'s layout) brought the dispatch
-floor from 0.738 to 0.662 µs, and the row recovered to +0.56% / +0.08%. A fresh
+floor from 0.738 to 0.662 µs. The pool5 table reads +0.56% TTFT and +0.03% decode. A fresh
 standalone run on the final code (`pool6-gemma2-2b`, same argv, 65 C start) reads
-`[441.09, 440.68, 440.96]` ms, median **440.96** against clean2's 440.61, i.e. **+0.08%**, decode
-+0.08%, 22,204 dispatches and 0 refused.
+`[441.09, 440.68, 440.96]` ms, median **440.96** against clean2's 440.61, i.e. **+0.08% TTFT**,
+with **+0.08% decode**, 22,204 dispatches and 0 refused.
 
 ## Lifecycle and absence checks
 
@@ -127,8 +127,7 @@ standalone run on the final code (`pool6-gemma2-2b`, same argv, 65 C start) read
 for a real kernel. During a benchmark run, `grep -c librkpool /proc/<pid>/maps` is 0 and no
 `librkpool*.so` exists in the tree or the compile cache.
 
-## Not in P0
+## Completed after P0
 
-`replay_c`, `moe_npu` and `npu_experts_prefill` still write runtime `.so` files. They have no
-persistent threads and can move to the same object-loading path without a state Buffer. That is the
-next step, not part of this change.
+`replay_c`, `moe_npu` and `npu_experts_prefill` now use the same `JITProgram` object-loading path;
+none writes a runtime `.so`. `style-cleanup.md` records the conversion and its bitwise checks.

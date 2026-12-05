@@ -39,4 +39,5 @@ table is a selection, not a complete ranking. The counts were read from the HF A
 on 2026-11-17 and are not stored in `results.jsonl`, so they cannot be re-derived
 offline — treat them as a snapshot.
 
-The 12 PASS rows are covered in `npu-gemm-baseline.md`: 9 measured, 3 blocked.
+The 12 PASS rows are covered in `npu-gemm-baseline.md`: 11 measured there and Qwen3.5 4B
+blocked on that tree. The current branch runs all 12; see `results/style-cleanup.md`.

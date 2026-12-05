@@ -1,6 +1,11 @@
 # NPU GEMM baseline — 11 of 12 models measured
 
-Status: 11 of 12 measured; Qwen3.5 4B is blocked by host RAM. Raw reports in
+> Historical baseline from the earlier generic-GEMM tree, kept for the comparison. It is not
+> the current acceptance. A later tree runs all twelve rows; see `results/style-cleanup.md`.
+> Several raw reports named below are no longer present, and these numbers were not run as a
+> strict 52–55 °C cold-start revalidation.
+
+Status: 11 of 12 measured on this tree; Qwen3.5 4B was blocked here by host RAM. Raw reports in
 `results/<slug>/report.json`, driver in `extra/rockchip/sweep_npu.py`.
 
 **No row below is cold-start revalidated.** Start temperatures for the measured
@@ -19,7 +24,7 @@ embedding, sampling and the KV cache stay on the CPU host.
 Protocol: 128-token prompt, 64 greedy decode tokens, 1 warm-up + 3 measured
 passes, every trial reported. Prefill is the proxy `128000 / median_ttft_ms`.
 
-3 of the 9 measured rows fell back to a **synthetic** prompt because the tokenizer
+3 of the 11 measured rows fell back to a **synthetic** prompt because the tokenizer
 failed: InternLM2 1.8B, MiniCPM4 0.5B, TinyLLAMA 1.1B. They are marked `*` in the
 results table. Their prefill numbers are not comparable to the tokenizer rows at
 the same prompt length — note that MiniCPM4's 110.87 tok/s, the best prefill in
@@ -97,9 +102,13 @@ Qwen3.5 2B 1.34x, Qwen3.5 0.8B 1.25x. That is consistent with JIT capture, and i
 is why the protocol keeps a warm-up pass and reports the median rather than a
 single trial.
 
-### Blocked row — Qwen3.5 4B never loaded
+### Blocked in this baseline — Qwen3.5 4B
 
-Only the 4B is blocked, and on RAM, not IOVA. Gemma2 2B and TeleChat2 3B used to
+A later tree runs the 4B: `clean2` measures 1194.45 ms TTFT and 6.7477 tok/s decode
+(`results/style-cleanup.md`). The text below is the earlier baseline's failure record.
+
+Only the 4B is blocked in this baseline. RAM is the first wall; IOVA also fails on a
+load-only probe. Gemma2 2B and TeleChat2 3B used to
 fail at `MEM_CREATE` with errno 14; multi-domain weight placement fixed both, and
 they now measure 30.52 / 3.07 and 22.71 / 3.12 tok/s.
 
@@ -182,6 +191,10 @@ kernel work.
 
 ### Qwen3.5 prefill is gated by the CPU SSM scan, not by the linears
 
+> This section is historical. The current tree enables `GDN_SCAN` and `GDN_SCAN_SIMD` and runs
+> the scan as a kernel; the same rows now measure 457.5 / 333.4 ms TTFT. The ~2 tok/s numbers
+> below are from the pre-scan baseline and are not current.
+
 Both Qwen3.5 rows land at ~2 tok/s prefill regardless of size, while the
 same-size-class Qwen2.5 1.5B reaches 20.66 tok/s:
 
@@ -189,7 +202,7 @@ same-size-class Qwen2.5 1.5B reaches 20.66 tok/s:
 | ------------- | ------ | -----: | ---------: | ------------: | -----------: |
 | Qwen2.5 1.5B  | qwen2  |     28 |          0 |         20.66 |         3.75 |
 | Qwen3.5 0.8B  | qwen35 |     24 |         18 |          1.99 |         4.09 |
-| Qwen3.5 2B    | qwen35 |     24 |         18 |          2.05 |         3.04 |
+| Qwen3.5 2B    | qwen35 |     24 |         18 |          2.07 |         3.03 |
 
 Qwen3.5 is a hybrid: `qwen35.full_attention_interval = 4`, so 18 of 24 blocks
 are gated-delta-net SSM layers and only 6 are full attention. In
