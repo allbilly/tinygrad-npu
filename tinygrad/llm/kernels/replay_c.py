@@ -139,7 +139,7 @@ class Compiled:
   def run(self, ctx, opaque_runner):
     import time as _t
     _t0 = _t.perf_counter()
-    in_key = tuple(id(u) for u in ctx.input_uops)
+    in_key = ctx.input_uops
     if in_key != self._in_key:
       in_arr = (ctypes.c_void_p * max(1, self.n_inputs))()
       for i, u in enumerate(ctx.input_uops[:self.n_inputs]):
