@@ -229,6 +229,10 @@ def main(*, replay_installed: bool = False) -> int:
 
     started = time.time()
     model, _ = Transformer.from_gguf(str(args.ckpt), max_context=max_context)
+    # Backend-local prefill shortcut: the final dense block's FFN only needs the last prompt row.
+    # Installed here so tinygrad/llm/model.py stays on upstream; the log records whether it applied.
+    from last_token_ffn import install as install_last_token_ffn
+    install_last_token_ffn(model)
     # Do not realize every parameter here. The weights stay lazy and each Linear
     # dequantizes its own slice inside prepare(), which drops the source after
     # packing. Realizing up front costs 7 GB of shmem on Qwen3.5 4B (4 GB -> 11 GB)
