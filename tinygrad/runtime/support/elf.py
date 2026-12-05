@@ -14,7 +14,7 @@ def link_sym(sym:str, libs:list[ctypes.CDLL], link_syms:dict[str,int]|None=None)
   raise RuntimeError(f'Attempting to relocate against an undefined symbol {sym}')
 
 def elf_loader(blob:bytes, force_section_align:int=1, link_libs:list[ctypes.CDLL]|None=None,
-               link_syms:dict[str,int]|None=None) -> tuple[memoryview, list[ElfSection], list[tuple]]:
+               link_syms:dict[str,int]|None=None, base:int=0) -> tuple[memoryview, list[ElfSection], list[tuple]]:
   assert blob[:4] == libc.ELFMAG.encode(), "blob is not an ELF, missing magic bytes"
   ecls = {libc.ELFCLASS32: "Elf32", libc.ELFCLASS64: "Elf64"}[blob[libc.EI_CLASS]]
 
@@ -47,13 +47,34 @@ def elf_loader(blob:bytes, force_section_align:int=1, link_libs:list[ctypes.CDLL
     target_image_off = next(tsh for tsh in sections if tsh.name == trgt_sh_name).header.sh_addr
     rels = [(r.r_offset, unwrap(symtab)[getattr(libc, f"{ecls.upper()}_R_SYM")(r.r_info)], getattr(libc, f"{ecls.upper()}_R_TYPE")(r.r_info),
              getattr(r, "r_addend", 0)) for r in c_rels]
+    # Every target is absolute: undefined symbols come from link_syms/link_libs, defined ones get the
+    # image base. Mixing the two conventions encoded an external data address as a page offset from
+    # the image instead of from the mapping, which faults on the first dereference (measured on
+    # aarch64: an `extern unsigned char table[]` resolved through link_syms crashed; a same-section
+    # call carries no relocation at all, so it never showed the bug).
     relocs += [(target_image_off + roff, link_sym(_strtab(strtab, sym.st_name), link_libs or [], link_syms) if sym.st_shndx == 0 else
-                sections[sym.st_shndx].header.sh_addr + sym.st_value, rtype, raddend) for roff, sym, rtype, raddend in rels]
+                base + sections[sym.st_shndx].header.sh_addr + sym.st_value, rtype, raddend) for roff, sym, rtype, raddend in rels]
+
+  # PIC code reaches external data through a GOT slot. There is no linker here, so put the slot in
+  # the image itself and point the instruction pair at it. An in-image slot is always inside the
+  # +-4 GiB ADRP range, while the symbol it holds can be anywhere: measured on gemma4, the entry
+  # table sat 6.6 GB away from a kernel image, and the truncated ADRP turned into a jump through
+  # garbage. The slot holds the absolute address, so it needs no runtime write.
+  got: dict[int, int] = {}
+  for i, (ploc, tgt, rtype, raddend) in enumerate(relocs):
+    if rtype not in (libc.R_AARCH64_ADR_GOT_PAGE, libc.R_AARCH64_LD64_GOT_LO12_NC): continue
+    if (addr := tgt + raddend) not in got:
+      image += bytes(-len(image) % 8)
+      got[addr] = len(image)
+      image += struct.pack("<Q", addr)
+    slot = base + got[addr]
+    relocs[i] = (ploc, slot, libc.R_AARCH64_ADR_PREL_PG_HI21 if rtype == libc.R_AARCH64_ADR_GOT_PAGE
+                 else libc.R_AARCH64_LDST64_ABS_LO12_NC, 0)
 
   return memoryview(image), sections, relocs
 
 def jit_loader(obj: bytes, base:int=0, link_libs:list[ctypes.CDLL]|None=None, link_syms:dict[str,int]|None=None) -> bytes:
-  image_, _, relocs = elf_loader(obj, link_libs=link_libs, link_syms=link_syms)
+  image_, _, relocs = elf_loader(obj, link_libs=link_libs, link_syms=link_syms, base=base)
   image = bytearray(image_)
 
   def relocate(instr: int, base: int, ploc: int, tgt: int, r_type: int, addend: int):
@@ -62,14 +83,18 @@ def jit_loader(obj: bytes, base:int=0, link_libs:list[ctypes.CDLL]|None=None, li
       # https://refspecs.linuxfoundation.org/elf/x86_64-abi-0.95.pdf
       case libc.R_X86_64_PC32: return i2u(32, tgt-ploc)
       case libc.R_X86_64_PLT32:
-        if -2**31 <= tgt-ploc-base < 2**31: return i2u(32, tgt-ploc-base)
+        if -2**31 <= tgt-ploc < 2**31: return i2u(32, tgt-ploc)
         # ext lib address is out of rel32 range, create a trampoline: JMP [RIP+0] .quad target
         image += struct.pack("<HIQ", 0x25FF, 0, tgt-addend)
-        return i2u(32, len(image)-14+addend-ploc)
+        return i2u(32, base+len(image)-14+addend-ploc)
       # https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst for definitions of relocations
       # https://www.scs.stanford.edu/~zyedidia/arm64/index.html for instruction encodings
       case libc.R_AARCH64_ADR_PREL_PG_HI21:
         rel_pg = (tgt & ~0xFFF) - (ploc & ~0xFFF)
+        # A 21-bit signed page delta: +-4 GiB. getbits() would silently truncate an address that
+        # falls outside it, which turns into a jump through garbage at the first use (measured on
+        # gemma4: an external table resolved 4 GiB away from the kernel image).
+        if not -(1 << 20) <= rel_pg < (1 << 20): raise RuntimeError(f"ADR target out of range: {rel_pg} pages tgt={tgt:#x} ploc={ploc:#x} base={base:#x}")
         return instr | (getbits(rel_pg, 12, 13) << 29) | (getbits(rel_pg, 14, 32) << 5)
       case libc.R_AARCH64_ADD_ABS_LO12_NC: return instr | (getbits(tgt, 0, 11) << 10)
       case libc.R_AARCH64_LDST16_ABS_LO12_NC: return instr | (getbits(tgt, 1, 11) << 10)
@@ -77,13 +102,13 @@ def jit_loader(obj: bytes, base:int=0, link_libs:list[ctypes.CDLL]|None=None, li
       case libc.R_AARCH64_LDST64_ABS_LO12_NC: return instr | (getbits(tgt, 3, 11) << 10)
       case libc.R_AARCH64_LDST128_ABS_LO12_NC: return instr | (getbits(tgt, 4, 11) << 10)
       case libc.R_AARCH64_CALL26 | libc.R_AARCH64_JUMP26:
-        if -(2**25) <= tgt-ploc-base and tgt-ploc-base <= (2**25 - 1) * 4: return instr | getbits(tgt-ploc-base, 2, 27)
+        if -(2**25) <= tgt-ploc <= (2**25 - 1) * 4: return instr | getbits(tgt-ploc, 2, 27)
         # create trampoline:         LDR x17, 8  BR x17
         image += bytes(-len(image) % 4) + struct.pack("<IIQ", 0x58000051, 0xD61F0220, tgt)
-        return instr | getbits(len(image)-ploc-16, 2, 27)
+        return instr | getbits(base+len(image)-ploc-16, 2, 27)
     raise NotImplementedError(f"Encountered unknown relocation type {r_type}")
 
   # This is needed because we have an object file, not a .so that has all internal references (like loads of constants from .rodata) resolved.
   for ploc,tgt,r_type,r_addend in relocs:
-    image[ploc:ploc+4] = struct.pack("<I", relocate(struct.unpack("<I", image[ploc:ploc+4])[0], base, ploc, tgt+r_addend, r_type, r_addend))
+    image[ploc:ploc+4] = struct.pack("<I", relocate(struct.unpack("<I", image[ploc:ploc+4])[0], base, base+ploc, tgt+r_addend, r_type, r_addend))
   return bytes(image)

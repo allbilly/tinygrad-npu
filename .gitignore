@@ -70,4 +70,5 @@ dagre/
 graphlib/
 uv.lock
 pi_session_window0.jsonl
-tinygrad/llm/kernels/
+docs/rknpu/results/**/report.json
+todo.md

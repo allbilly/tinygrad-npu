@@ -36,11 +36,15 @@ class TinyELF:
   # tuple of (name, addrspace, dtype, shape), one per arg in the kernel's order. an ALU arg is a value, the rest are buffers
   signature: tuple[tuple[str|None, AddrSpace, DType, tuple], ...]
   profile_key: bytes|None = None
+  # symbols the object leaves undefined that the device must provide, as (symbol, name in Device.sym).
+  # Names only, so this never carries an address; a backend that does not link symbols ignores it.
+  data_links: tuple[tuple[str, str], ...] = ()
 
   @staticmethod
   def from_program(prg:UOp) -> TinyELF:
     sig = tuple((p.arg.name, p.arg.addrspace, p.dtype, p._shape) for p in prg.kernel_params)
-    return TinyELF(prg.src[3].arg, prg.src[0].arg.function_name, prg.arg.target, sig, prg.key)
+    return TinyELF(prg.src[3].arg, prg.src[0].arg.function_name, prg.arg.target, sig, prg.key,
+                   getattr(prg.arg, 'data_links', ()))
 
   @staticmethod
   def iter_sig(signature:tuple[tuple[str|None, AddrSpace, DType, tuple], ...], offset:int=0) -> Generator[tuple[int, DType], None, None]:

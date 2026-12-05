@@ -319,6 +319,11 @@ class HostAllocator(Allocator):
     if (remote:=getattr(self.dev, "remote", None)) is not None:
       self.dev.synchronize()
       remote.free_sysmem(storage.host)
+    elif isinstance(storage.meta, mmap.mmap):
+      # `_alloc` makes an anonymous `/dev/zero` mapping for a local host buffer and stores it in `meta`.
+      # Nothing closed it, so a cached storage kept its pages: the 4B held 4.9 GiB of loader buffers
+      # against 644 MiB of live Tensors (M621). Closing it returns the pages to the kernel.
+      storage.meta.close()
 
   def _view(self, addr:int, size:int) -> MMIOInterface:
     return remote.cpu_view(addr, size) if (remote:=getattr(self.dev, "remote", None)) is not None else MMIOInterface(addr, size, fmt='B')
@@ -369,6 +374,7 @@ class Compiled:
 
   def __init__(self, device:str, allocator:Allocator, runtime:type[Program[Self]]|None, arch=None, props:dict[str, Any]|None=None):
     self.device, self.allocator, self.runtime_t = device, allocator, runtime
+    self.sym:dict[str, int] = {} # addresses a program may name in TinyELF.data_links
     self.device_id, self.arch, self.props = (int(idx) if ":" in device and (idx:=device.split(":")[1]).isdigit() else 0), arch, props or {}
     self.peer_group = getattr(getattr(self, 'iface', None), 'peer_group', device.split(":")[0])
 
