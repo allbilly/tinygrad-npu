@@ -74,3 +74,19 @@ Results and logs belong in this checkout, under `docs/rknpu/results/`.
 - In a interactive session, just plan dont run tasks without approval
 - In a goal session, do all tasks with ur suggested actions do not ask user questions except remove non cacahe files need explict user approval
 - In opencode, u can create subagents teammates with roles and offload tasks to them, all doc review task shd do in subagents
+
+## Git Commit Discipline
+
+- One logical change per commit.
+- Never bulk-commit unrelated features, optimizations, refactors or fixes.
+- Separate generic tinygrad infrastructure changes from Rockchip-specific implementation.
+- Separate prerequisite refactors from new functionality.
+- Include relevant regression tests with each implementation commit.
+- Keep benchmark results separate from implementation.
+- Every integration commit must pass its relevant tests.
+- Explicitly document dependencies between commits.
+- Use `git add -p` to isolate changes when necessary.
+- Review `git diff --cached` before every commit.
+- Never rewrite published branch history without authorization.
+
+A feature should be independently reviewable, revertible and cherry-pickable together with its declared prerequisites.
