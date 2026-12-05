@@ -83,8 +83,11 @@ void q8_experts(unsigned char *restrict args) {
        slot its own (the down projection's input is each expert's gated activation) */
     for (int r = 0; r < {rows}; r++) {
       const float *xr = x + (long)(t * {rows} + r) * {k};
-      float mx = 0.0f;
-      for (int i = 0; i < {k}; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > mx) mx = a; }
+      float32x4_t maxima = vdupq_n_f32(0.0f);
+      for (int i = 0; i < {k} / 4; i++) {
+        maxima = vmaxnmq_f32(maxima, vabsq_f32(vld1q_f32(xr + 4 * i)));
+      }
+      float mx = vmaxnmvq_f32(maxima);
       float sc = mx > 0.0f ? mx / 127.0f : 1.0f;
       xs[r] = sc;
       for (int i = 0; i < {k}; i++) {
