@@ -33,8 +33,9 @@ upstream changes: `.gitignore`, `tinygrad/device.py`, `engine/realize.py`,
 
 ### Final 12-row gate
 
-The `final` sweep ran on head `1b581f74d` plus working-tree diff `d632c6177fe7`; that diff is
-now the three commits `0594732a2`, `0838cd9ed` and `27c855c5c`. All twelve reports are
+The `final` sweep ran on head `1b581f74d` with tracked diff `d632c6177fe7` and the untracked
+`last_token_ffn.py` / `test_last_token_ffn.py`; that tree is now committed as `0594732a2`,
+`0838cd9ed` and `27c855c5c`. All twelve reports are
 complete, `problems` is empty, NPU/DDR/CPU6 drift is 0, and every model has one first-token
 id across its three trials. Trial starts were 59.2-65.6 C and ends 66.5-78.5 C; DeepSeekOCR
 was the hottest. The comparator exits 0.
