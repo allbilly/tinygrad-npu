@@ -37,7 +37,7 @@ DEV=CPU ../../.venv/bin/python bench_llm.py \
   --ckpt <checkpoint.gguf> --name "<name>" --out <dir> --npu
 
 # current twelve-row gate
-CK=<checkpoint-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/rockchip/pinned_12_regress.sh
+CK=<downloads-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/rockchip/pinned_12_regress.sh
 ```
 
 `sweep_npu.py` is the historical baseline driver and keeps its own older paths. Use the
@@ -48,38 +48,43 @@ The NPU is single-owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
 
 ## Model files
 
-The gate uses one canonical root:
+The gate uses the tinygrad download cache, with one model per slug:
 
-`<checkpoint-root>/<Model>/<file>.gguf`
+`<downloads-root>/<slug>/<file>.gguf`
 
-Every `report.json` records `checkpoint_sha256`; compare it before moving a checkpoint.
+That matches `examples/llama3.py`, which calls
+`fetch(url, filename, subdir="<model>")`. Our fetch call uses `subdir=slug`, so a
+missing model is downloaded into the same place and verified by its SHA-256.
 
-| slug           | relative path under `checkpoints/`                     |
+Every `report.json` records `checkpoint_sha256`; compare it before moving a file.
+
+| slug           | file under `<downloads-root>/<slug>/`                 |
 |----------------|--------------------------------------------------------|
-| deepseekocr-3b | `DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf`         |
-| gemma2-2b      | `Gemma2-2B/gemma-2-2b-it-Q8_0.gguf`                    |
-| gemma4-e2b     | `Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf`           |
-| phi3-38b       | `Phi3-3.8B/Phi-3-mini-4k-instruct-Q8_0.gguf`           |
-| qwen2-05b      | `Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf`             |
-| qwen25-15b     | `Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf`         |
-| qwen3-06b      | `Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf`                      |
-| qwen3-vl-2b    | `Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf`            |
-| qwen35-08b     | `Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf`                  |
-| qwen35-2b      | `Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf`                      |
-| qwen35-4b      | `Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf`                      |
-| tinyllama      | `TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf`    |
+| deepseekocr-3b | `DeepSeek-OCR-Q8_0.gguf`                               |
+| gemma2-2b      | `gemma-2-2b-it-Q8_0.gguf`                              |
+| gemma4-e2b     | `google_gemma-4-E2B-it-Q8_0.gguf`                      |
+| phi3-38b       | `Phi-3-mini-4k-instruct-Q8_0.gguf`                     |
+| qwen2-05b      | `qwen2-0_5b-instruct-q8_0.gguf`                        |
+| qwen25-15b     | `qwen2.5-1.5b-instruct-q8_0.gguf`                      |
+| qwen3-06b      | `Qwen3-0.6B-Q8_0.gguf`                                 |
+| qwen3-vl-2b    | `Qwen3VL-2B-Instruct-Q8_0.gguf`                        |
+| qwen35-08b     | `Qwen3.5-0.8B-Q8_0.gguf`                               |
+| qwen35-2b      | `Qwen3.5-2B-Q8_0.gguf`                                 |
+| qwen35-4b      | `Qwen3.5-4B-Q8_0.gguf`                                 |
+| tinyllama      | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf`                   |
 
-The gate script takes `CK`, the checkpoint root itself. `sweep_npu.py` takes
-`MODEL_ROOT`, the directory containing `checkpoints/`; both resolve the same canonical
-files.
+The gate script takes `CK=<downloads-root>`. `sweep_npu.py` is the historical baseline
+driver and takes `MODEL_ROOT`, the directory containing the old `checkpoints/` tree; the
+old per-model paths are symlinks to the cache files.
 
-Legacy root-level Qwen2.5 and TinyLlama copies are byte-identical to their `checkpoints/`
-copies (SHA-256 `d7efb072...` and `a4c9bb1d...`). Replacing them with symlinks would free
-about 3.06 GB. The root-level `Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file
-(`a07bd33b...`, against `834f4115...`), so it is not a duplicate.
+The legacy root-level Qwen2.5 and TinyLlama copies are hardlinks to the cache files
+(SHA-256 `d7efb072...` and `a4c9bb1d...`), so they share one inode. The root-level
+`Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file (`a07bd33b...`, against
+`834f4115...`), so it is not a duplicate.
 
 Do not hand-place GGUFs in the HuggingFace hub cache; that tree is managed by
-`huggingface_hub` and can be pruned. Use `hf download --local-dir <root>` for new files.
+`huggingface_hub` and can be pruned. Use the tinygrad `fetch` cache above for these
+models.
 
 ## Timing protocol
 
