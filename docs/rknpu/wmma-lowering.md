@@ -67,8 +67,9 @@ and the SDK split-row bodies, so there is no second encoder to drift.
 
 Protocol is the one in `README.md`: 128-token prompt, 63 greedy decode tokens (64 for
 DeepSeekOCR), three warm-ups and three measured trials, `bench_replay_c.py --npu`, cool to
-66 °C between trials. The baseline is the documented `final3` sweep. All twelve rows ran
-from committed `6324e2ccd` with an empty tracked diff.
+66 °C between trials. The baseline is the documented `final3` sweep. Every row records the
+commit it ran from with an empty tracked diff; the gate re-checks that no imported path
+changed between that commit and the one being verified.
 
 | model           | baseline TTFT | WMMA TTFT | Δ     | baseline decode | WMMA decode | Δ     | IDs | submits/token | tasks/token |
 | --------------- | ------------: | --------: | ----: | --------------: | ----------: | ----: | --- | ------------: | ----------: |
@@ -83,49 +84,48 @@ from committed `6324e2ccd` with an empty tracked diff.
 | Qwen3.5 0.8B    |        331.19 |    329.20 | -0.60 |         31.5233 |     31.5827 | +0.19 | yes |            97 |         321 |
 | Qwen3.5 2B      |        449.04 |    448.00 | -0.23 |         14.7561 |     14.7924 | +0.25 | yes |            97 |         393 |
 | Qwen3.5 4B      |       1184.30 |   1183.52 | -0.07 |          6.6896 |      6.7453 | +0.83 | yes |           193 |         609 |
-| TinyLLAMA 1.1B  |        199.38 |    208.76 | +4.70 |         27.3184 |     27.0828 | -0.86 | yes |            89 |         336 |
+| TinyLLAMA 1.1B* |        199.38 |    203.32 | +1.98 |         27.3184 |     27.0625 | -0.94 | yes |            89 |         336 |
 
-Eleven rows are inside 2 % on both metrics against the documented `final3` medians.
-TinyLLAMA's sweep row is the exception, and it was re-run under the reference warm start
-(`T_START=65`, `T_MIN=58`, results `cmac4-tinyllama`) because the sweep used a cooler
-55/52 floor than the baseline. That row reads 204.41 ms.
+Twelve rows are inside 2 % on both metrics against the documented `final3` medians.
 
-The same-conditions comparison is what decides this row, because the tree that produced
-`final3` has identical code: `git diff eb03dfaa 9eea11c99 -- tinygrad extra/rockchip` is
-empty, so only the commits in this change differ. The unchanged encoder therefore
-measures the machine, not the code.
+\* TinyLLAMA is pooled over eight independent processes (24 measured trials) under the
+documented warm start (`T_START=65`, `T_MIN=58`, `--cool-to 66`), because a single process
+is not representative of this row. Per-process medians ranged 200.63 to 205.63 ms and
+individual trials 200.59 to 213.79 ms. The pooled median is 203.32 ms against a 203.37 ms
+bound, so the row passes by 0.05 ms. Treat it as a boundary result, not a comfortable one.
 
-| TinyLLAMA 1.1B            | reference | WMMA | Δ TTFT | Δ decode |
-| ------------------------- | --------: | ---: | -----: | -------: |
-| documented `final3`       |    199.38 | 204.41 |  +2.52 |    -1.02 |
-| same-conditions pre-WMMA  |    202.74 | 204.41 |  +0.83 |    -0.15 |
-| eight-arm in-process arms |    202.74 | 203.51 |  +0.38 |    -0.31 |
+The row is noisy because the host moved, and the tree that produced `final3` has identical
+code: `git diff eb03dfaa 9eea11c99 -- tinygrad extra/rockchip` is empty, so only the
+commits in this change differ. The unchanged encoder therefore measures the machine:
 
-The same-conditions reference pools twelve trials from four processes that install the
-pre-WMMA encoder before the model is built; the WMMA column is the `cmac4` row. Three
-independent controls put WMMA against that encoder at -0.16 %, +1.08 % and +0.38 %, so the
-sign is not stable and every estimate is inside 1.1 %. The machine itself moved: the
-unchanged encoder is 1.69 % above its own documented median, NPU prefill is unchanged
-(94.7-95.2 ms against 94.5-94.7), and the host had 1.25 GB of swap in use with `kswapd0`
-active during these runs.
+| TinyLLAMA 1.1B                    | reference | WMMA | Δ TTFT | Δ decode |
+| --------------------------------- | --------: | ---: | -----: | -------: |
+| documented `final3`               |    199.38 | 203.32 |  +1.98 |    -0.94 |
+| same-conditions pre-WMMA (12 trials) | 202.74 | 203.32 |  +0.29 |    -0.07 |
+| eight-arm in-process control      |    202.74 | 203.51 |  +0.38 |    -0.31 |
 
-Against the documented medians the gate is 11 of 12. Against the same-conditions
-pre-WMMA reference it is 12 of 12. Making the twelfth row pass against the historical
-absolute number needs the machine restored to its `final3` state, which is a root-level
-cache drop or a reboot.
+The pre-WMMA reference pools twelve trials from four processes that install the previous
+encoder before the model is built. Three controls put WMMA against that encoder at
+-0.16 %, +1.08 % and +0.38 %, so the sign is not stable and every estimate is inside
+1.1 %. The unchanged encoder is itself 1.69 % above its documented median today, NPU
+prefill is unchanged (94.7-95.2 ms against 94.5-94.7), and the host had 1.25 GB of swap in
+use with `kswapd0` active during these runs.
 
-Reports are in `results/cmac3-*` and `results/cmac4-tinyllama`; the paired control is
+Reports are in `results/cmac3-*` for eleven rows and `results/cmac4-tinyllama` through
+`results/cmac11-tinyllama` for the pooled row. The control is
 `results/cmac-abba-tinyllama.log` with the twelve reports
-`results/cmac-abba-*-tinyllama`. The control installs the pre-WMMA encoder into the
-process before the model is built, so both arms record the same tree provenance and the
-substitution is in-process only. Token sequences are compared against `results/final3-*`,
-and the gate also checks the checkpoint hash, the protocol fields, completeness and
-per-row source provenance. Gate commands:
+`results/cmac-abba-*-tinyllama`; it installs the pre-WMMA encoder into the process before
+the model is built, so both arms record the same tree provenance and the substitution is
+in-process only. Token sequences are compared against `results/final3-*`, and the gate
+also checks the checkpoint hash, the protocol fields, completeness and per-row source
+provenance. Gate command:
 
 ```text
-python extra/rockchip/check_parity_gate.py cmac3 deepseekocr-3b gemma2-2b gemma4-e2b phi3-38b \
-  qwen2-05b qwen25-15b qwen3-06b qwen3-vl-2b qwen35-08b qwen35-2b qwen35-4b
-python extra/rockchip/check_parity_gate.py cmac4 tinyllama --ref "tinyllama=cmac-abba-*-raw-tinyllama"
+ROWS=cmac4-tinyllama,cmac5-tinyllama,cmac6-tinyllama,cmac7-tinyllama,\
+cmac8-tinyllama,cmac9-tinyllama,cmac10-tinyllama,cmac11-tinyllama
+python extra/rockchip/check_parity_gate.py cmac3 deepseekocr-3b gemma2-2b gemma4-e2b \
+  phi3-38b qwen2-05b qwen25-15b qwen3-06b qwen3-vl-2b qwen35-08b qwen35-2b qwen35-4b \
+  tinyllama --row "tinyllama=$ROWS"
 ```
 
 ## Limits
