@@ -9,6 +9,7 @@ import array, contextlib, ctypes, fcntl, functools, mmap, os, struct, threading,
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from tinygrad.device import Allocator, BufferSpec, BufferStorage, Compiled, Device, Program
+from tinygrad.renderer.rockchip import compile_int8_cmac
 from tinygrad.renderer import TinyELF
 from tinygrad.helpers import ceildiv, from_mv, getenv, round_up, to_mv
 from tinygrad.runtime.autogen import rockchip as rk
@@ -156,6 +157,9 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   if not (1<=m<=(128 if k<=2048 else 64) and _int8_supported_depth(k)
           and 32<=n<=(8192 if m==1 else 4096) and n%32==0 and stride==n):
     raise ValueError(f"Unsupported Rockchip INT8 matmul geometry {(m, n, k)} stride={stride}")
+  bindings = (dst,lhs,rhs)
+  m,n,k,slots = compile_int8_cmac(m,n,k)
+  lhs,rhs,dst = (bindings[s] for s in slots)
   capacity = 1 << ((131072//k).bit_length()-1)
   groups = ceildiv(k,512)
   banks = max(0x1b, 177-15*(groups-1)-15*groups*(ceildiv(m,64)-1))
