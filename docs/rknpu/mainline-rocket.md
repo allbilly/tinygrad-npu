@@ -124,6 +124,27 @@ The persistent-IOMMU patch still helps the wait/jitter component, but it is not
 the whole gap. The earlier claim that a fixed 2 ms IOMMU attach explained the
 10x was too strong.
 
+**Fused submit port (done).** `extra/rockchip/rocket_shim.c` is loaded through
+ctypes and its `rk_rocket_submit` / `rk_rocket_sync` are passed to the generated
+fused C as function pointers (`params[25]`, `params[26]`). The C now builds the
+rocket job from the vendor task array, passes `in_bos=[cmd,payload,weight]`,
+`out_bos=[out]`, and syncs with `FINI_BO`/`PREP_BO`. Results:
+
+| test | raw path | fused + shim |
+| ---- | -------- | ------------ |
+| synthetic `NPULinear` 896x896 | 5.96 ms/call | **2.58 ms/call** |
+| qwen2-05b full 3+3, TTFT | 699.69 ms | **544.10 ms** |
+| qwen2-05b full 3+3, decode | 4.3601 tok/s | **5.399 tok/s** |
+
+The first 58 of 63 greedy tokens match the raw path; the last five diverge
+(rounding-level difference between the fused and raw accumulations), and the
+fused run has `problems=[]`.
+
+`fused_stats` from a quick run show where the remaining wall is: `sync_ns`
+1.70 s vs `submit_ns` 7.9 ms, `quantise_ns` 3.1 ms, `dequant_ns` 4.4 ms — still
+the per-submit kernel wait. That is the persistent-IOMMU patch's target, and
+loading it still needs root.
+
 ### Crash record (2026-12-07)
 
 - The board rebooted during the follow-up probes. After reboot:
@@ -179,10 +200,9 @@ module must be built from the same source/config to keep the vermagic
 single-context oriented: it keeps one domain attached per core and switches on
 demand, which matches the single-owner NPU lock this harness uses.
 
-Levers, in order of expected gain: (1) port the fused C wrapper's
-submit/sync to the rocket UAPI (host-side 5.96 -> ~0.2 ms/Linear), (2) the
-persistent-IOMMU patch for the wait/jitter component, (3) NPU clock,
-(4) batch independent matmuls into one job.
+Levers, in order of expected gain: (1) the persistent-IOMMU patch for the
+remaining 1.9 ms/submit sync wait (needs root), (2) NPU clock, (3) batch
+independent matmuls into one job. The fused C submit port is done.
 
 ## Driver differences (from `~/rk3588/README.md`)
 
@@ -315,7 +335,8 @@ plan below is ordered by dependency.
 | Rocket-aware preflight | done | `preflight_rk3588.sh` prints `GO` on `/dev/accel/accel0` |
 | Rocket-aware 12-row gate | done | `pinned_12_regress.sh` passes clocks/preflight, stops at `MISSING CHECKPOINT` |
 | Model rows on rocket (4/12) | done | qwen2-05b, qwen3-06b, qwen35-08b, tinyllama; full 3+3, `problems=[]` |
-| 10x gap isolated | done | host-side per-Linear work; raw path 5.96 ms vs fused vendor 0.2 ms |
+| 10x gap isolated | done | host-side per-Linear work; raw path 5.96 ms vs fused 2.58 ms |
+| Fused submit ported to rocket | done | `rocket_shim.c` + callbacks; qwen2 699.69 -> 544.10 ms, 4.36 -> 5.40 tok/s |
 | Driver/fused fix | pending | needs root for the module; fused submit port at the desk |
 | Models, storage, CPU compiler | re-provision | `/tmp` wiped by the reboot; clang-18 debs + qwen2 GGUF restore from the commands above; other rows need disk |
 

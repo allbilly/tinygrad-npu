@@ -13,8 +13,11 @@ import collections
 import ctypes
 import functools
 import os
+import pathlib
 import platform
 import struct
+import subprocess
+import tempfile
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -468,6 +471,20 @@ def _drm_request(nr: int, size: int) -> int:
 
 
 _SUBMIT_REQUEST = _drm_request(0x41, ctypes.sizeof(rk.struct_rknpu_submit))
+
+_ROCKET_SHIM = None
+
+def _rocket_shim():
+  """Host bridge that turns the fused wrapper's vendor submit/sync into rocket ioctls."""
+  global _ROCKET_SHIM
+  if _ROCKET_SHIM is None:
+    src = pathlib.Path(__file__).resolve().parents[2] / "rocket_shim.c"
+    so = pathlib.Path(tempfile.gettempdir()) / "opencode" / "librk_fused_shim.so"
+    so.parent.mkdir(parents=True, exist_ok=True)
+    if not so.exists() or so.stat().st_mtime < src.stat().st_mtime:
+      subprocess.run(["cc", "-O2", "-shared", "-fPIC", str(src), "-o", str(so)], check=True)
+    _ROCKET_SHIM = ctypes.CDLL(str(so), mode=getattr(ctypes, "RTLD_GLOBAL", 0))
+  return _ROCKET_SHIM
 _SYNC_REQUEST = _drm_request(0x45, ctypes.sizeof(rk.struct_rknpu_mem_sync))
 
 
@@ -487,7 +504,7 @@ def _native_cache_addrs() -> tuple[int, int] | None:
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 19   # 9 = skip_quantise, 10 = split task address, 11/12 = probe dumps,
+_PARAMS = 27   # 9 = skip_quantise, 10 = split task address, 11/12 = probe dumps,
                # 13..18 = in-C FFN pack: gate plane, up plane, gate scales, up scales,
                # gate weight scales, up weight scales
 
@@ -1164,9 +1181,9 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
                    and not (key.out_size & 63) and not (key.out_size % 4096))
     worker_from = False   # set below, once `dpool` decides whether a worker will run at all
     sync_to_call = (f"((void(*)(void*,unsigned long)){cache_addrs[0]}ULL)((void*)params[5],"
-                    f"{key.payload_size}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
+                    f"{key.payload_size}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL,rk_sync);"
     sync_from_call = (f"if (((int(*)(void*,unsigned long)){cache_addrs[1]}ULL)((void*)params[6],"
-                      f"{key.out_size}ULL) != 0) err = 2100;") if native_from else f"err = sync_mem(fd,2,params[6],{key.out_size}ULL);"
+                      f"{key.out_size}ULL) != 0) err = 2100;") if native_from else f"err = sync_mem(fd,2,params[6],{key.out_size}ULL,rk_sync);"
     dpool = _pool_ready() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
     # Only a plan that dispatches the dequantise through the pool can invalidate per worker; if the
@@ -1395,12 +1412,15 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   if (!err) {{
     long t0[2], t1[2];
     clock_gettime(1,t0);
-    struct Submit submit={{5,6000,0,{key.tasks},0,0,params[4],{key.domain},0,0,{key.core_mask},-1,{{{subcores}}}}};
-    err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submit);
+    unsigned in_h[4]; int n_in = 0;
+    in_h[n_in++] = (unsigned)params[20];
+    in_h[n_in++] = (unsigned)params[5];
+    in_h[n_in++] = (unsigned)params[21];
+    if (params[22]) in_h[n_in++] = (unsigned)params[22];
+    unsigned out_h[1] = {{(unsigned)params[6]}};
+    err = rk_submit(fd, (unsigned long)params[19], {key.tasks}, in_h, n_in, out_h, 1);
     clock_gettime(1,t1);
     stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);{shape_add(24,'(U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1])')}
-    stats[7] += (U64)submit.user;
-    {{ if ({shape_slot} >= 0) {{ stats[16 + {shape_slot}] += (U64)submit.user; stats[56 + {shape_slot}] += 1; }} }}
     stats[1] += 1;
     stats[2] += {key.tasks};
   }}"""
@@ -1408,8 +1428,13 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   if (!err) {{
     long t0[2], t1[2];
     clock_gettime(1,t0);
-    struct Submit submitb={{5,6000,0,{key.tasks},0,0,params[10],{key.domain},0,0,{key.core_mask},-1,{{{subcores}}}}};
-    err = ioctl(fd,{_SUBMIT_REQUEST}UL,&submitb);
+    unsigned in_hb[4]; int n_inb = 0;
+    in_hb[n_inb++] = (unsigned)params[24];
+    in_hb[n_inb++] = (unsigned)params[5];
+    in_hb[n_inb++] = (unsigned)params[21];
+    if (params[22]) in_hb[n_inb++] = (unsigned)params[22];
+    unsigned out_hb[1] = {{(unsigned)params[6]}};
+    err = rk_submit(fd, (unsigned long)params[23], {key.tasks}, in_hb, n_inb, out_hb, 1);
     clock_gettime(1,t1);
     stats[0] += (U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1]);{shape_add(24,'(U64)(t1[0]-t0[0])*1000000000ULL + (U64)(t1[1]-t0[1])')}
     stats[1] += 1;
@@ -1423,17 +1448,17 @@ typedef unsigned int U32;
 typedef unsigned long long U64;
 extern int ioctl(int,unsigned long,...);
 extern int clock_gettime(int,void*);{thread_split.POOL_PRELUDE}{qz_prelude}{dq_prelude}
-struct Sync {{U32 flags,reserved;U64 object,offset,size;}} __attribute__((packed));
-struct Submit {{U32 flags,timeout,start,number,counter;int priority;U64 object,regcfg,base,user;
-               U32 mask;int fence;U32 subcores[10];}} __attribute__((packed));
-static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 object,U64 size) {{
-  struct Sync sync={{flags,0,object,0,size}};
-  return ioctl(fd,{_SYNC_REQUEST}UL,&sync);
+typedef int (*RkSubmitFn)(int,unsigned long,int,const unsigned*,int,const unsigned*,int);
+typedef int (*RkSyncFn)(int,unsigned,int,unsigned long);
+static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 object,U64 size,RkSyncFn fn) {{
+  return fn(fd,(unsigned)object,(int)flags,(unsigned long)size);
 }}
 void rockchip_linear(void *args) {{
   float *out = *((float **)args);
   const {xtype} *x = *((const {xtype}**)args + 1);{" " + up_decl if up_decl else ""}
   const U64 *params = *((const U64**)args + 2);
+  RkSubmitFn rk_submit = (RkSubmitFn)params[25];
+  RkSyncFn rk_sync = (RkSyncFn)params[26];
   int fd = (int)params[7];
   U64 *stats = (U64*)params[8];
   unsigned char *payload = (unsigned char*)params[0];
@@ -1514,6 +1539,7 @@ class _FusedInt8Plan:
                  m_rows: int = 0, raw_out: bool = False, in_half: bool = False,
                  payload_stride: int = 0, payload_offset: int = 0, plane_slots: int = 1,
                  plane_offset: int = 0, split_k: int = 0, weight_b_dma: int = 0,
+                 weight_handle: int = 0, weight_b_handle: int = 0,
                  private: bool = False, dump_buf=None, in_dump_buf=None, buffer_slot: int = 0,
                  col_tiles: tuple = (), residual: bool = False, norm: bool = False,
                  k2: int = 0, col_wdma: tuple[int, ...] | None = None,
@@ -1524,6 +1550,7 @@ class _FusedInt8Plan:
         # current value of params[9] (1 = the payload arrived pre-quantised)
         self._skip_set = 0
         self.weight_dma, self.weight_b_dma = weight_dma, weight_b_dma
+        self.weight_handle, self.weight_b_handle = weight_handle, weight_b_handle
         rows_total = m_rows or m
         n_merged = max((dst + w for dst, _wc, w in col_tiles), default=n) if col_tiles else n
         self.shape = (rows_total, n_merged)
@@ -1655,6 +1682,9 @@ class _FusedInt8Plan:
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
         # runs inside a @function capture, where forcing a realize would execute eagerly.
         self.params = UOp.new_buffer("CPU", _PARAMS, dtypes.uint64)
+        shim = _rocket_shim()
+        submit_fn = ctypes.cast(shim.rk_rocket_submit, ctypes.c_void_p).value
+        sync_fn = ctypes.cast(shim.rk_rocket_sync, ctypes.c_void_p).value
         ctypes.memmove(self.params.buffer._buf, struct.pack(
             f"<{_PARAMS}Q", self.payload.addr, self.out.addr,
             w_scale_addr, ctypes.addressof(self.status), task.meta.obj_addr,
@@ -1662,7 +1692,11 @@ class _FusedInt8Plan:
             dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0,
             ctypes.addressof(dump_buf) if dump_buf is not None else 0,
             ctypes.addressof(in_dump_buf) if in_dump_buf is not None else 0,
-            *([0] * 6)), _PARAMS * 8)   # 13..18 are the in-C pack's six addresses
+            *([0] * 6),   # 13..18 are the in-C pack's six addresses
+            task.addr, cmd.meta.obj_addr, self.weight_handle, self.weight_b_handle,
+            task_b.addr if task_b is not None else 0,
+            cmd_b.meta.obj_addr if cmd_b is not None else 0,
+            submit_fn, sync_fn), _PARAMS * 8)
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -1916,6 +1950,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 pack=None, gelu_up: bool = False) -> _FusedInt8Plan:
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
+    weight_handle = weight.uop.buffer._buf.meta.obj_addr
+    weight_b_handle = weight_b.uop.buffer._buf.meta.obj_addr if weight_b is not None else 0
     w_scale_addr = w_scale.uop.buffer._buf
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
     # narrow n (e.g. ssm_beta, n=num_v_heads=32), and the two-source chain needs 3 parts per source.
@@ -1944,6 +1980,8 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       plane_offset=plane_offset,
                                                       split_k=split_k,
                                                       weight_b_dma=weight_b_dma,
+                                                      weight_handle=weight_handle,
+                                                      weight_b_handle=weight_b_handle,
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
                                                       residual=residual, norm=norm, k2=k2,
