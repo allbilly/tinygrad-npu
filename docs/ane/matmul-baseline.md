@@ -7,13 +7,16 @@ The `~/ane` Qwen3.5 reference is 12.37 / 11.57; decode matches, prefill is 22%
 behind. The CPU host is 2.06 / 1.97.
 Raw reports: `results/cpu-qwen35-0.8b.json`,
 `results/ane-qwen35-0.8b.json` and `results/ane-qwen35-0.8b-4tok.json`.
+These ANE numbers were measured before the matmul moved from a CPU
+`CUSTOM_FUNCTION` to the `ANE` device program, and have not been re-benchmarked
+on the M1 since.
 
 ## What is measured
 
 Every eligible `nn.Linear` is replaced by `ANELinear`
-(`extra/ane/ane_linear.py`). The ANE matmul is a tinygrad `CUSTOM_FUNCTION`
-executed on the CPU worker queue, so the CPU operations around it stay
-JIT-compiled and the ANE submission is replayed with the graph.
+(`extra/ane/ane_linear.py`). The matmul is a program on the `ANE` device
+(`tinygrad/runtime/ops_ane.py`), so the CPU operations around it stay
+JIT-compiled and the plan submission is replayed with the graph.
 
 The vocabulary head is included: `248320 x 1024` is split into 16 ANE plans of
 16384 columns (the largest width that completed on this M1; 24576 timed out).
@@ -21,14 +24,16 @@ For Qwen3.5 0.8B, **139 linears** are offloaded; 48 stay on the CPU (the
 16-output `ssm_alpha`/`ssm_beta` and the 512-output `attn_k`/`attn_v`), plus the
 small projections below `ANE_MIN_DIM = 768`.
 
-Three CPU-side helpers remove the remaining bottlenecks:
+Two CPU-side helpers are enabled:
 
 - `fast_attention` runs the 6 full-attention layers in one C loop (8 heads,
   2 KV heads, head_dim 256) and matches the float32 SDPA reference to ~1e-7.
 - `fast_argmax` replaces tinygrad's 248,320-element reduction tree (21.8 ms)
   with a single C loop (~1.1 ms).
-- The ANE call waits only for the last queued CPU producer, not the whole
-  worker queue.
+
+The matmul input is copied into an ANE host buffer before submission, which
+synchronizes the pending CPU producer. The measured results below predate that
+copy path and the device backend.
 
 The ANE runtime is the direct-register M1 implementation in `~/ane`:
 `qwen35/ane.py` compiles `qwen35/ane_matmul.c` and opens `/dev/accel/accel*`.
@@ -43,7 +48,7 @@ There is no CoreML, E5RT, `.mlmodel` or `anecc` in this path.
 - `DEV=CPU`, one warm-up pass, three measured passes (median reported).
 - Qwen3.5 has recurrent blocks, so `generate` forces `chunk_size=1`; prefill is
   sequential, not a batched 32-row pass. The ANE path also forces
-  `chunk_size=1` for every model because the custom kernel needs static shapes.
+  `chunk_size=1` for every model because each ANE program bakes its row count.
 - Prefill is time-to-first-token; decode is the next 8 tokens.
 
 This is smaller than the `rkllm` NPU protocol (128 prompt / 64 decode, one
@@ -104,7 +109,7 @@ open, before any model submission:
 
 ```text
 ANE: no accessible ane driver device; see ~/ane/kmod/README.md.
-RuntimeError: M1 ANE device is unavailable
+RuntimeError: M1 ANE device is unavailable: ANE reference tree not found ...
 ```
 
 The device-only matmul check passed before the model run:
@@ -115,21 +120,29 @@ shape 1x1024 @ 1024x1024  max_abs=0.0385742  max_rel=0.0996947
 
 ## Wrapper validation
 
-Before the driver was loaded, `ANELinear` was exercised with a mock device
-implementing the same `create`/`run`/`free` interface as `qwen35.ane.Ane` (the
-mock is not committed):
+`test/unit/test_ops_ane.py` exercises the device against a mock reference
+runtime that implements the same `create`/`run`/`free`/`close`/`input_limits`
+interface as `qwen35.ane.Ane`. The mock is committed. It covers:
 
 - `(8,)`, `(2,8)`, `(3,2,8)` and `(40,8)` inputs matched the FP32 NumPy
   reference; 40 rows split into two `[32, 8]` submissions.
+- The native path with a real `ane_plan_run_batch` entry point and the actual
+  `ane_run_scaled` wrapper, including the scale/unscale round-trip.
+- Column and depth chunking, with the partial outputs summed on the host.
 - `replace_linears` and `prepare_linears` visited linears in attributes and
-  lists; an oversized linear and a 16-output linear were skipped.
-- `prepare()` dropped the source weight, was idempotent, and `close()` freed
-  every plan and closed the device.
+  lists; an oversized linear and a small linear were skipped.
+- `prepare()` dropped the source weight, was idempotent, and `close()` freed the
+  plans; a later `ane_device()` reopened the device.
+- `TinyJit` replay, buffer round-trip, the missing-hardware gate, and an input
+  still queued behind a CPU producer.
 - Weight/bias were FP16; input/output stayed FP32 CPU.
-- A full Qwen3.5 0.8B mock run replaced and prepared 138 linears, then produced
-  a first token with 552 submissions (138 linears x 4 prompt tokens).
 
-The committed hardware check is `extra/ane/smoke_matmul.py`.
+The native-path tests need a Linux host with clang and libm and skip on macOS
+and Windows. The committed hardware check is `extra/ane/smoke_matmul.py`.
+
+```sh
+PYTHONPATH=. python -m pytest test/unit/test_ops_ane.py -n0
+```
 
 ## Performance-core pinning (the missing piece)
 
@@ -165,7 +178,7 @@ surfaced this: the earlier numbers were measured on the efficiency cores.
 
 - **The optimized ANE path is 4.7x faster than the CPU host on prefill and
   5.9x faster on decode** (9.62/11.54 versus 2.06/1.97). The first host
-  round-trip baseline was 0.82/0.82; the JIT custom kernel, head chunking,
+  round-trip baseline was 0.82/0.82; the JIT graph program, head chunking,
   fast argmax and fast attention account for the improvement.
 - **With performance-core pinning, both targets are met**: 12.39 prefill versus
   12.37 and 13.10 decode versus 11.57, with exact tokens. The unpinned numbers
@@ -245,12 +258,14 @@ explicit gather saves ~4 ms per 32-token prefill.
 
 ## ANE submission scaling
 
-The native path now does the power-of-two input scaling in a small C wrapper
-(`ane_run_scaled`) around `ane_plan_run_batch`, instead of ~5 tinygrad kernels
-per Linear (peak reduce, exponent/shift bit ops, scale mul, output unscale).
-The wrapper scales the input, submits the FP16 plan, and restores the output
-scale with NEON-friendly loops. It keeps the 1-row ANE submission (the
-`ane_plan_run_compensated` path doubles the rows and was slower).
+The native path does the power-of-two input scaling in `ane_run_scaled`, a
+small C wrapper around `ane_plan_run_batch`, instead of ~5 tinygrad kernels per
+Linear (peak reduce, exponent/shift bit ops, scale mul, output unscale).
+`AneDevice` compiles and maps it executable when a native device opens, and
+passes scratch allocated by the device allocator. The wrapper scales the input,
+submits the FP16 plan, and restores the output scale. It keeps the 1-row ANE
+submission (the `ane_plan_run_compensated` path doubles the rows and was
+slower).
 
 | path | 32/8 prefill | 32/8 decode |
 | --- | ---: | ---: |
@@ -259,8 +274,9 @@ scale with NEON-friendly loops. It keeps the 1-row ANE submission (the
 
 Tokens are exact in every run. The wrapper removes the per-Linear scaling
 kernels; combined with performance-core pinning it reaches the 12.39 prefill /
-13.10 decode result above. The fused GDN kernel remains an optional experiment,
-blocked on the conv-state ordering described above.
+13.10 decode result above. These rows also predate the device backend. The fused
+GDN kernel remains an optional experiment, blocked on the conv-state ordering
+described above.
 
 ## Local GGUF coverage
 

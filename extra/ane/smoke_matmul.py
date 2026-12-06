@@ -7,10 +7,13 @@ not a CPU fallback. Exit status is non-zero on a missing device or a mismatch.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import sys
 
 import numpy as np
+
+os.environ.setdefault("DEV", "CPU")
 
 
 def main() -> int:
@@ -23,23 +26,25 @@ def main() -> int:
     parser.add_argument("--atol", type=float, default=5e-2)
     args = parser.parse_args()
 
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    import ane_linear
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+    from tinygrad import Tensor, nn
+
+    import extra.ane.ane_linear as ane_linear
 
     rng = np.random.default_rng(args.seed)
     weight = rng.standard_normal((args.n, args.k), dtype=np.float32).astype(np.float16)
     x = rng.standard_normal((args.rows, args.k), dtype=np.float32)
     expected = x @ weight.astype(np.float32).T
 
-    ane = ane_linear.ane_device()
-    plan = ane.create(weight)
-    actual = ane.run(plan, x, args.n)
+    linear = nn.Linear(args.k, args.n, bias=False)
+    linear.weight.assign(Tensor(weight.astype(np.float32)))
+    op = ane_linear.ANELinear(linear).prepare()
+    actual = op(Tensor(x)).numpy()
     error = np.abs(actual - expected)
     relative = error / np.maximum(np.abs(expected), 1e-6)
     print(f"shape {args.rows}x{args.k} @ {args.k}x{args.n}  "
           f"max_abs={error.max():.6g}  max_rel={relative.max():.6g}")
     ok = np.allclose(actual, expected, rtol=args.rtol, atol=args.atol)
-    ane.free(plan)
     ane_linear.close()
     return 0 if ok else 1
 

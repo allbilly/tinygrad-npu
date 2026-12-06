@@ -8,7 +8,8 @@ separate result.
 
 `native` = load + 4-token CPU forward in this checkout. `ANE reference` = a
 model-specific path in `~/ane`, not just the generic `ane_matmul.c` runtime.
-`ANE baseline` = the generic `ANELinear` path in `extra/ane/ane_linear.py`.
+`ANE baseline` = the generic `ANELinear` path (`extra/ane/ane_linear.py`)
+running on the `ANE` device in `tinygrad/runtime/ops_ane.py`.
 
 ## Smallest candidates
 

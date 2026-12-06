@@ -1,70 +1,49 @@
 """Minimal Apple ANE GEMM offload: one ANE matmul per Linear, no fused kernels.
 
-The runtime is the direct-register M1 ANE implementation from the reference
-tree (``~/ane`` by default): ``qwen35/ane.py`` compiles ``qwen35/ane_matmul.c``
-and opens ``/dev/accel/accel*``. No CoreML, no E5RT, no .mlmodel.
-
 This is the ANE analogue of ``extra/rockchip/npu_linear.py``: every eligible
 ``nn.Linear`` is replaced by the same generic FP16 GEMM, and everything else --
 attention, norms, softmax, rope, embedding, sampling, KV cache -- stays on the
-CPU host.
+CPU host. The device, its host memory and the resident plans live in
+``tinygrad.runtime.ops_ane``.
 
-The matmul is a tinygrad ``CUSTOM_FUNCTION`` that the scheduler executes as a
-normal graph call. The ANE plan pointer and the native entry point travel in
-the program's binary payload, so the CPU operations around the matmul stay
-JIT-compiled and the ANE submission is replayed with the graph.
+The matmul is an ordinary graph program on the ``ANE`` device, so the CPU
+operations around it stay JIT-compiled and the plan submission is replayed with
+the graph. Four CPU helpers remove the remaining host hot spots: ``fast_gdn``
+for the recurrent block, ``fast_attention`` for the full-attention layers,
+``fast_argmax`` for the vocabulary reduction, and ``fast_embedding`` for the
+token gather.
 """
 from __future__ import annotations
 
 import ctypes
-import math
 import os
 import pathlib
 import struct
-import sys
 from dataclasses import replace
 
 import numpy as np
 
 from tinygrad import Tensor, dtypes, nn
 from tinygrad.helpers import Target, getenv
+from tinygrad.runtime.ops_ane import ANE_BATCH, ANE_MAX_DIM
 from tinygrad.uop.ops import KernelInfo, Ops, PatternMatcher, ProgramInfo, UOp, UPat
 
-ANE_REF = pathlib.Path(os.path.expanduser(getenv("ANE_REF", "~/ane")))
-ANE_BATCH = 32  # ane_matmul.c BATCH
 # The command template is built around a 768-element dimension; smaller
 # projections (Qwen3.5's 16-output ssm_alpha/ssm_beta and 512-output
 # attn_k/attn_v) stay on the CPU.
 ANE_MIN_DIM = int(getenv("ANE_MIN_DIM", 768))
-# ane_matmul.c rejects inputs above 32736. Outputs above ANE_MAX_COLS are split
-# into chunks; 16384 is the largest width that completed on this M1 (24576
-# timed out).
-ANE_MAX_DIM = 32736
-ANE_MAX_COLS = int(getenv("ANE_MAX_COLS", 16384))
-# The M1 ANE times out on K above 4096 (the 2B model's ssm_out/down are K=6144).
-ANE_MAX_DEPTH = int(getenv("ANE_MAX_DEPTH", 4096))
 # Include the 248320 x 1024 vocabulary head (254M elements) so it can be
 # chunked onto the ANE; the 2B model's 508M-element head stays on the CPU.
 ANE_MAX_WEIGHT = int(getenv("ANE_MAX_WEIGHT", 600 << 20))  # the 2B 508M head fits; the 4B 1B head does not
 
-_ANE = None
 _ARGMAX_PROGRAM = None
 _ATTENTION_PROGRAM = None
 _GDN_LIB = None
 _GDN_FN = None
-_GDN_PROGRAM = None
-_GATHER_PROGRAM = None
 _GATHER_LIB = None
 _GATHER_FN = None
-_ANE_SCALED_FN = None
-_ANE_SCALED_LIB = None
-_ANE_ENTRY = None
-_ANE_SCALED_ENTRY = None
 _GDN_ENTRY = None
 _GATHER_ENTRY = None
-_ATTENTION_ENTRY = None
-_CPU_RENDERER = None
-_PLANS: list[tuple[object, object]] = []
 _PATCHED = False
 
 _GDN_SRC = """
@@ -153,30 +132,6 @@ def _gdn_fn():
     return _GDN_FN
 
 
-def _gdn_program():
-    global _GDN_PROGRAM
-    if _GDN_PROGRAM is None:
-        import platform, subprocess
-        from tinygrad import Device
-        from tinygrad.device import TinyELF
-        from tinygrad.helpers import getenv
-        from tinygrad.runtime.ops_cpu import CPUProgram
-        from tinygrad.runtime.support.compiler_cpu import ClangCompiler
-        from tinygrad.runtime.support.elf import jit_loader
-
-        class O3Clang(ClangCompiler):
-            def compile_to_obj(self, src:str) -> bytes:
-                return subprocess.check_output([getenv("CC", "clang"), "-c", "-x", "c", "-O3", "-fPIC", "-ffreestanding",
-                                                "-fno-math-errno", "-nostdlib", "-fno-ident", f"--target={self.arch}-none-unknown-elf",
-                                                *self.args, "-", "-o", "-"], input=src.encode("utf-8"))
-
-        arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
-        lib = jit_loader(O3Clang([arch, "native"]).compile_to_obj(_GDN_SRC), link_libs=["m"])
-        signature = tuple((None, i, dtypes.uint64, ()) for i in range(12))
-        _GDN_PROGRAM = CPUProgram(Device["CPU"], TinyELF(lib, "gdn_call", Target("CPU"), signature))
-    return _GDN_PROGRAM
-
-
 def _exec_gdn(ctx, call, ast):
     from tinygrad.engine.realize import _resolve, track_stats
 
@@ -195,6 +150,7 @@ def _exec_gdn(ctx, call, ast):
 def fast_gdn(state: Tensor, qkv: Tensor, z: Tensor, beta: Tensor, alpha: Tensor,
              a_log: Tensor, dt_bias: Tensor, norm: Tensor, qkv_raw: Tensor, conv_state: Tensor):
     """Qwen3.5 GatedDeltaNet recurrence in one C loop; updates state in place and returns the output."""
+    _patch_scheduler()
     out = Tensor.empty(2048, device=state.device, dtype=dtypes.float32)
     qkv, z, beta, alpha, a_log, dt_bias, norm = (t.float().contiguous() for t in (qkv, z, beta, alpha, a_log, dt_bias, norm))
     call = UOp(Ops.CUSTOM_FUNCTION, src=(), arg="gdn").call(
@@ -240,11 +196,10 @@ def _attention_program():
     global _ATTENTION_PROGRAM
     if _ATTENTION_PROGRAM is None:
         import platform
-        from tinygrad import Device, dtypes
+        from tinygrad import Device
         from tinygrad.device import TinyELF
         from tinygrad.runtime.ops_cpu import CPUProgram
         from tinygrad.runtime.support.compiler_cpu import ClangCompiler
-
         from tinygrad.runtime.support.elf import jit_loader
 
         arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
@@ -266,6 +221,7 @@ def _exec_attention(ctx, call, ast):
 
 def fast_attention(q: Tensor, keys: Tensor, values: Tensor, gate: Tensor) -> Tensor:
     """Qwen3.5 0.8B attention (8 heads, 2 KV heads, head_dim 256) in one C loop."""
+    _patch_scheduler()
     q, gate = q.float().contiguous(), gate.float().contiguous()
     length = keys.shape[2]  # token count, before the K/V transpose
     # The C kernel reads K/V as [token, kv_head, head_dim].
@@ -291,7 +247,7 @@ def _argmax_program():
     global _ARGMAX_PROGRAM
     if _ARGMAX_PROGRAM is None:
         import platform
-        from tinygrad import Device, dtypes
+        from tinygrad import Device
         from tinygrad.device import TinyELF
         from tinygrad.runtime.ops_cpu import CPUProgram
         from tinygrad.runtime.support.compiler_cpu import ClangCompiler
@@ -314,6 +270,7 @@ def _exec_argmax(ctx, call, ast):
 
 def fast_argmax(x: Tensor) -> Tensor:
     """Greedy argmax over the vocabulary without tinygrad's reduction tree."""
+    _patch_scheduler()
     x = x.float().contiguous()
     out = Tensor.empty(1, 1, device=x.device, dtype=dtypes.int32)
     call = UOp(Ops.CUSTOM_FUNCTION, src=(), arg="argmax").call(out.uop, x.uop)
@@ -349,24 +306,6 @@ def _gather_fn():
     return _GATHER_FN
 
 
-def _gather_program():
-    global _GATHER_PROGRAM
-    if _GATHER_PROGRAM is None:
-        import platform
-        from tinygrad import Device
-        from tinygrad.device import TinyELF
-        from tinygrad.runtime.ops_cpu import CPUProgram
-        from tinygrad.runtime.support.compiler_cpu import ClangCompiler
-        from tinygrad.runtime.support.elf import jit_loader
-
-        arch = {"amd64": "x86_64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
-        lib = jit_loader(ClangCompiler([arch, "native"]).compile_to_obj(_GATHER_SRC))
-        signature = ((None, 0, dtypes.uint64, ()), (None, 1, dtypes.uint64, ()), (None, 2, dtypes.uint64, ()),
-                     (None, 3, dtypes.int32, ()), (None, 4, dtypes.int32, ()))
-        _GATHER_PROGRAM = CPUProgram(Device["CPU"], TinyELF(lib, "gather", Target("CPU"), signature))
-    return _GATHER_PROGRAM
-
-
 def _exec_gather(ctx, call, ast):
     from tinygrad.engine.realize import _resolve, track_stats
 
@@ -385,135 +324,29 @@ def _exec_gather(ctx, call, ast):
 
 def fast_embedding(weight: Tensor, tokens: Tensor) -> Tensor:
     """Row gather from a materialized embedding table; avoids the one-hot vocab sum."""
+    _patch_scheduler()
     out = Tensor.empty(int(np.prod(tokens.shape)), weight.shape[1], device=weight.device, dtype=weight.dtype)
     call = UOp(Ops.CUSTOM_FUNCTION, src=(), arg="gather").call(out.uop, weight.uop, tokens.uop)
     return Tensor(out.uop.after(call)).reshape(*tokens.shape, weight.shape[1])
 
 
 def ane_device():
-    """Open the shared ANE device through the reference runtime, once."""
-    global _ANE
-    if _ANE is None:
-        source = ANE_REF / "qwen35" / "ane.py"
-        if not source.exists():
-            raise RuntimeError(f"ANE reference tree not found at {ANE_REF}; set ANE_REF")
-        sys.path.insert(0, str(ANE_REF))
-        from qwen35.ane import Ane
+    """Open the shared ANE device, reopening it after ``close()``."""
+    from tinygrad import Device
 
-        _ANE = Ane()
-    return _ANE
-
-
-_ANE_SCALED_SRC = """
-#include <math.h>
-#include <stddef.h>
-typedef int (*run_fn)(void *, const float *, float *, int);
-static float scaled_buf[32 * 32768];
-static int shifts_buf[32];
-int ane_run_scaled(void *plan, void *run_batch, const float *input, float *output,
-                   int rows, int in_cols, int out_cols, float limit) {
-  run_fn run = (run_fn)run_batch;
-  if (rows < 1 || rows > 32 || in_cols < 1 || in_cols > 32768 || out_cols < 1) return 0;
-  for (int r = 0; r < rows; ++r) {
-    const float *x = input + (size_t)r * in_cols;
-    float *s = scaled_buf + (size_t)r * in_cols;
-    float peak = 0;
-    for (int k = 0; k < in_cols; ++k) { float a = fabsf(x[k]); if (a > peak) peak = a; }
-    int shift = 0;
-    if (peak > 0) {
-      shift = (int)floorf(log2f(limit) - log2f(peak));
-      if (shift > 126) shift = 126;
-      if (shift < -126) shift = -126;
-    }
-    shifts_buf[r] = shift;
-    float scale = ldexpf(1.f, shift);
-    for (int k = 0; k < in_cols; ++k) s[k] = x[k] * scale;
-  }
-  if (!run(plan, scaled_buf, output, rows)) return 0;
-  for (int r = 0; r < rows; ++r) {
-    float inv = ldexpf(1.f, -shifts_buf[r]);
-    float *o = output + (size_t)r * out_cols;
-    for (int k = 0; k < out_cols; ++k) o[k] *= inv;
-  }
-  return 1;
-}
-"""
-
-
-def _ane_scaled_fn():
-    global _ANE_SCALED_FN
-    if _ANE_SCALED_FN is None:
-        import subprocess
-        cache = pathlib.Path(os.environ.get("ANE_CACHE_DIR", "~/.cache/ane-gdn")).expanduser()
-        cache.mkdir(parents=True, exist_ok=True)
-        lib = cache / "ane_scaled.so"
-        if not lib.exists():
-            temporary = cache / f"ane_scaled.{os.getpid()}.so"
-            subprocess.run(["cc", "-O3", "-ffp-contract=off", "-march=armv8.2-a+fp16", "-fPIC", "-shared",
-                            "-x", "c", "-", "-lm", "-o", str(temporary)], input=_ANE_SCALED_SRC.encode(), check=True)
-            temporary.replace(lib)
-        global _ANE_SCALED_LIB
-        _ANE_SCALED_LIB = ctypes.CDLL(str(lib))
-        _ANE_SCALED_FN = ctypes.cast(_ANE_SCALED_LIB.ane_run_scaled, ctypes.c_void_p).value
-    return _ANE_SCALED_FN
-
-
-def _exec_ane(ctx, call, ast):
-    """Execute one ANE plan from the scheduler; buffers are CPU host memory."""
-    from tinygrad.engine.realize import resolve_params, track_stats
-
-    bufs = [b.buffer.ensure_allocated() for b in resolve_params(call, ctx.input_uops)]
-    plan, fn, rows, cols, depth, limit, mode = struct.unpack("<QQIIIfB", ast.src[3].arg)
-    if not any(int(p) == plan for _, p in _PLANS):
-        raise RuntimeError(f"unknown ANE plan {plan:#x}")
-
-    def submit():
-        inp, out = ctypes.c_void_p(bufs[1]._buf.va_addr), ctypes.c_void_p(bufs[0]._buf.va_addr)
-        global _ANE_ENTRY, _ANE_SCALED_ENTRY
-        if mode == 2:
-            if _ANE_SCALED_ENTRY is None:
-                _ANE_SCALED_ENTRY = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                                                     ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                                                     ctypes.c_float)(_ane_scaled_fn())
-            return _ANE_SCALED_ENTRY(ctypes.c_void_p(plan), ctypes.c_void_p(fn), inp, out, rows, depth, cols, limit)
-        if _ANE_ENTRY is None:
-            _ANE_ENTRY = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(fn)
-        return _ANE_ENTRY(ctypes.c_void_p(plan), inp, out, rows)
-
-    with track_stats(ctx, call, bufs[0].device, bufs, ctx.var_vals):
-        if getenv("ANE_SYNC", 0):
-            # Diagnostic path: run on the main thread and report submission errors.
-            bufs[1].allocator.dev.synchronize()
-            ok = submit()
-            if not ok:
-                values = np.asarray(bufs[1].numpy(), dtype=np.float32)
-                raise RuntimeError(f"ANE submission failed: plan={plan:#x} rows={rows} cols={cols} depth={depth} "
-                                   f"input_max={float(np.nanmax(np.abs(values))):.6g} "
-                                   f"finite={bool(np.isfinite(values).all())}")
-        else:
-            # Wait only for the last queued CPU producer, not the whole queue.
-            # The worker is native code, so this spin does not block it.
-            dev = bufs[1].allocator.dev
-            target = dev.timeline_value - 1
-            while target >= 0 and dev.timeline_signal.value < target:
-                pass
-            if not submit():
-                raise RuntimeError(f"ANE submission failed: plan={plan:#x} rows={rows} cols={cols} depth={depth}")
-    return None
+    dev = Device["ANE"]
+    if getattr(dev, "released", False):
+        dev.reopen()
+    return dev
 
 
 def _patch_scheduler() -> None:
-    global _PATCHED, _CPU_RENDERER
+    global _PATCHED
     if _PATCHED:
         return
     import tinygrad.engine.realize as realize
-    from tinygrad import Device
-
-    _CPU_RENDERER = Device["CPU"].renderer
 
     pattern = PatternMatcher([
-        (UPat(Ops.CALL, src=(UPat(Ops.CUSTOM_FUNCTION, arg="ane", src=(UPat(Ops.PROGRAM, name="ast"),)),),
-              name="call", allow_any_len=True), _exec_ane),
         (UPat(Ops.CALL, src=(UPat(Ops.CUSTOM_FUNCTION, arg="argmax", name="ast"),),
               name="call", allow_any_len=True), _exec_argmax),
         (UPat(Ops.CALL, src=(UPat(Ops.CUSTOM_FUNCTION, arg="attention", name="ast"),),
@@ -527,8 +360,6 @@ def _patch_scheduler() -> None:
 
     original_name = realize.get_call_name
     def get_call_name(call, bufs, var_vals=None):
-        if call.src[0].op is Ops.CUSTOM_FUNCTION and call.src[0].arg == "ane":
-            return "ANE matmul"
         if call.src[0].op is Ops.CUSTOM_FUNCTION and call.src[0].arg == "argmax":
             return "argmax"
         if call.src[0].op is Ops.CUSTOM_FUNCTION and call.src[0].arg == "attention":
@@ -544,117 +375,88 @@ def _patch_scheduler() -> None:
 
 def close() -> None:
     """Free every ANE plan and close the device."""
-    global _ANE
-    devices = {id(ane): ane for ane, _ in _PLANS}
-    for ane, plan in _PLANS:
-        ane.free(plan)
-    _PLANS.clear()
-    if _ANE is not None:
-        devices[id(_ANE)] = _ANE
-    for ane in devices.values():
-        ane.close()
-    _ANE = None
+    from tinygrad import Device
+
+    if "ANE" in Device._opened_devices:
+        Device["ANE"].finalize()
 
 
 class ANELinear:
-    """Drop-in ``nn.Linear`` replacement backed by one resident ANE plan."""
+    """Drop-in ``nn.Linear`` replacement backed by resident ANE plans."""
 
     def __init__(self, linear: nn.Linear, ane=None):
         self.weight, self.bias = linear.weight, linear.bias
         self.columns, self.depth = self.weight.shape
         self.ane = ane
-        self.plan = None
-        self.fn = None
-        self.chunks: list[tuple[object, int, int, int, float]] = []
-        self.scaled = False
-        self.log2_limit = 6  # floor(log2(64)), the reference Ane default
+        self.chunks: list[tuple[int, int, list[tuple[int, int, int]]]] = []
+        self.prepared = False
 
     def prepare(self) -> "ANELinear":
-        if self.plan is None:
+        if not self.prepared:
             if self.weight is None:
                 raise RuntimeError("ANELinear has no weight to prepare")
-            self.ane = self.ane or ane_device()
+            if self.ane is None:
+                self.ane = ane_device()
+            else:
+                from tinygrad import Device
+                if not hasattr(self.ane, "device") or self.ane is not Device[self.ane.device]:
+                    raise ValueError("ANELinear needs the shared ANE device; use ane_device()")
             weight = self.weight.numpy().astype(np.float16, copy=False)
-            native = hasattr(self.ane, "lib") and hasattr(self.ane.lib, "ane_plan_run_batch")
-            chunk_cols = ANE_MAX_COLS if native else self.columns
-            chunk_depth = ANE_MAX_DEPTH if native else self.depth
+            native = self.ane.native
+            chunk_cols = self.ane.max_cols if native else self.columns
+            chunk_depth = self.ane.max_depth if native else self.depth
             self.chunks.clear()
-            for c0 in range(0, self.columns, chunk_cols):
-                cols = min(chunk_cols, self.columns - c0)
-                for k0 in range(0, self.depth, chunk_depth):
-                    kd = min(chunk_depth, self.depth - k0)
-                    plan = self.ane.create(weight[c0:c0 + cols, k0:k0 + kd])
-                    if plan is None:
-                        raise RuntimeError(f"ANE could not prepare a {kd} x {cols} matrix")
-                    _PLANS.append((self.ane, plan))
-                    scaled = native and _ane_scaled_fn() is not None
-                    fn = ctypes.cast(self.ane.lib.ane_plan_run_batch, ctypes.c_void_p).value if native else 0
-                    # One extra bit of headroom below the reference limit: the
-                    # generic path has no compensated output planes, so keep the
-                    # worst-case FP16 partial sum below 32768.
-                    limit = math.floor(math.log2(self.ane.input_limits.get(plan, 64.0))) - 1 if native else 6
-                    self.chunks.append((c0, cols, k0, kd, plan, fn, limit,
-                                        float(self.ane.input_limits.get(plan, 64.0)) if scaled else 0.0))
-            self.scaled = native and _ane_scaled_fn() is not None
-            self.plan, self.fn = self.chunks[0][4], (self.chunks[0][5] if native else None)
-            self.log2_limit = min(chunk[6] for chunk in self.chunks)
-            if native:
-                _patch_scheduler()
+            created = []
+            try:
+                for c0 in range(0, self.columns, chunk_cols):
+                    cols = min(chunk_cols, self.columns - c0)
+                    depth_chunks = []
+                    for k0 in range(0, self.depth, chunk_depth):
+                        kd = min(chunk_depth, self.depth - k0)
+                        plan_id = self.ane.create_plan(weight[c0:c0 + cols, k0:k0 + kd])
+                        created.append(plan_id)
+                        depth_chunks.append((k0, kd, plan_id))
+                    self.chunks.append((c0, cols, depth_chunks))
+            except BaseException:
+                for plan_id in created:
+                    self.ane.free_plan(plan_id)
+                self.chunks.clear()
+                raise
+            self.prepared = True
             self.weight = None  # the plans carry the packed copy
         return self
 
-    def _kernel(self, out: UOp, lhs: UOp, rows: int, plan, fn: int, cols: int, depth: int, limit: float = 0.0,
-                mode: int = 0) -> UOp:
-        sink = UOp.sink(out, lhs, arg=KernelInfo(f"ane_matmul_{rows}_{cols}_{depth}"))
-        info = replace(ProgramInfo.from_sink(sink, Target("CPU")), outs=(0,), ins=(1,))
-        payload = struct.pack("<QQIIIfB", int(plan), fn, rows, cols, depth, limit, mode)
+    def _kernel(self, out: UOp, lhs: UOp, plan_id: int, rows: int) -> UOp:
+        sink = UOp.sink(out, lhs, arg=KernelInfo(f"ane_matmul_{rows}_{plan_id}"))
+        info = replace(ProgramInfo.from_sink(sink, Target("ANE")), outs=(0,), ins=(1,))
         program = UOp(Ops.PROGRAM, arg=info, src=(sink, UOp(Ops.LINEAR, src=(out, lhs)),
-                      UOp(Ops.SOURCE, arg="ANE FP16 matmul"), UOp(Ops.BINARY, arg=payload)))
-        return UOp(Ops.CUSTOM_FUNCTION, src=(program,), arg="ane")
+                      UOp(Ops.SOURCE, arg="ANE FP16 matmul"), UOp(Ops.BINARY, arg=struct.pack("<II", plan_id, rows))))
+        return program
 
     def __call__(self, x: Tensor) -> Tensor:
-        if self.plan is None:
+        if not self.prepared:
             raise RuntimeError("ANELinear.prepare() was not called")
         shape = x.shape
         rows = int(np.prod(shape[:-1])) if len(shape) > 1 else 1
         flat = x.reshape(rows, shape[-1]).float().contiguous()
-        if self.fn is None:
-            # Fallback for mock devices without a native entry point.
-            arr = flat.numpy()
-            out = np.empty((rows, self.columns), dtype=np.float32)
-            for r0 in range(0, rows, ANE_BATCH):
-                part = arr[r0:r0 + ANE_BATCH]
-                out[r0:r0 + len(part)] = self.ane.run(self.plan, part, self.columns)
-            y = Tensor(out.reshape(*shape[:-1], self.columns), device=x.device, dtype=dtypes.float32)
-        else:
-            # Same power-of-two input scaling as Ane.run, but take the shift
-            # from the FP32 exponent bits so it is exact and cheap.
-            peak = flat.abs().max(axis=1, keepdim=True).maximum(1e-30)
-            exponent = peak.bitcast(dtypes.uint32).rshift(23).bitwise_and(0xFF).cast(dtypes.int32)
-            shift = (127 + self.log2_limit - exponent).maximum(-126).minimum(126)
-            scale = ((shift + 127).cast(dtypes.uint32) << 23).bitcast(dtypes.float32)
-            inv_scale = ((-shift + 127).cast(dtypes.uint32) << 23).bitcast(dtypes.float32)
-            native_scaled = self.scaled
-            scaled = flat if native_scaled else flat * scale
-            pieces = []
-            for r0 in range(0, rows, ANE_BATCH):
-                part = scaled[r0:r0 + ANE_BATCH]
-                chunk_outs = []
-                for c0 in range(0, self.columns, ANE_MAX_COLS if self.fn is not None else self.columns):
-                    cols = min(ANE_MAX_COLS if self.fn is not None else self.columns, self.columns - c0)
-                    acc = None
-                    for cc0, ccols, k0, kd, plan, fn, _, flimit in self.chunks:
-                        if cc0 != c0: continue
-                        out = Tensor.empty(part.shape[0], cols, device=x.device, dtype=dtypes.float32)
-                        o = out.custom_kernel(
-                            part[:, k0:k0 + kd], fxn=lambda o, a, n=part.shape[0], p=plan, f=fn, c=cols, d=kd,
-                            l=flimit, m=2 if native_scaled else 0:
-                            self._kernel(o, a, n, p, f, c, d, l, m))[0]
-                        acc = o if acc is None else acc + o
-                    chunk_outs.append(acc)
-                pieces.append(Tensor.cat(*chunk_outs, dim=1) if len(chunk_outs) > 1 else chunk_outs[0])
-            out = Tensor.cat(*pieces, dim=0) if len(pieces) > 1 else pieces[0]
-            y = out.reshape(*shape[:-1], self.columns) if native_scaled else (out * inv_scale).reshape(*shape[:-1], self.columns)
+        pieces = []
+        for r0 in range(0, rows, ANE_BATCH):
+            nrows = min(ANE_BATCH, rows - r0)
+            columns = []
+            for c0, cols, depth_chunks in self.chunks:
+                acc = None
+                for k0, kd, plan_id in depth_chunks:
+                    # Slice on the host: a narrow of a multi-row block is not contiguous,
+                    # and the ANE device has no copy kernel of its own.
+                    part = flat[r0:r0 + nrows, k0:k0 + kd].contiguous().to(self.ane.device)
+                    out = Tensor.empty(nrows, cols, device=self.ane.device, dtype=dtypes.float32)
+                    piece = out.custom_kernel(
+                        part, fxn=lambda o, a, pid=plan_id, n=nrows: self._kernel(o, a, pid, n))[0].to(flat.device)
+                    acc = piece if acc is None else acc + piece
+                columns.append(acc)
+            pieces.append(Tensor.cat(*columns, dim=1) if len(columns) > 1 else columns[0])
+        out = Tensor.cat(*pieces, dim=0) if len(pieces) > 1 else pieces[0]
+        y = out.reshape(*shape[:-1], self.columns)
         return y if self.bias is None else y + self.bias
 
 
@@ -718,22 +520,3 @@ def prepare_linears(model) -> int:
 
     _walk(model, visit)
     return prepared
-
-
-def disable_jit(model) -> None:
-    """Run the model eagerly: the ANE call is a host round-trip, not a graph op."""
-    import tinygrad.llm.model as llm_model
-
-    model.prefill_jit = model.forward
-    model.rollout_jit = model.forward
-
-    # Each block wraps its body in @function, which sets ALLOW_DEVICE_USAGE=0
-    # and blocks host-side realization. The ANE custom kernel does not need
-    # that bypass, but keeping the identity decorator makes the eager path
-    # identical to the pre-kernel baseline.
-    def eager_function(*args, **kwargs):
-        if args and callable(args[0]):
-            return args[0]
-        return lambda fxn: fxn
-
-    llm_model.function = eager_function

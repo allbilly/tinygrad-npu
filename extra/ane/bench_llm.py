@@ -3,8 +3,8 @@
 
 Protocol: N-token prompt, M greedy decode tokens, optional warm-up passes, then
 measured passes. Every trial is printed. The ANE path replaces every eligible
-``nn.Linear`` with ``ANELinear`` and disables TinyJit, because the ANE call is a
-host round-trip rather than a graph kernel.
+``nn.Linear`` with ``ANELinear``; each matmul is an ``ANE`` device program
+inside the captured graph.
 
 Examples:
   python extra/ane/bench_llm.py --model ~/.cache/ane-models/Qwen3.5-0.8B-Q8_0.gguf
@@ -96,8 +96,8 @@ def main() -> int:
             block.fast_attention = True
         prepare_seconds = time.perf_counter() - started
 
-    # The ANE path is eager, so a symbolic prefill chunk would reach ANELinear
-    # as a BIND shape. One row per call keeps every shape static.
+    # The ANE program bakes its row count, so a symbolic prefill chunk would
+    # reach ANELinear as a BIND shape. One row per call keeps every program static.
     chunk = 1 if args.ane or getattr(model, "has_recurrent_block", False) else args.chunk_size
 
     def reset() -> None:
@@ -149,7 +149,7 @@ def main() -> int:
             args.out.write_text(json.dumps(report, indent=2) + "\n")
     finally:
         if args.ane:
-            import ane_linear
+            from extra.ane import ane_linear
 
             ane_linear.close()
     return 0
