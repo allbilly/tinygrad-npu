@@ -198,7 +198,7 @@ drops the domain, and `rocket_core_fini` stops the scheduler before teardown.
 Apply against the matching Armbian `6.18.24-current-rockchip64` source tree:
 
 ```bash
-cd <linux-source>
+cd ~/linux-6.18.24
 patch -p1 < <this-repo>/docs/rknpu/patches/0001-rocket-cache-iommu-attach.patch
 make olddefconfig
 make -j4 M=drivers/accel/rocket modules
@@ -231,7 +231,7 @@ the v6.18 sources with small offsets**; `095` needs adaptation for 6.18.
 Build and load (idle before `rmmod`; never pin `power/control`):
 
 ```bash
-cd <linux-source>
+cd ~/linux-6.18.24
 for p in 081-rocket-drv-npu-clk 082-rocket-drv-npu-volt 089-rocket-drv-clocks-by-name; do
   patch -p1 < <patches>/rocket/$p.patch
 done
@@ -254,7 +254,8 @@ lever but needs its uAPI and a userspace flag.
 
 Patched `rocket.ko` is preserved outside `/tmp`:
 
-- path: `/home/orangepi/rocket-6.18.24/rocket.ko`
+- source tree: `~/linux-6.18.24` (vanilla v6.18.24 + patches, built)
+- module: `/home/orangepi/rocket-6.18.24/rocket.ko` (also in the tree at `drivers/accel/rocket/rocket.ko`)
 - sha256: `2c9f36bd3bf6e1c7510ee447e919014cf6d99625b7aba65d264d4e59f68f5f09`
 - vermagic: `6.18.24-current-rockchip64 SMP preempt mod_unload aarch64`
 - param: `rocket_npu_clk_hz` (e.g. `600000000`; `0` = stock 200 MHz)
