@@ -8,15 +8,15 @@ programs. `extra/rockchip/rkpool.c`, `tinygrad/llm/kernels/rockchip_idle.{c,py}`
 
 `rkllm-clean2` is `origin/master` `e00991b5b` plus the backend port and the follow-ups:
 
-| Commit | Change |
-|---|---|
-| `6f5b2ffdd` | backend port onto `e00991b5b` |
-| `1358a3fa1` | git commit discipline in `AGENTS.md` |
+| Commit      | Change                                             |
+| ----------- | -------------------------------------------------- |
+| `6f5b2ffdd` | backend port onto `e00991b5b`                      |
+| `1358a3fa1` | git commit discipline in `AGENTS.md`               |
 | `74ed88ff0` | replay input tuple reused as the address-cache key |
-| `1b581f74d` | Q8 expert activation maximum vectorized with NEON |
+| `1b581f74d` | Q8 expert activation maximum vectorized with NEON  |
 | `0594732a2` | closed experiment switches removed from `model.py` |
-| `0838cd9ed` | rejected GDN norm+gate experiment removed |
-| `27c855c5c` | last-token FFN wrapper installed from the harness |
+| `0838cd9ed` | rejected GDN norm+gate experiment removed          |
+| `27c855c5c` | last-token FFN wrapper installed from the harness  |
 
 The 64-file port applied with a three-way merge; 57 files applied cleanly and 7 overlapped
 upstream changes: `.gitignore`, `tinygrad/device.py`, `engine/realize.py`,
@@ -25,11 +25,11 @@ upstream changes: `.gitignore`, `tinygrad/device.py`, `engine/realize.py`,
 
 ### Port defects
 
-| Defect | Fix | Evidence |
-|---|---|---|
-| `KernelInfo` ALU params are Variables even when the call passes a const or expression; `ast.scalar_arg` indexed the kernel body and returned its `SOURCE` | use `c.scalar_arg(p)`, then literal / bound / `vals[]` | qwen2 quick: `built=2, fell_back=0` |
-| upstream `Buffer.get_buf` resolves through the storage layer, so rebuilding 167 addresses cost 0.28 ms per step | cache the packed `in_arr` by the input-UOp tuple | tinyllama `arr_ms` 192 -> 21 ms; decode 26.81 -> 27.10 tok/s |
-| upstream's interleaved llama RoPE flips a 1-ULP tie at the first token | pin llama to the weight-permute + non-interleaved path | tinyllama ids match `clean2` again |
+| Defect                                                                                                                                                    | Fix                                                    | Evidence                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------ |
+| `KernelInfo` ALU params are Variables even when the call passes a const or expression; `ast.scalar_arg` indexed the kernel body and returned its `SOURCE` | use `c.scalar_arg(p)`, then literal / bound / `vals[]` | qwen2 quick: `built=2, fell_back=0`                          |
+| upstream `Buffer.get_buf` resolves through the storage layer, so rebuilding 167 addresses cost 0.28 ms per step                                           | cache the packed `in_arr` by the input-UOp tuple       | tinyllama `arr_ms` 192 -> 21 ms; decode 26.81 -> 27.10 tok/s |
+| upstream's interleaved llama RoPE flips a 1-ULP tie at the first token                                                                                    | pin llama to the weight-permute + non-interleaved path | tinyllama ids match `clean2` again                           |
 
 ### Final 12-row gate
 
@@ -40,40 +40,41 @@ complete, `problems` is empty, NPU/DDR/CPU6 drift is 0, and every model has one 
 id across its three trials. Trial starts were 59.2-65.6 C and ends 66.5-78.5 C; DeepSeekOCR
 was the hottest. The comparator exits 0.
 
-| Model          | clean2 TTFT ms | final TTFT ms | ΔTTFT   | clean2 tok/s | final tok/s | Δdecode  | calls  | refused | gate |
-|----------------|----------------|---------------|---------|--------------|-------------|----------|--------|---------|------|
-| deepseekocr-3b | 540.00         | 541.71        | +0.32%  | 39.1678      | 39.1968     | +0.07%   | 19145  | 0       | PASS |
-| gemma2-2b      | 440.61         | 434.47        | -1.39%  | 11.2089      | 11.1939     | -0.13%   | 22155  | 0       | PASS |
-| gemma4-e2b     | 435.86         | 429.55        | -1.45%  | 11.6657      | 11.6510     | -0.13%   | 57767  | 0       | PASS |
-| phi3-38b       | 658.38         | 643.97        | -2.19%  | 7.7787       | 7.7475      | -0.40%   | 15703  | 0       | PASS |
-| qwen2-05b      | 119.99         | 113.10        | -5.74%  | 49.0882      | 49.1168     | +0.06%   | 21061  | 0       | PASS |
-| qwen25-15b     | 295.90         | 283.62        | -4.15%  | 18.1520      | 18.0712     | -0.45%   | 24909  | 0       | PASS |
-| qwen3-06b      | 158.03         | 155.21        | -1.78%  | 41.2264      | 40.8579     | -0.89%   | 56109  | 0       | PASS |
-| qwen3-vl-2b    | 303.33         | 297.40        | -1.96%  | 16.5637      | 16.4781     | -0.52%   | 78420  | 0       | PASS |
-| qwen35-08b     | 333.45         | 330.64        | -0.84%  | 31.7010      | 31.3507     | -1.11%   | 87277  | 0       | PASS |
-| qwen35-2b      | 457.46         | 457.18        | -0.06%  | 14.8057      | 14.7454     | -0.41%   | 106508 | 0       | PASS |
-| qwen35-4b      | 1194.45        | 1187.46       | -0.58%  | 6.7477       | 6.6191      | -1.91%   | 131301 | 0       | PASS |
-| tinyllama      | 204.56         | 199.62        | -2.41%  | 27.3826      | 27.2593     | -0.45%   | 44986  | 0       | PASS |
+| Model            | clean2 TTFT ms   | final TTFT ms   | ΔTTFT     | clean2 tok/s   | final tok/s   | Δdecode    | calls    | refused   | gate   |
+| ---------------- | ---------------- | --------------- | --------- | -------------- | ------------- | ---------- | -------- | --------- | ------ |
+| deepseekocr-3b   | 540.00           | 541.71          | +0.32%    | 39.1678        | 39.1968       | +0.07%     | 19145    | 0         | PASS   |
+| gemma2-2b        | 440.61           | 434.47          | -1.39%    | 11.2089        | 11.1939       | -0.13%     | 22155    | 0         | PASS   |
+| gemma4-e2b       | 435.86           | 429.55          | -1.45%    | 11.6657        | 11.6510       | -0.13%     | 57767    | 0         | PASS   |
+| phi3-38b         | 658.38           | 643.97          | -2.19%    | 7.7787         | 7.7475        | -0.40%     | 15703    | 0         | PASS   |
+| qwen2-05b        | 119.99           | 113.10          | -5.74%    | 49.0882        | 49.1168       | +0.06%     | 21061    | 0         | PASS   |
+| qwen25-15b       | 295.90           | 283.62          | -4.15%    | 18.1520        | 18.0712       | -0.45%     | 24909    | 0         | PASS   |
+| qwen3-06b        | 158.03           | 155.21          | -1.78%    | 41.2264        | 40.8579       | -0.89%     | 56109    | 0         | PASS   |
+| qwen3-vl-2b      | 303.33           | 297.40          | -1.96%    | 16.5637        | 16.4781       | -0.52%     | 78420    | 0         | PASS   |
+| qwen35-08b       | 333.45           | 330.64          | -0.84%    | 31.7010        | 31.3507       | -1.11%     | 87277    | 0         | PASS   |
+| qwen35-2b        | 457.46           | 457.18          | -0.06%    | 14.8057        | 14.7454       | -0.41%     | 106508   | 0         | PASS   |
+| qwen35-4b        | 1194.45          | 1187.46         | -0.58%    | 6.7477         | 6.6191        | -1.91%     | 131301   | 0         | PASS   |
+| tinyllama        | 204.56           | 199.62          | -2.41%    | 27.3826        | 27.2593       | -0.45%     | 44986    | 0         | PASS   |
 
 Worst TTFT is DeepSeekOCR at +0.32%; worst decode is Qwen3.5 4B at -1.91%.
 
 ### Last-token FFN wrapper
 
 `extra/rockchip/last_token_ffn.py` wraps the final dense block's `_feed_forward` after
-`Transformer.from_gguf`. Prefill normalizes and feeds only the last prompt row through the
-last block's FFN; attention still processes the full prompt and fills the KV cache. The
-wrapper is installed by `bench_llm.main`, not by `model.py`, so the shared file keeps no
-last-token code. It skips MoE, looped, hyper-connection and attention-residual blocks, and
-passes decode through unchanged.
+`Transformer.from_gguf`. Prefill feeds only the last prompt row through the last block's FFN;
+attention still processes the full prompt and fills the KV cache. The wrapper is installed by
+`bench_llm.main`, not by `model.py`, so the shared file keeps no last-token code. It skips
+MoE, looped, hyper-connection and attention-residual blocks, and passes decode through
+unchanged.
 
-The non-fused residual path still adds the single FFN row back over the prompt before
-discarding it. That is why Gemma2 reads 434.47 ms here, not the 431 ms an in-`model.py` slice
-reached; the 1.39% recovery is kept without the core edit.
+The wrapper sits after `ffn_norm`, so the block still normalizes the full prompt, and the
+non-fused residual path still adds the single FFN row back over it before discarding. Both
+costs are why Gemma2 reads 434.47 ms here, not the 431 ms an in-`model.py` slice reached; the
+1.39% recovery is kept without the core edit.
 
 ### Thermal note
 
 An earlier `wrap` sweep failed `qwen3-vl-2b` decode at -2.96% and `qwen35-2b` at +4.20% TTFT
-/ -2.18% decode. Their NPU time per token rose while the code path did not change, which is
+/ -2.18% decode. Their NPU time per token rose while the code path did not change, consistent with
 the known driver clock drop that devfreq does not report. A cooler rerun (`final`) passed
 both rows at -0.52% decode and -0.06% / -0.41%. Sub-2% swings at these temperatures are
 treated as NPU clock, not code.

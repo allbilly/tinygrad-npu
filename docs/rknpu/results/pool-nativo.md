@@ -18,11 +18,11 @@ Two jobs, neither of which needs a file:
 
 ## Replacement
 
-| Piece | Before | Now |
-|---|---|---|
-| Pool code | `cc -shared` → `librkpool.so` → `dlopen` | `ClangCompiler.compile_cached` → object bytes → `jit_loader` → `mprotect(R-X)` (`jit_program.JITProgram`) |
-| Pool state | `.bss` inside the `.so` | one 4 KiB CPU `Buffer`, passed explicitly as the first argument |
-| Kernel → pool | `rk_run` symbol from `DLL._loaded_` | 16-byte entry table `{run, state}` in a second CPU `Buffer`, symbol `rk_ent` |
+| Piece         | Before                                   | Now                                                                                                       |
+| ------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Pool code     | `cc -shared` → `librkpool.so` → `dlopen` | `ClangCompiler.compile_cached` → object bytes → `jit_loader` → `mprotect(R-X)` (`jit_program.JITProgram`) |
+| Pool state    | `.bss` inside the `.so`                  | one 4 KiB CPU `Buffer`, passed explicitly as the first argument                                           |
+| Kernel → pool | `rk_run` symbol from `DLL._loaded_`      | 16-byte entry table `{run, state}` in a second CPU `Buffer`, symbol `rk_ent`                              |
 
 `rk_ent` is reached through a GOT slot that `elf_loader` appends to the kernel image. That is what
 keeps the table address unconstrained: a direct `ADR` only reaches ±4 GiB, and gemma4-e2b measured
@@ -72,11 +72,11 @@ the system clang 14 with `-march=native`, which that clang rejects.
 
 ## Dispatch cost
 
-| Case | Result |
-|---|---|
-| Trivial 4-group kernel (3 helpers + caller), 10,000 launches | **0.662 µs/call** |
-| `E_1024_4` +1 on 4096 floats, 3 launches | 4.28 µs/call, of which caller part 2.62 µs |
-| Qwen2-0.5B, 21,107 dispatches | 0 refused |
+| Case                                                         | Result                                     |
+| ------------------------------------------------------------ | ------------------------------------------ |
+| Trivial 4-group kernel (3 helpers + caller), 10,000 launches | **0.662 µs/call**                          |
+| `E_1024_4` +1 on 4096 floats, 3 launches                     | 4.28 µs/call, of which caller part 2.62 µs |
+| Qwen2-0.5B, 21,107 dispatches                                | 0 refused                                  |
 
 The 0.662 µs figure is the pool's own `dispatch_ns / calls`, so it excludes the Python call; it
 includes seven `clock_gettime` calls per dispatch for the accounting fields. The old `.so` was
