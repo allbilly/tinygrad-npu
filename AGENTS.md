@@ -7,13 +7,13 @@
 - Do not do amend commits. Always do a new commit if a force push to origin would be required.
 - tinygrad has user space PCI drivers for AMD and NVIDIA GPUs. Do not insert the unneeded kernel modules.
 
-## oNPU RK3588 work (this checkout)
+## RK3588 work (this checkout)
 
-`this checkout` is the only worktree on main. Do not create extra worktrees or
+This checkout is the only worktree on main. Do not create extra worktrees or
 experiment subfolders; new code lives under `extra/rockchip/`.
 
-`the reference archive` and `the reference tinygrad tree` are **archives**: read them for evidence and design.
-Never write to either, never run their runners, never import their trees.
+The reference archives are **read-only**: read them for evidence and design.
+Never write to them, never run their runners, never import their trees.
 Results and logs belong in this checkout, under `docs/rknpu/results/`.
 
 ### Running
@@ -42,7 +42,7 @@ Results and logs belong in this checkout, under `docs/rknpu/results/`.
   maxima. The ported code also enforces `m*k <= 65536` through
   `banks = ceil(m*k*2/32768) <= 4` (written into `REG_CNA_CBUF_CON0`), so the
   wrapper uses `row_tile = min(64, 65536//k)` and splits K at 4096.
-- Reference evidence (`the reference archive's CHATGLM_DECODE_ANALYSIS.md`): the measured CBUF
+- Reference evidence (the reference archive's `CHATGLM_DECODE_ANALYSIS.md`): the measured CBUF
   wall is `k <= 11264` (22 groups of 512) for INT8 and `m=64, k=5632` runs, so
   the 4096 cap is conservative by ~2.75x; `m=64, n=4608` needs 3 cores because
   4096 is the per-core prefill width. The FP16 wall was not re-measured here.
@@ -50,7 +50,7 @@ Results and logs belong in this checkout, under `docs/rknpu/results/`.
 ### Timing protocol
 
 - 128-token prompt, 64 greedy decode tokens, 1 warm-up + 3 measured.
-- Report every trial and the median. The oNPU reference tree saw a 6-15x TTFT
+- Report every trial and the median. The reference tree saw a 6-15x TTFT
   spread from trial order; in this tree the CPU trials were within 6%. Never
   pick a trial post hoc without a pre-registered stabilization rule.
 - `extra/rockchip/bench_llm.py` implements this and writes `report.json`.

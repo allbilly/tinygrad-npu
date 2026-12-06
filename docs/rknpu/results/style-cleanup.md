@@ -162,7 +162,7 @@ does not block the acceptance run.
 | Item                          | Where                                           | Change                                                                                         |
 | ----------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `eval()` on a log line        | `extra/rockchip/compare_pool_sweep.py`          | `ast.literal_eval`                                                                             |
-| hardcoded `a temp path` log | `tinygrad/llm/kernels/replay_c.py`              | removed with the word-load debug logging it served                                             |
+| hardcoded temp-path log | `tinygrad/llm/kernels/replay_c.py`              | removed with the word-load debug logging it served                                             |
 | `sys.path.insert` at import   | `extra/rockchip/kernels/cpu/ffn_pack_native.py` | removed; the import already requires `extra/rockchip` on the path, so the insert added nothing |
 
 ## Applied in this round

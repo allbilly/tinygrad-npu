@@ -2,13 +2,13 @@
 
 Counts are the HF API `downloads` field (last 30 days), read 2026-11-17.
 
-`native` = load + 4-token CPU forward in this checkout. Exact errors are in
-`the reference archive's analysis/upstream-support-20261117/results.jsonl`; the runner is
-`the reference archive's scripts/bench/run_upstream_support_matrix.py`.
+`native` = load + 4-token CPU forward in this checkout. Exact errors are in the
+reference archive's `analysis/upstream-support-20261117/results.jsonl`; the runner is its
+`scripts/bench/run_upstream_support_matrix.py`.
 
 FAIL notes give the root cause, the fix, and an estimated line count for load +
-4-token forward (not quality parity). Reference code is in
-`the reference tinygrad tree's tinygrad/llm/`.
+4-token forward (not quality parity). Reference code is in the reference tinygrad
+tree's `tinygrad/llm/`.
 
 | rank | model           | HF repo                                      | downloads | arch          | native   | note                                          |
 | ---: | --------------- | -------------------------------------------- | --------: | ------------- | -------- | --------------------------------------------- |
