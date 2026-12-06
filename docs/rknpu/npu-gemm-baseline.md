@@ -50,8 +50,9 @@ only. RKLLM columns are the published reference rates.
 |  11 | MiniCPM4 0.5B  | minicpm   | `checkpoints/MiniCPM4-0.5B/MiniCPM4-0.5B.Q8_0.gguf`        |        946.12 |        45.34 |
 |  12 | InternLM2 1.8B | internlm2 | `checkpoints/InternLM2-1.8B/internlm2-chat-1_8b.Q8_0.gguf` |        336.72 |        15.45 |
 
-Checkpoint root: `$MODEL_ROOT/`, except Qwen3 0.6B
-which is `$REFERENCE_ROOT/.data/models/`.
+Checkpoint root for this historical table: `$MODEL_ROOT/`,
+except Qwen3 0.6B at `$REFERENCE_ROOT/.data/models/`. The current gate's canonical
+paths are in `README.md`, "Model files".
 
 ## Results
 

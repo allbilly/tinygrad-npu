@@ -36,12 +36,50 @@ cd extra/rockchip
 DEV=CPU ../../.venv/bin/python bench_llm.py \
   --ckpt <checkpoint.gguf> --name "<name>" --out <dir> --npu
 
-# all 12 PASS models, skips any that already have a report or a failed.txt marker
-../../.venv/bin/python sweep_npu.py
+# current twelve-row gate
+T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/rockchip/pinned_12_regress.sh
 ```
+
+`sweep_npu.py` is the historical baseline driver and keeps its own older paths. Use the
+gate script for the current comparison.
 
 The NPU is single-owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
 `/dev/dri/card1`. Run one process at a time.
+
+## Model files
+
+The gate uses one canonical root:
+
+`$CHECKPOINT_ROOT/<Model>/<file>.gguf`
+
+Every `report.json` records `checkpoint_sha256`; compare it before moving a checkpoint.
+
+| slug           | relative path under `checkpoints/`                     |
+|----------------|--------------------------------------------------------|
+| deepseekocr-3b | `DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf`         |
+| gemma2-2b      | `Gemma2-2B/gemma-2-2b-it-Q8_0.gguf`                    |
+| gemma4-e2b     | `Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf`           |
+| phi3-38b       | `Phi3-3.8B/Phi-3-mini-4k-instruct-Q8_0.gguf`           |
+| qwen2-05b      | `Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf`             |
+| qwen25-15b     | `Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf`         |
+| qwen3-06b      | `Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf`                      |
+| qwen3-vl-2b    | `Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf`            |
+| qwen35-08b     | `Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf`                  |
+| qwen35-2b      | `Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf`                      |
+| qwen35-4b      | `Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf`                      |
+| tinyllama      | `TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf`    |
+
+`sweep_npu.py` still names older roots for three rows: the root-level
+`qwen2.5-1.5b-instruct-q8_0.gguf`, `tinyllama-1.1b-chat-v1.0.Q8_0.gguf` and
+`Qwen2-0.5B-Instruct-Q8_0.gguf`, plus `oNPU/.data/models/72717...` for Qwen3-0.6B.
+
+The root-level Qwen2.5 and TinyLlama files are byte-identical to their `checkpoints/`
+copies (SHA-256 `d7efb072...` and `a4c9bb1d...`). Replacing them with symlinks would free
+about 3.06 GB. The root-level `Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file
+(`a07bd33b...`, against `834f4115...`), so it is not a duplicate.
+
+Do not hand-place GGUFs in `the HuggingFace hub cache`; that tree is managed by
+`huggingface_hub` and can be pruned. Use `hf download --local-dir <root>` for new files.
 
 ## Timing protocol
 
@@ -52,8 +90,9 @@ passes. Every trial is reported alongside the median. Prefill is the proxy
 
 The RKLLM columns are a different basis — whole-model INT8 at maximum clocks,
 against FP16 linears-only here at unrecorded clocks — so a gap is not an
-overhead-only measurement. 3 of 9 rows also fell back to a synthetic prompt
-because the tokenizer failed; they are flagged in `npu-gemm-baseline.md`.
+overhead-only measurement. 3 of the 11 historical baseline rows also fell back to a
+synthetic prompt because the tokenizer failed; they are flagged in
+`npu-gemm-baseline.md`.
 
 Cold-start revalidation (52–55 °C) is a separate pass applied only to rows being
 published as final. **It has not been run.** The final gate's measured trials started at
