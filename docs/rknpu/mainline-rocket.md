@@ -114,6 +114,12 @@ blocks on its own submit without the per-job IOMMU churn and runs at a pinned
 1 GHz. Note the reports' `npu_ms_per_token` only measures the enqueue ioctl, so
 it understates device time.
 
+A non-blocking `PREP_BO` poll was tested (`ROCKET_PREP_POLL=1`, `timeout_ns=0`
++ 20 us sleep): it measured 1.40 ms/call against 1.28 ms blocking, and decode
+moved 1.26 -> 1.24 tok/s. So the latency is inside the job (scheduler +
+per-job IOMMU attach/detach + NPU execution), not wait-queue wake-up; the
+experiment was removed.
+
 Levers, in order of expected gain: (1) kernel-side persistent IOMMU attachment
 or a submit out-fence so waits are not per-job, (2) batch independent matmuls
 into one job, (3) NPU clock, (4) port the fused C wrapper (which removes host

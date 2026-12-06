@@ -1,5 +1,5 @@
 # generated from RK3588 rknpu_register.h; minimal register subset used by the clean backend
-import ctypes, functools, time
+import ctypes, errno, functools, time
 
 def _ioctl(nr, payload_type, fd, payload=None, **kwargs):
   made = payload or payload_type(**kwargs)
