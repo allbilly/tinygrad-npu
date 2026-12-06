@@ -212,9 +212,43 @@ module must be built from the same source/config to keep the vermagic
 single-context oriented: it keeps one domain attached per core and switches on
 demand, which matches the single-owner NPU lock this harness uses.
 
-Levers, in order of expected gain: (1) the persistent-IOMMU patch for the
-remaining 1.9 ms/submit sync wait (needs root), (2) NPU clock, (3) batch
+Levers, in order of expected gain: (1) the NPU clock (081, see below), (2) the
+persistent-IOMMU patch for the submit wait, (3) batched submit, (4) batch
 independent matmuls into one job. The fused C submit port is done.
+
+### Clock fix (Greg's 081, backportable to 6.18)
+
+The NPU compute clock boots at 200 MHz and mainline `rocket` never raises it
+(no NPU devfreq; the DT pins `assigned-clock-rates = <200000000>`). Setting it
+from userspace or the DT on an unpowered domain wedges SCMI, so the only safe
+place is inside `rocket_device_runtime_resume()`.
+
+Greg Ordinary's series has the ready patch:
+`081-rocket-drv-npu-clk.patch` (plus `082` for voltage, a no-op at <=600 MHz,
+and `089` for holding clocks by name). A dry run shows **081 and 089 apply to
+the v6.18 sources with small offsets**; `095` needs adaptation for 6.18.
+
+Build and load (idle before `rmmod`; never pin `power/control`):
+
+```bash
+cd <linux-source>
+for p in 081-rocket-drv-npu-clk 082-rocket-drv-npu-volt 089-rocket-drv-clocks-by-name; do
+  patch -p1 < <patches>/rocket/$p.patch
+done
+make olddefconfig
+make -j4 M=drivers/accel/rocket modules
+sudo rmmod rocket
+sudo insmod drivers/accel/rocket/rocket.ko rocket_npu_clk_hz=600000000
+```
+
+600 MHz is the validated operating point (~1.43x); the driver parks back to
+200 MHz on runtime-suspend, so the pin is safe. Raising beyond 600 MHz needs the
+voltage patch and is not worth it on this board.
+
+With 081+089 and the IOMMU patch, the remaining qwen2 gap is split between the
+clock (now fixed), the per-submit wait, and the ~1.5 ms host per-call cost. The
+fused submit port is already in; batched submit (`086`) is the next kernel
+lever but needs its uAPI and a userspace flag.
 
 ## Driver differences (from `~/rk3588/README.md`)
 
