@@ -95,42 +95,49 @@ Four rows ran the full 3-warmup + 3-trial protocol through
 - All three trials produced **identical greedy token ids** on every row;
   `problems=[]`; reports are in `docs/rknpu/results/rocket-*`.
 
-### Why these rows are ~10x slower than the vendor table
+### Where the 10x actually goes (corrected 2026-12-07)
 
-Instrumenting the NPU path on the qwen2-05b quick row gives the split:
+Instrumenting the model path showed an average `PREP_BO` wait of 1.28 ms, but
+the distribution is broad: p50 0.41 ms, p90 2.85 ms, p99 7.06 ms, max 44.6 ms,
+none above 100 ms. That is queueing/jitter, not a fixed per-job driver cost.
 
-| stage | calls | total | per call |
-| ----- | ----: | ----: | -------: |
-| `PREP_BO` fence wait (`sync_from_dev`) | 1143 | 1468 ms | **1.28 ms** |
-| `ROCKET_SUBMIT` ioctl | 1143 | 38 ms | 0.03 ms |
-| chain encode (`prepare`) | 381 | 203 ms | 0.53 ms |
-| `FINI_BO` (`sync_to_dev`) | 3177 | 166 ms | 0.05 ms |
+Direct probes on this board (stock rocket, clang-18 userspace toolchain):
 
-At 127 matmuls per token the `PREP_BO` wait alone is ~163 ms of the ~220 ms
-token, so the cost is the **per-job driver latency**, not Python or the ioctl.
-Rocket's DRM scheduler attaches/detaches the IOMMU group for every job and the
-userspace wait is a `dma_resv_wait_timeout` on the job fence; the vendor driver
-blocks on its own submit without the per-job IOMMU churn and runs at a pinned
-1 GHz. Note the reports' `npu_ms_per_token` only measures the enqueue ioctl, so
-it understates device time.
+| probe | result |
+| ----- | ------ |
+| Greg Ordinary `submit_overhead_rocket`, `8x64x16`, blocking | 86.6 us/job |
+| same, busy-poll | 41.1 us/job |
+| same, `1x96x64` | 51.9 us/job |
+| our fp16 regcmd through the Python/rocket path | 75 us/job |
+| Greg's recipe through the same path | 94.8 us/job |
+| synthetic `NPULinear` 896x896 (real INT8 path) | **5.96 ms/call**, of which only 0.34 ms is PREP |
 
-The latency is also **work-independent**: a microbenchmark of the full
-submit + wait round trip measures 2.14 ms for `1x96x64`, 2.12 ms for
-`1x896x896`, and 2.08 ms for `4x96x64`. NPU compute for those shapes is
-microseconds, so this is fixed per-job driver cost.
+So the driver, the command stream and the ioctls are **not** the 10x: the
+dominant cost is **host-side work per Linear** in the raw path (quantise kernel,
+h2d, dequant kernel, tinygrad launches). The vendor's 49 tok/s used the fused C
+wrapper that does quantise + submit + dequantise in one C call (measured
+1.5 -> 0.2 ms/Linear). It is disabled here because its C source issues the
+vendor `RKNPU_SUBMIT` directly. Porting that submit (and its syncs) to the
+rocket UAPI is the main optimization remaining.
 
-A non-blocking `PREP_BO` poll was tested (`ROCKET_PREP_POLL=1`, `timeout_ns=0`
-+ 20 us sleep): it measured 1.40 ms/call against 1.28 ms blocking, and decode
-moved 1.26 -> 1.24 tok/s, so it is not wait-queue wake-up either; the
-experiment was removed. CPU-only decode is also not an escape hatch: the same
-local qwen2 row without `--npu` runs at 1.38 tok/s (the tinygrad CPU kernels,
-not the NPU, are slower than the vendor stack there).
+The persistent-IOMMU patch still helps the wait/jitter component, but it is not
+the whole gap. The earlier claim that a fixed 2 ms IOMMU attach explained the
+10x was too strong.
 
-The fixed cost sits in the rocket kernel driver: `rocket_job_run()` calls
-`iommu_attach_group()` for **every job** and the IRQ handler calls
-`iommu_detach_group()` on completion. The vendor driver keeps its IOMMU domain
-attached and blocks on submit, which is why its per-submit cost is ~0.08 ms.
-No userspace wait strategy can remove a kernel-side attach/detach.
+### Crash record (2026-12-07)
+
+- The board rebooted during the follow-up probes. After reboot:
+  `simple_add.py` prints `SUBMIT ret=0` and `ADD ... PASS`; uptime was 2 min.
+- No crash log survived: `dmesg` returns **0 lines** for this user (restricted),
+  `/sys/fs/pstore` is empty, and there is no previous-boot journal.
+- At the time: raw INT8 jobs built outside the real plan measured ~516 ms/job
+  (at the 500 ms DRM scheduler timeout), `PC_OPERATION_ENABLE=0x1d` was being
+  probed, and a fused-C submit shim was being drafted. The exact trigger is not
+  recoverable; those ad-hoc probes are suspended.
+- `/tmp` (userspace clang, GGUF checkpoints, probe binaries) was wiped by the
+  reboot. The four model reports under `docs/rknpu/results/` survived.
+- Next work happens at the desk: build the driver patch and port the fused
+  submit, not by submitting ad-hoc jobs to the running NPU.
 
 ### Kernel fix (prepared, needs root)
 
@@ -146,11 +153,6 @@ current master (master still attaches per job), so this is a local backport to
 the v6.18 tree: `core->attached_domain` holds the `rocket_iommu_domain` with a
 kref, the IRQ handler no longer detaches, reset quiesces the NPU first and then
 drops the domain, and `rocket_core_fini` stops the scheduler before teardown.
-
-The patch keeps `core->attached_domain` and only detaches/attaches when a job's
-domain changes. Expected effect: removes the dominant per-job cost, so decode
-should approach the vendor-scale numbers instead of being capped near
-127 waits x 2 ms.
 
 Apply against the matching Armbian `6.18.24-current-rockchip64` source tree:
 
@@ -169,32 +171,10 @@ module must be built from the same source/config to keep the vermagic
 single-context oriented: it keeps one domain attached per core and switches on
 demand, which matches the single-owner NPU lock this harness uses.
 
-Levers, in order of expected gain: (1) kernel-side persistent IOMMU attachment
-or a submit out-fence so waits are not per-job, (2) batch independent matmuls
-into one job, (3) NPU clock, (4) port the fused C wrapper (which removes host
-quantise/dequantise prep but not the 1.28 ms job wait).
-- The run needs `ONPU_FUSED_CALL=0`: the fused INT8 C wrapper issues the vendor
-  ioctl itself and is not ported to rocket. With it off, `NPULinear` uses the
-  raw `packed_matmul_int8` path (row-split at m=64 for k>2048) and the stock
-  logits+argmax path (`HEAD_FUSED_ARGMAX` follows `FUSED_CALL`).
-- `replay_c` reports `Unsupported: device ROCKCHIP` for the NPU kernels and only
-  replays CPU kernels; that is expected and keeps correctness intact.
-
-Reproduce:
-
-```bash
-export PATH=/tmp/opencode/clang/root/usr/bin:$PATH
-export LD_LIBRARY_PATH=/tmp/opencode/clang/root/usr/lib/aarch64-linux-gnu
-cd extra/rockchip
-DEV=CPU ONPU_FUSED_CALL=0 python3 -u bench_replay_c.py \
-  --ckpt /tmp/opencode/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf \
-  --name qwen2-05b --out /tmp/opencode/results/qwen2-05b-full2 --npu \
-  --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3
-```
-
-The numbers are **not comparable** to the vendor/RKLLM columns: the mainline
-kernel exposes no NPU devfreq to pin the clock, the fused INT8 path is off, and
-the NPU kernels are not C-replayed. This row is correctness/fit evidence.
+Levers, in order of expected gain: (1) port the fused C wrapper's
+submit/sync to the rocket UAPI (host-side 5.96 -> ~0.2 ms/Linear), (2) the
+persistent-IOMMU patch for the wait/jitter component, (3) NPU clock,
+(4) batch independent matmuls into one job.
 
 ## Driver differences (from `~/rk3588/README.md`)
 
@@ -313,6 +293,8 @@ plan below is ordered by dependency.
 | Rocket-aware preflight | done | `preflight_rk3588.sh` prints `GO` on `/dev/accel/accel0` |
 | Rocket-aware 12-row gate | done | `pinned_12_regress.sh` passes clocks/preflight, stops at `MISSING CHECKPOINT` |
 | Model rows on rocket (4/12) | done | qwen2-05b, qwen3-06b, qwen35-08b, tinyllama; full 3+3, `problems=[]` |
+| 10x gap isolated | done | host-side per-Linear work; raw path 5.96 ms vs fused vendor 0.2 ms |
+| Driver/fused fix | pending | needs root for the module; fused submit port at the desk |
 | Models, storage, CPU compiler | partly unblocked | userspace clang 18 + Qwen2 0.5B Q8_0 installed without root; 11 rows need more disk |
 
 ### Phase 0 — host prerequisites
