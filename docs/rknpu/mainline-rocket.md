@@ -80,19 +80,44 @@ python3 ~/rk3588/examples/kernel_6_18/simple_add.py
 
 ## First model row on the rocket driver
 
-Two rows ran the full 3-warmup + 3-trial protocol through
-`bench_replay_c.py --npu`:
+Four rows ran the full 3-warmup + 3-trial protocol through
+`bench_replay_c.py --npu` (all on local checkpoints):
 
-| model | TTFT ms (trials) | median | decode tok/s (trials) | median | prefill submits/tasks | decode submits/tasks |
-| ----- | ---------------- | ------ | --------------------- | ------ | --------------------- | -------------------- |
-| qwen2-05b | 857.59 / 690.70 / 699.69 | **699.69** | 4.3601 / 4.2560 / 4.3612 | **4.3601** | 150 / 450 | 127 / 381 |
-| qwen3-06b | 672.91 / 675.18 / 676.19 | **675.18** | 3.8747 / 3.7046 / 3.8476 | **3.8476** | 146 / 438 | 119 / 357 |
+| model | TTFT ms (trials) | median | decode tok/s (trials) | median | prefill submits | decode submits/token |
+| ----- | ---------------- | ------ | --------------------- | ------ | --------------- | -------------------- |
+| qwen2-05b | 857.59 / 690.70 / 699.69 | **699.69** | 4.3601 / 4.2560 / 4.3612 | **4.3601** | 150 | 127 |
+| qwen3-06b | 672.91 / 675.18 / 676.19 | **675.18** | 3.8747 / 3.7046 / 3.8476 | **3.8476** | 146 | 119 |
+| qwen35-08b | 1047.21 / 930.66 / 1009.86 | **1009.86** | 3.1539 / 3.1831 / 3.2185 | **3.1831** | 130 | 107 |
+| tinyllama | 1369.99 / 1158.80 / 1190.73 | **1190.73** | 2.5212 / 2.4956 / 2.5137 | **2.5137** | 133 | 112 |
 
-- NPU active on both: 5.0-5.6 ms NPU per decode token, 471.1 / 568.4 MiB
-  packed weights, 97 / 113 linears.
-- All three trials produced **identical greedy token ids** on both rows;
-  `problems=[]`; reports are in `docs/rknpu/results/rocket-qwen2-05b` and
-  `rocket-qwen3-06b`.
+- NPU active on all four; 5.0-5.6 ms enqueue time per decode token, 471-568 MiB
+  packed weights, 97-113 linears.
+- All three trials produced **identical greedy token ids** on every row;
+  `problems=[]`; reports are in `docs/rknpu/results/rocket-*`.
+
+### Why these rows are ~10x slower than the vendor table
+
+Instrumenting the NPU path on the qwen2-05b quick row gives the split:
+
+| stage | calls | total | per call |
+| ----- | ----: | ----: | -------: |
+| `PREP_BO` fence wait (`sync_from_dev`) | 1143 | 1468 ms | **1.28 ms** |
+| `ROCKET_SUBMIT` ioctl | 1143 | 38 ms | 0.03 ms |
+| chain encode (`prepare`) | 381 | 203 ms | 0.53 ms |
+| `FINI_BO` (`sync_to_dev`) | 3177 | 166 ms | 0.05 ms |
+
+At 127 matmuls per token the `PREP_BO` wait alone is ~163 ms of the ~220 ms
+token, so the cost is the **per-job driver latency**, not Python or the ioctl.
+Rocket's DRM scheduler attaches/detaches the IOMMU group for every job and the
+userspace wait is a `dma_resv_wait_timeout` on the job fence; the vendor driver
+blocks on its own submit without the per-job IOMMU churn and runs at a pinned
+1 GHz. Note the reports' `npu_ms_per_token` only measures the enqueue ioctl, so
+it understates device time.
+
+Levers, in order of expected gain: (1) kernel-side persistent IOMMU attachment
+or a submit out-fence so waits are not per-job, (2) batch independent matmuls
+into one job, (3) NPU clock, (4) port the fused C wrapper (which removes host
+quantise/dequantise prep but not the 1.28 ms job wait).
 - The run needs `ONPU_FUSED_CALL=0`: the fused INT8 C wrapper issues the vendor
   ioctl itself and is not ported to rocket. With it off, `NPULinear` uses the
   raw `packed_matmul_int8` path (row-split at m=64 for k>2048) and the stock
@@ -232,7 +257,7 @@ plan below is ordered by dependency.
 | Shared counters across domains | done | `Device["ROCKCHIP"].submit_count` includes domain 1 |
 | Rocket-aware preflight | done | `preflight_rk3588.sh` prints `GO` on `/dev/accel/accel0` |
 | Rocket-aware 12-row gate | done | `pinned_12_regress.sh` passes clocks/preflight, stops at `MISSING CHECKPOINT` |
-| Model rows on rocket (2/12) | done | `qwen2-05b` 699.69 ms / 4.3601 tok/s; `qwen3-06b` 675.18 ms / 3.8476 tok/s; `problems=[]` |
+| Model rows on rocket (4/12) | done | qwen2-05b, qwen3-06b, qwen35-08b, tinyllama; full 3+3, `problems=[]` |
 | Models, storage, CPU compiler | partly unblocked | userspace clang 18 + Qwen2 0.5B Q8_0 installed without root; 11 rows need more disk |
 
 ### Phase 0 — host prerequisites
