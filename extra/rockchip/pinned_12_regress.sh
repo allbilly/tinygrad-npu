@@ -17,7 +17,7 @@
 set -u
 set -o pipefail
 cd "$(dirname "$0")/../.." || exit 1
-CK=${CK:?set CK to the checkpoint root (contains Qwen3.5-4B/, Gemma2-2B/, ...)}
+CK=${CK:?set CK to the tinygrad downloads directory (contains qwen35-4b/, gemma2-2b/, ...)}
 OUT=${OUT:-docs/rknpu/results}
 mkdir -p "$OUT"
 PREFIX=${PREFIX:-regress}
@@ -122,19 +122,19 @@ run() { # name ckpt [extra args...]
 # A normal row, and first because it is the largest. It was opt-in while its staging cost 9.76 GiB
 # and the row died with exit 137 behind a full page cache. `prepare_linears` releases cached CPU
 # staging buffers between linears. RSS after packing is not the peak during the load.
-MIN_FREE_MB=9216 run qwen35-4b $CK/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf
-run qwen35-08b  $CK/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf
-run qwen35-2b   $CK/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf
-run qwen25-15b  $CK/Qwen2.5-1.5B/qwen2.5-1.5b-instruct-q8_0.gguf
-run gemma2-2b   $CK/Gemma2-2B/gemma-2-2b-it-Q8_0.gguf
-run phi3-38b    $CK/Phi3-3.8B/Phi-3-mini-4k-instruct-Q8_0.gguf
-run qwen3-vl-2b $CK/Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf
-run qwen3-06b   $CK/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf
+MIN_FREE_MB=9216 run qwen35-4b $CK/qwen35-4b/Qwen3.5-4B-Q8_0.gguf
+run qwen35-08b  $CK/qwen35-08b/Qwen3.5-0.8B-Q8_0.gguf
+run qwen35-2b   $CK/qwen35-2b/Qwen3.5-2B-Q8_0.gguf
+run qwen25-15b  $CK/qwen25-15b/qwen2.5-1.5b-instruct-q8_0.gguf
+run gemma2-2b   $CK/gemma2-2b/gemma-2-2b-it-Q8_0.gguf
+run phi3-38b    $CK/phi3-38b/Phi-3-mini-4k-instruct-Q8_0.gguf
+run qwen3-vl-2b $CK/qwen3-vl-2b/Qwen3VL-2B-Instruct-Q8_0.gguf
+run qwen3-06b   $CK/qwen3-06b/Qwen3-0.6B-Q8_0.gguf
 # The sweep asked for qwen2_0_5b-... (underscore) and the file on disk is qwen2-0_5b-... (hyphen); the
 # sha256 of this file matches the ledger row's recorded hash, so this is the right checkpoint.
-run qwen2-05b   $CK/Qwen2-0.5B/qwen2-0_5b-instruct-q8_0.gguf
-run tinyllama   $CK/TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
-run gemma4-e2b  $CK/Gemma4-E2B/google_gemma-4-E2B-it-Q8_0.gguf
+run qwen2-05b   $CK/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf
+run tinyllama   $CK/tinyllama/tinyllama-1.1b-chat-v1.0.Q8_0.gguf
+run gemma4-e2b  $CK/gemma4-e2b/google_gemma-4-E2B-it-Q8_0.gguf
 
 say "=== deepseekocr-3b $(date -u +%H:%M:%S)"
 if complete_report "$OUT/$PREFIX-deepseekocr-3b"; then
@@ -143,7 +143,7 @@ else
   wait_cool
   drop_caches
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_dsocr.py \
-    --q8-experts --ckpt "$CK/DeepSeekOCR-3B(A570M)/DeepSeek-OCR-Q8_0.gguf" \
+    --q8-experts --ckpt "$CK/deepseekocr-3b/DeepSeek-OCR-Q8_0.gguf" \
     --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
     --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" \
     > "$OUT/$PREFIX-deepseekocr-3b.log" 2>&1 || {
