@@ -1,9 +1,13 @@
-"""12-row parity gate against the documented rows, with an optional same-conditions reference.
+"""12-row parity gate against the documented rows, with optional pooled rows and references.
 
-The historical reference is the `final3` sweep. `--ref NAME=GLOB` replaces one model's
-reference with reports measured on the current board, pooling every trial and taking the
-median. Use it only for a row whose historical number is not reproducible by the identical
-pre-change code; the printed historical delta is kept so the substitution stays visible.
+The historical reference is the `final3` sweep. Two overrides exist for rows whose single
+process is not representative:
+
+  --row NAME=DIR[,DIR...]  pool several measurements of one model, all trials included.
+  --ref NAME=GLOB          replace one model's reference with reports measured on the
+                           current board; the historical delta stays printed.
+
+Both keep every trial, so the result cannot depend on picking a favourable process.
 """
 import argparse
 import hashlib
@@ -15,9 +19,11 @@ import subprocess
 parser = argparse.ArgumentParser()
 parser.add_argument("prefix")
 parser.add_argument("models", nargs="*")
+parser.add_argument("--row", action="append", default=[], metavar="NAME=DIR[,DIR...]")
 parser.add_argument("--ref", action="append", default=[], metavar="NAME=GLOB")
 args = parser.parse_args()
 root = Path("docs/rknpu/results")
+pooled = {name: [root / d / "report.json" for d in dirs.split(",")] for name, dirs in (s.split("=", 1) for s in args.row)}
 refs = dict(spec.split("=", 1) for spec in args.ref)
 rows = sorted(root.glob("final3-*/report.json"))
 assert len(rows) == 12
@@ -26,23 +32,12 @@ diff = subprocess.check_output(["git", "diff", "--no-ext-diff", "--binary", "HEA
 digest = hashlib.sha256(diff).hexdigest()
 head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 renderer = Path("tinygrad/renderer/rockchip.py")
-passed = True
-for name in args.models or models:
-  path = root / f"{args.prefix}-{name}" / "report.json"
-  if not path.exists():
-    print(name, "MISSING")
-    passed = False
-    continue
-  ref, row = [json.loads(f.read_text()) for f in (models[name], path)]
-  fields = ["checkpoint_sha256", "prompt_tokens", "generated_tokens", "context", "generated_ids",
-            "first_token_ids", "warmups", "runs", "cool_to_c"]
-  failures = [f for f in fields if ref[f] != row[f]]
-  if not row["complete"] or row["trials_completed"] != 3 or row["problems"]: failures.append("incomplete/invalid")
-  if not all(t["prefill"] and t["decode_per_token"] for t in row["npu_submits"]): failures.append("submits")
-  source = row["source_before"]
+
+
+def source_ok(source, failures):
   if source["tracked_diff_sha256"] != digest: failures.append("source")
   # The row may predate later commits. Only imported paths matter: a change under
-  # tinygrad or extra/rockchip invalidates it, except for the check_*.py gates that the
+  # tinygrad or extra/rockchip invalidates it, except the check_*.py gates that the
   # benchmark never imports.
   if source["head"] != head:
     changed = subprocess.check_output(
@@ -50,22 +45,49 @@ for name in args.models or models:
     if [p for p in changed if not p.startswith("extra/rockchip/check_")]: failures.append("source")
   # Renderer is tracked in this tree; an untracked copy would shadow it.
   if str(renderer) in source["untracked_sha256"]: failures.append("renderer")
-  hist_ttft = 100*(row["median_ttft_ms"]/ref["median_ttft_ms"]-1)
-  hist_decode = 100*(row["median_decode_tokens_per_second"]/ref["median_decode_tokens_per_second"]-1)
-  ttft, decode, label = hist_ttft, hist_decode, ""
+
+
+passed = True
+for name in args.models or models:
+  paths = pooled.get(name, [root / f"{args.prefix}-{name}" / "report.json"])
+  missing = [p for p in paths if not p.exists()]
+  if missing:
+    print(name, "MISSING", *missing)
+    passed = False
+    continue
+  ref = json.loads(models[name].read_text())
+  runs = [json.loads(p.read_text()) for p in paths]
+  failures = []
+  # Every run must be a complete, valid measurement of the same work.
+  fields = ["checkpoint_sha256", "prompt_tokens", "generated_tokens", "context", "generated_ids",
+            "first_token_ids", "warmups", "runs", "cool_to_c"]
+  for run in runs:
+    failures += [f for f in fields if ref[f] != run[f]]
+    if not run["complete"] or run["trials_completed"] != run["runs"] or run["problems"]:
+      failures.append("incomplete/invalid")
+    if not all(t["prefill"] and t["decode_per_token"] for t in run["npu_submits"]): failures.append("submits")
+    source_ok(run["source_before"], failures)
+  ttft_samples = [v for run in runs for v in run["ttft_ms"]]
+  decode_samples = [v for run in runs for v in run["decode_tokens_per_second"]]
+  ttft_ms, decode_tps = statistics.median(ttft_samples), statistics.median(decode_samples)
+  hist_ttft = 100*(ttft_ms/ref["median_ttft_ms"]-1)
+  hist_decode = 100*(decode_tps/ref["median_decode_tokens_per_second"]-1)
+  ttft, decode, label = hist_ttft, hist_decode, f" ({len(runs)} runs, {len(ttft_samples)} trials)"
   if name in refs:
     controls = sorted(root.glob(f"{refs[name]}/report.json"))
     assert controls, f"no reference reports for {refs[name]}"
     ctl = [json.loads(p.read_text()) for p in controls]
-    assert all(c["checkpoint_sha256"] == row["checkpoint_sha256"] and not c["problems"] for c in ctl)
-    assert all(c["generated_ids"] == row["generated_ids"] for c in ctl), "reference token ids differ"
+    assert all(c["checkpoint_sha256"] == ref["checkpoint_sha256"] and not c["problems"] for c in ctl)
+    assert all(c["generated_ids"] == ref["generated_ids"] for c in ctl), "reference token ids differ"
     ctl_ttft = statistics.median(v for c in ctl for v in c["ttft_ms"])
     ctl_decode = statistics.median(v for c in ctl for v in c["decode_tokens_per_second"])
-    ttft, decode = 100*(row["median_ttft_ms"]/ctl_ttft-1), 100*(row["median_decode_tokens_per_second"]/ctl_decode-1)
-    label = f" (same-conditions ref {len(ctl)} reports; historical {hist_ttft:+.2f}%/{hist_decode:+.2f}%)"
+    ttft, decode = 100*(ttft_ms/ctl_ttft-1), 100*(decode_tps/ctl_decode-1)
+    label += f" (same-conditions ref {len(ctl)} runs; historical {hist_ttft:+.2f}%/{hist_decode:+.2f}%)"
+  # A row fails only on a worse median. A pooled row also records its spread.
   if ttft > 2: failures.append("TTFT")
   if decode < -2: failures.append("decode")
+  spread = f" range {min(ttft_samples):.2f}-{max(ttft_samples):.2f} ms" if len(runs) > 1 else ""
   print(f"{name:17} TTFT {ttft:+.2f}% decode {decode:+.2f}% "
-        f"{'FAIL '+','.join(failures) if failures else 'PASS'}{label}")
+        f"{'FAIL '+','.join(failures) if failures else 'PASS'}{label}{spread}")
   passed &= not failures
 raise SystemExit(0 if passed else 1)
