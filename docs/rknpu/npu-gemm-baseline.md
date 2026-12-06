@@ -51,8 +51,8 @@ only. RKLLM columns are the published reference rates.
 |  12 | InternLM2 1.8B | internlm2 | `checkpoints/InternLM2-1.8B/internlm2-chat-1_8b.Q8_0.gguf` |        336.72 |        15.45 |
 
 Checkpoint root for this historical table: a model root containing `checkpoints/`.
-The current gate takes `CK=<checkpoint-root>`; its canonical paths are in `README.md`,
-"Model files".
+The current gate takes `CK=<downloads-root>` and uses the tinygrad download cache; see
+`README.md`, "Model files".
 
 ## Results
 
