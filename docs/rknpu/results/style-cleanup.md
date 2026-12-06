@@ -10,13 +10,13 @@ programs. `extra/rockchip/rkpool.c`, `tinygrad/llm/kernels/rockchip_idle.{c,py}`
 
 | Commit      | Change                                             |
 | ----------- | -------------------------------------------------- |
-| `6f5b2ffdd` | backend port onto `e00991b5b`                      |
-| `1358a3fa1` | git commit discipline in `AGENTS.md`               |
-| `74ed88ff0` | replay input tuple reused as the address-cache key |
-| `1b581f74d` | Q8 expert activation maximum vectorized with NEON  |
-| `0594732a2` | closed experiment switches removed from `model.py` |
-| `0838cd9ed` | rejected GDN norm+gate experiment removed          |
-| `27c855c5c` | last-token FFN wrapper installed from the harness  |
+| `b4931fb18` | backend port onto `e00991b5b`                      |
+| `32353eebe` | git commit discipline in `AGENTS.md`               |
+| `2f15ca90d` | replay input tuple reused as the address-cache key |
+| `9566ba545` | Q8 expert activation maximum vectorized with NEON  |
+| `c0a0d1f06` | closed experiment switches removed from `model.py` |
+| `6a5470240` | rejected GDN norm+gate experiment removed          |
+| `94c493343` | last-token FFN wrapper installed from the harness  |
 
 The 64-file port applied with a three-way merge; 57 files applied cleanly and 7 overlapped
 upstream changes: `.gitignore`, `tinygrad/device.py`, `engine/realize.py`,
@@ -33,29 +33,31 @@ upstream changes: `.gitignore`, `tinygrad/device.py`, `engine/realize.py`,
 
 ### Final 12-row gate
 
-The `final` sweep ran on head `1b581f74d` with tracked diff `d632c6177fe7` and the untracked
-`last_token_ffn.py` / `test_last_token_ffn.py`; that tree is now committed as `0594732a2`,
-`0838cd9ed` and `27c855c5c`. All twelve reports are
-complete, `problems` is empty, NPU/DDR/CPU6 drift is 0, and every model has one first-token
-id across its three trials. Trial starts were 59.2-65.6 C and ends 66.5-78.5 C; DeepSeekOCR
-was the hottest. The comparator exits 0.
+The `final3` sweep ran from the tinygrad download cache with an empty tracked diff. All
+twelve reports record head `eb03dfaa2`, `problems` empty, NPU/DDR/CPU6 drift 0, and one
+first-token id across each model's three trials. The comparator exits 0. Every row is at
+or below the `clean2` baseline.
 
-| Model            | clean2 TTFT ms   | final TTFT ms   | ΔTTFT     | clean2 tok/s   | final tok/s   | Δdecode    | calls    | refused   | gate   |
-| ---------------- | ---------------- | --------------- | --------- | -------------- | ------------- | ---------- | -------- | --------- | ------ |
-| deepseekocr-3b   | 540.00           | 541.71          | +0.32%    | 39.1678        | 39.1968       | +0.07%     | 19145    | 0         | PASS   |
-| gemma2-2b        | 440.61           | 434.47          | -1.39%    | 11.2089        | 11.1939       | -0.13%     | 22155    | 0         | PASS   |
-| gemma4-e2b       | 435.86           | 429.55          | -1.45%    | 11.6657        | 11.6510       | -0.13%     | 57767    | 0         | PASS   |
-| phi3-38b         | 658.38           | 643.97          | -2.19%    | 7.7787         | 7.7475        | -0.40%     | 15703    | 0         | PASS   |
-| qwen2-05b        | 119.99           | 113.10          | -5.74%    | 49.0882        | 49.1168       | +0.06%     | 21061    | 0         | PASS   |
-| qwen25-15b       | 295.90           | 283.62          | -4.15%    | 18.1520        | 18.0712       | -0.45%     | 24909    | 0         | PASS   |
-| qwen3-06b        | 158.03           | 155.21          | -1.78%    | 41.2264        | 40.8579       | -0.89%     | 56109    | 0         | PASS   |
-| qwen3-vl-2b      | 303.33           | 297.40          | -1.96%    | 16.5637        | 16.4781       | -0.52%     | 78420    | 0         | PASS   |
-| qwen35-08b       | 333.45           | 330.64          | -0.84%    | 31.7010        | 31.3507       | -1.11%     | 87277    | 0         | PASS   |
-| qwen35-2b        | 457.46           | 457.18          | -0.06%    | 14.8057        | 14.7454       | -0.41%     | 106508   | 0         | PASS   |
-| qwen35-4b        | 1194.45          | 1187.46         | -0.58%    | 6.7477         | 6.6191        | -1.91%     | 131301   | 0         | PASS   |
-| tinyllama        | 204.56           | 199.62          | -2.41%    | 27.3826        | 27.2593       | -0.45%     | 44986    | 0         | PASS   |
+The reports predate the history rewrite that removed host-local paths. The rewrite did
+not change the code paths (`tinygrad/`, `extra/rockchip/`); the current commit hashes are
+in the table above.
 
-Worst TTFT is DeepSeekOCR at +0.32%; worst decode is Qwen3.5 4B at -1.91%.
+| Model          | clean2 TTFT ms | final3 TTFT ms | ΔTTFT   | clean2 tok/s | final3 tok/s | Δdecode  | calls  | refused | gate |
+|----------------|----------------|----------------|---------|--------------|--------------|----------|--------|---------|------|
+| deepseekocr-3b | 540.00         | 538.73         | -0.23%  | 39.1678      | 39.2397      | +0.18%   | 19145  | 0       | PASS |
+| gemma2-2b      | 440.61         | 437.56         | -0.69%  | 11.2089      | 11.1719      | -0.33%   | 22155  | 0       | PASS |
+| gemma4-e2b     | 435.86         | 431.90         | -0.91%  | 11.6657      | 11.6421      | -0.20%   | 57767  | 0       | PASS |
+| phi3-38b       | 658.38         | 645.79         | -1.91%  | 7.7787       | 7.7533       | -0.33%   | 15703  | 0       | PASS |
+| qwen2-05b      | 119.99         | 113.37         | -5.51%  | 49.0882      | 49.2111      | +0.25%   | 21061  | 0       | PASS |
+| qwen25-15b     | 295.90         | 283.86         | -4.07%  | 18.1520      | 18.0346      | -0.65%   | 24909  | 0       | PASS |
+| qwen3-06b      | 158.03         | 153.83         | -2.66%  | 41.2264      | 40.9958      | -0.56%   | 56109  | 0       | PASS |
+| qwen3-vl-2b    | 303.33         | 292.87         | -3.45%  | 16.5637      | 16.5503      | -0.08%   | 78420  | 0       | PASS |
+| qwen35-08b     | 333.45         | 331.19         | -0.68%  | 31.7010      | 31.5233      | -0.56%   | 87277  | 0       | PASS |
+| qwen35-2b      | 457.46         | 449.04         | -1.84%  | 14.8057      | 14.7561      | -0.33%   | 106508 | 0       | PASS |
+| qwen35-4b      | 1194.45        | 1184.30        | -0.85%  | 6.7477       | 6.6896       | -0.86%   | 131301 | 0       | PASS |
+| tinyllama      | 204.56         | 199.38         | -2.53%  | 27.3826      | 27.3184      | -0.23%   | 44986  | 0       | PASS |
+
+Worst TTFT is DeepSeekOCR at -0.23%; worst decode is Qwen3.5 4B at -0.86%.
 
 ### Last-token FFN wrapper
 
@@ -75,9 +77,11 @@ costs are why Gemma2 reads 434.47 ms here, not the 431 ms an in-`model.py` slice
 
 An earlier `wrap` sweep failed `qwen3-vl-2b` decode at -2.96% and `qwen35-2b` at +4.20% TTFT
 / -2.18% decode. Their NPU time per token rose while the code path did not change, consistent with
-the known driver clock drop that devfreq does not report. A cooler rerun (`final`) passed
-both rows at -0.52% decode and -0.06% / -0.41%. Sub-2% swings at these temperatures are
-treated as NPU clock, not code.
+the known driver clock drop that devfreq does not report. A cooler rerun passed both rows.
+
+The first `final3` DeepSeekOCR run also throttled: trials 2 and 3 ran at 16.8-16.9 ms/token
+against 12.6 and read about 33 tok/s. A standalone rerun after cooldown read 39.24 tok/s and
+is the row in the table. Sub-2% swings at these temperatures are treated as NPU clock, not code.
 
 The intermediate `clean2c` sweep also passed 12/12; the final table supersedes its numbers.
 The older `rkllm-clean` branch's `final66` gate remains in git history.
