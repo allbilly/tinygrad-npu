@@ -41,10 +41,13 @@ for name in args.models or models:
   if not all(t["prefill"] and t["decode_per_token"] for t in row["npu_submits"]): failures.append("submits")
   source = row["source_before"]
   if source["tracked_diff_sha256"] != digest: failures.append("source")
-  # The row may predate a docs-only commit; the code under test must be identical.
-  if source["head"] != head and subprocess.run(
-        ["git", "diff", "--quiet", source["head"], head, "--", "tinygrad", "extra/rockchip"]).returncode:
-    failures.append("source")
+  # The row may predate later commits. Only imported paths matter: a change under
+  # tinygrad or extra/rockchip invalidates it, except for the check_*.py gates that the
+  # benchmark never imports.
+  if source["head"] != head:
+    changed = subprocess.check_output(
+      ["git", "diff", "--name-only", source["head"], head, "--", "tinygrad", "extra/rockchip"], text=True).split()
+    if [p for p in changed if not p.startswith("extra/rockchip/check_")]: failures.append("source")
   # Renderer is tracked in this tree; an untracked copy would shadow it.
   if str(renderer) in source["untracked_sha256"]: failures.append("renderer")
   hist_ttft = 100*(row["median_ttft_ms"]/ref["median_ttft_ms"]-1)
