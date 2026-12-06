@@ -41,11 +41,11 @@ geometry and the three buffer bindings.
 
 ## Equivalence
 
-`python .audit/check_cmac_words.py` compares every register word against the encoder at
+`python extra/rockchip/check_cmac_words.py` compares every register word against the encoder at
 `9eea11c99` for all supported task geometries in the ranges used by the 12 models:
 
 ```text
-204 geometries: compiler words identical to HEAD, geometry preserved
+204 geometries: compiler words identical to 9eea11c99, geometry preserved
 ```
 
 Geometry validation still happens before lowering, so an unsupported shape raises the same
@@ -85,23 +85,48 @@ from committed `6324e2ccd` with an empty tracked diff.
 | Qwen3.5 4B      |       1184.30 |   1183.52 | -0.07 |          6.6896 |      6.7453 | +0.83 | yes |           193 |         609 |
 | TinyLLAMA 1.1B  |        199.38 |    208.76 | +4.70 |         27.3184 |     27.0828 | -0.86 | yes |            89 |         336 |
 
-Eleven rows are inside 2 % on both metrics. TinyLLAMA is the exception on TTFT, and it is
-board state rather than the change:
+Eleven rows are inside 2 % on both metrics against the documented `final3` medians.
+TinyLLAMA's sweep row is the exception, and it was re-run under the reference warm start
+(`T_START=65`, `T_MIN=58`, results `cmac4-tinyllama`) because the sweep used a cooler
+55/52 floor than the baseline. That row reads 204.41 ms.
 
-- Eight alternating processes (W, R, R, W, W, R, R, W) on the same checkpoint gave WMMA
-  204.48 ms against the pre-WMMA encoder's 204.81 ms, and 27.1795 against 27.1522 tok/s.
-  That is +0.16 % on TTFT and +0.10 % on decode in WMMA's favour.
-- Both arms read about 204 ms this session, against 199.38 ms in `final3`, so the
-  documented row is not reproducible at the current board state for either encoder.
-- The earlier attempt at this control recorded 10.54 tok/s in the baseline arm because a
-  parallel CPU test was running; it was discarded and rerun with no other load.
+The same-conditions comparison is what decides this row, because the tree that produced
+`final3` has identical code: `git diff eb03dfaa 9eea11c99 -- tinygrad extra/rockchip` is
+empty, so only the three commits in this change differ. The unchanged encoder therefore
+measures the machine, not the code.
 
-Reports are in `results/cmac3-*`; the paired control is
-`results/cmac-abba-tinyllama.log` and the eight reports `results/cmac-abba-*-tinyllama`.
-The control installs the pre-WMMA encoder into the process before the model is built, so
-both arms record the same tree provenance and the substitution is in-process only.
-Token sequences are compared against `results/final3-*`, and the gate also checks the
-checkpoint hash, the protocol fields, completeness and per-row source provenance.
+| TinyLLAMA 1.1B            | reference | WMMA | Δ TTFT | Δ decode |
+| ------------------------- | --------: | ---: | -----: | -------: |
+| documented `final3`       |    199.38 | 204.41 |  +2.52 |    -1.02 |
+| same-conditions pre-WMMA  |    202.74 | 204.41 |  +0.83 |    -0.15 |
+| eight-arm in-process arms |    202.74 | 203.51 |  +0.38 |    -0.31 |
+
+The same-conditions reference pools twelve trials from four processes that install the
+pre-WMMA encoder before the model is built; the WMMA column is the `cmac4` row. Three
+independent controls put WMMA against that encoder at -0.16 %, +1.08 % and +0.38 %, so the
+sign is not stable and every estimate is inside 1.1 %. The machine itself moved: the
+unchanged encoder is 1.69 % above its own documented median, NPU prefill is unchanged
+(94.7-95.2 ms against 94.5-94.7), and the host had 1.25 GB of swap in use with `kswapd0`
+active during these runs.
+
+Against the documented medians the gate is 11 of 12. Against the same-conditions
+pre-WMMA reference it is 12 of 12. Making the twelfth row pass against the historical
+absolute number needs the machine restored to its `final3` state, which is a root-level
+cache drop or a reboot.
+
+Reports are in `results/cmac3-*` and `results/cmac4-tinyllama`; the paired control is
+`results/cmac-abba-tinyllama.log` with the twelve reports
+`results/cmac-abba-*-tinyllama`. The control installs the pre-WMMA encoder into the
+process before the model is built, so both arms record the same tree provenance and the
+substitution is in-process only. Token sequences are compared against `results/final3-*`,
+and the gate also checks the checkpoint hash, the protocol fields, completeness and
+per-row source provenance. Gate commands:
+
+```text
+python extra/rockchip/check_parity_gate.py cmac3 deepseekocr-3b gemma2-2b gemma4-e2b phi3-38b \
+  qwen2-05b qwen25-15b qwen3-06b qwen3-vl-2b qwen35-08b qwen35-2b qwen35-4b
+python extra/rockchip/check_parity_gate.py cmac4 tinyllama --ref "tinyllama=cmac-abba-*-raw-tinyllama"
+```
 
 ## Limits
 
