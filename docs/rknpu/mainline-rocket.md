@@ -142,8 +142,20 @@ fused run has `problems=[]`.
 
 `fused_stats` from a quick run show where the remaining wall is: `sync_ns`
 1.70 s vs `submit_ns` 7.9 ms, `quantise_ns` 3.1 ms, `dequant_ns` 4.4 ms — still
-the per-submit kernel wait. That is the persistent-IOMMU patch's target, and
-loading it still needs root.
+the per-submit kernel wait. Per-call shim counters on a synthetic 896x896
+`NPULinear` give `FINI_BO` 3 us and `PREP_BO` ~0.34-0.38 ms, so the wait is job
+execution, not cache maintenance. Fused synthetic scaling:
+
+| width | fused ms/call |
+| ----- | ------------- |
+| 896   | 3.31 |
+| 1792  | 9.69 |
+| 4864  | 17.99 |
+
+The job time grows with the layer, and the vendor's 49 tok/s was measured with
+the NPU at 1 GHz; this kernel exposes no NPU devfreq, so the boot clock is the
+main remaining lever, together with the per-job kernel wait. Both need
+root/kernel work; the userspace fused-submit port is complete.
 
 ### Crash record (2026-12-07)
 

@@ -7,6 +7,13 @@
 #include <sys/ioctl.h>
 #include <time.h>
 
+unsigned long long rk_last_prep_ns, rk_last_fini_ns, rk_total_prep_ns, rk_total_fini_ns;
+
+static unsigned long long rk_now_ns(void) {
+  struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (unsigned long long)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
 struct rk_vendor_task {
   uint32_t flags, op_idx, enable_mask, int_mask, int_clear, int_status;
   uint32_t regcfg_amount, regcfg_offset;
@@ -59,7 +66,9 @@ int rk_rocket_sync(int fd, unsigned handle, int flags, unsigned long size) {
   (void)size;
   if (flags & 1) {  // RKNPU_MEM_SYNC_TO_DEVICE -> FINI_BO
     struct rk_rocket_fini fini = { .handle = handle, .reserved = 0 };
+    unsigned long long t0 = rk_now_ns();
     int rc = ioctl(fd, RK_FINI, &fini);
+    rk_last_fini_ns = rk_now_ns() - t0; rk_total_fini_ns += rk_last_fini_ns;
     return rc < 0 ? -errno : 0;
   }
   struct timespec ts;
@@ -67,6 +76,8 @@ int rk_rocket_sync(int fd, unsigned handle, int flags, unsigned long size) {
   int64_t now = (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
   struct rk_rocket_prep prep = { .handle = handle, .reserved = 0, .timeout_ns = now + 2000000000LL };
   // PREP_BO returns the remaining timeout (positive) on success; only a negative rc is an error.
+  unsigned long long t0 = rk_now_ns();
   int rc = ioctl(fd, RK_PREP, &prep);
+  rk_last_prep_ns = rk_now_ns() - t0; rk_total_prep_ns += rk_last_prep_ns;
   return rc < 0 ? -errno : 0;
 }
