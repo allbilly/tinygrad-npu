@@ -92,7 +92,7 @@ TinyLLAMA's sweep row is the exception, and it was re-run under the reference wa
 
 The same-conditions comparison is what decides this row, because the tree that produced
 `final3` has identical code: `git diff eb03dfaa 9eea11c99 -- tinygrad extra/rockchip` is
-empty, so only the three commits in this change differ. The unchanged encoder therefore
+empty, so only the commits in this change differ. The unchanged encoder therefore
 measures the machine, not the code.
 
 | TinyLLAMA 1.1B            | reference | WMMA | Δ TTFT | Δ decode |
