@@ -256,7 +256,7 @@ Patched `rocket.ko` is preserved outside `/tmp`:
 
 - source tree: `~/linux-6.18.24` (vanilla v6.18.24 + patches, built)
 - module: `/home/orangepi/rocket-6.18.24/rocket.ko` (also in the tree at `drivers/accel/rocket/rocket.ko`)
-- sha256: `2c9f36bd3bf6e1c7510ee447e919014cf6d99625b7aba65d264d4e59f68f5f09`
+- sha256: `c77f7cc7c5ab7b793996f2b3f9a8405884d1dd21cb0f8fab4862f858bb3267d6` (rebuilt in `~/linux-6.18.24`)
 - vermagic: `6.18.24-current-rockchip64 SMP preempt mod_unload aarch64`
 - param: `rocket_npu_clk_hz` (e.g. `600000000`; `0` = stock 200 MHz)
 
