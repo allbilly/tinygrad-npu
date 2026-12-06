@@ -114,11 +114,48 @@ blocks on its own submit without the per-job IOMMU churn and runs at a pinned
 1 GHz. Note the reports' `npu_ms_per_token` only measures the enqueue ioctl, so
 it understates device time.
 
+The latency is also **work-independent**: a microbenchmark of the full
+submit + wait round trip measures 2.14 ms for `1x96x64`, 2.12 ms for
+`1x896x896`, and 2.08 ms for `4x96x64`. NPU compute for those shapes is
+microseconds, so this is fixed per-job driver cost.
+
 A non-blocking `PREP_BO` poll was tested (`ROCKET_PREP_POLL=1`, `timeout_ns=0`
 + 20 us sleep): it measured 1.40 ms/call against 1.28 ms blocking, and decode
-moved 1.26 -> 1.24 tok/s. So the latency is inside the job (scheduler +
-per-job IOMMU attach/detach + NPU execution), not wait-queue wake-up; the
-experiment was removed.
+moved 1.26 -> 1.24 tok/s, so it is not wait-queue wake-up either; the
+experiment was removed. CPU-only decode is also not an escape hatch: the same
+local qwen2 row without `--npu` runs at 1.38 tok/s (the tinygrad CPU kernels,
+not the NPU, are slower than the vendor stack there).
+
+The fixed cost sits in the rocket kernel driver: `rocket_job_run()` calls
+`iommu_attach_group()` for **every job** and the IRQ handler calls
+`iommu_detach_group()` on completion. The vendor driver keeps its IOMMU domain
+attached and blocks on submit, which is why its per-submit cost is ~0.08 ms.
+No userspace wait strategy can remove a kernel-side attach/detach.
+
+### Kernel fix (prepared, needs root)
+
+[`patches/0001-rocket-cache-iommu-attach.patch`](patches/0001-rocket-cache-iommu-attach.patch)
+keeps `core->attached_domain` and only detaches/attaches when a job's domain
+changes; the reset path still detaches. Expected effect: removes the dominant
+per-job cost, so decode should approach the vendor-scale numbers instead of
+being capped near 127 waits x 2 ms.
+
+Apply against the matching Armbian `6.18.24-current-rockchip64` source tree:
+
+```bash
+cd <linux-source>
+patch -p1 < <this-repo>/docs/rknpu/patches/0001-rocket-cache-iommu-attach.patch
+make olddefconfig
+make -j4 M=drivers/accel/rocket modules
+sudo rmmod rocket
+sudo insmod drivers/accel/rocket/rocket.ko
+```
+
+Loading the module needs root (this account has no passwordless sudo), and the
+module must be built from the same source/config to keep the vermagic
+`6.18.24-current-rockchip64 SMP preempt mod_unload aarch64`. The patch is
+single-context oriented: it keeps one domain attached per core and switches on
+demand, which matches the single-owner NPU lock this harness uses.
 
 Levers, in order of expected gain: (1) kernel-side persistent IOMMU attachment
 or a submit out-fence so waits are not per-job, (2) batch independent matmuls
