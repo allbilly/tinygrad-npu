@@ -130,10 +130,18 @@ the whole gap. The earlier claim that a fixed 2 ms IOMMU attach explained the
   `simple_add.py` prints `SUBMIT ret=0` and `ADD ... PASS`; uptime was 2 min.
 - No crash log survived: `dmesg` returns **0 lines** for this user (restricted),
   `/sys/fs/pstore` is empty, and there is no previous-boot journal.
-- At the time: raw INT8 jobs built outside the real plan measured ~516 ms/job
-  (at the 500 ms DRM scheduler timeout), `PC_OPERATION_ENABLE=0x1d` was being
-  probed, and a fused-C submit shim was being drafted. The exact trigger is not
-  recoverable; those ad-hoc probes are suspended.
+- Last recorded commands (opencode session DB, local time):
+  - `01:07:23` `ab_int8.py`: ~200 raw INT8 jobs built outside the real plan,
+    each ~516 ms (the 500 ms DRM scheduler timeout) -> ~3.5 min of repeated
+    timeouts/resets. Prime suspect.
+  - `01:12:28` `probe_hist.py`: qwen2 quick model run (valid jobs).
+  - `01:13:27` synthetic `NPULinear` 896x896 test (valid jobs).
+  - `01:14:33` read-only `grep` of the fused source. Reboot ~01:16, so no NPU
+    command was running at the instant of the crash.
+  - The shim draft (`extra/rockchip/rocket_shim.c`, all-NUL after the crash)
+    was never executed; its tool call was not persisted.
+- `PC_OPERATION_ENABLE=0x1d` had also been probed earlier; those ad-hoc probes
+  are suspended.
 - `/tmp` (userspace clang, GGUF checkpoints, probe binaries) was wiped by the
   reboot. The four model reports under `docs/rknpu/results/` survived.
 - Next work happens at the desk: build the driver patch and port the fused
