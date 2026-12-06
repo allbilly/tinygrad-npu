@@ -39,5 +39,31 @@ table is a selection, not a complete ranking. The counts were read from the HF A
 on 2026-11-17 and are not stored in `results.jsonl`, so they cannot be re-derived
 offline — treat them as a snapshot.
 
-The 12 PASS rows are covered in `npu-gemm-baseline.md`: 11 measured there and Qwen3.5 4B
-blocked on that tree. The current branch runs all 12; see `results/style-cleanup.md`.
+The historical baseline in `npu-gemm-baseline.md` measured 11 of the 12 `PASS` rows on that
+tree and left Qwen3.5 4B blocked.
+
+## Coverage of the current branch
+
+The twelve-row gate in `results/style-cleanup.md` is not the twelve `PASS` rows above. It runs
+nine of them and three rows that failed the `native` load check:
+
+- `PASS` rows in the gate: Qwen3.5 4B, Qwen2.5 1.5B, Qwen3.5 2B, Qwen3.5 0.8B, Qwen3-VL 2B,
+  Qwen3 0.6B, Gemma2 2B, TinyLLAMA 1.1B, Qwen2 0.5B.
+- `FAIL` rows that now run here: Gemma4 E2B, Phi3 3.8B, DeepSeekOCR 3B.
+
+Nine rows are not in the gate:
+
+| rank | model           | arch      | native     | port source in the reference tree              |
+| ---: | --------------- | --------- | ---------- | ---------------------------------------------- |
+|    6 | Spark-X2.5 1.7B | spark2_5  | FAIL       | `model.py` fused qkv branch + `sliding_layers` |
+|   11 | LFM2.5-VL 450M  | lfm2      | FAIL       | `model.py` `lfm2` branch + `ShortConvBlock`    |
+|   14 | Gemma3n 2B      | gemma3n   | FAIL       | `gemma3n.py`                                   |
+|   15 | ChatGLM3 6B     | chatglm   | FAIL       | `chatglm.py`                                   |
+|   16 | TeleChat2 3B    | telechat2 | PASS       | generic transformer path                       |
+|   18 | MiniCPM4 0.5B   | minicpm   | PASS       | `model.py` generic `minicpm` path              |
+|   19 | MiniCPM3 4B     | minicpm3  | FAIL       | `model.py` `minicpm3` branches + longrope      |
+|   20 | RWKV7 1.5B      | rwkv7     | FAIL       | `rwkv.py` + `model.py` dispatch                |
+|   21 | InternLM2 1.8B  | internlm2 | PASS       | `model.py` generic `internlm2` path            |
+
+The three `PASS` rows are the first port targets; the six `FAIL` rows also need their
+reference fixes. Do not retire the reference tree until all nine run in this checkout.

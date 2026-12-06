@@ -1,7 +1,7 @@
 # NPU GEMM baseline — 11 of 12 models measured
 
 > Historical baseline from the earlier generic-GEMM tree, kept for the comparison. It is not
-> the current acceptance. A later tree runs all twelve rows; see `results/style-cleanup.md`.
+> the current acceptance. A later tree runs all twelve of these rows; see `results/style-cleanup.md`.
 > Several raw reports named below are no longer present, and these numbers were not run as a
 > strict 52–55 °C cold-start revalidation.
 

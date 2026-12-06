@@ -59,6 +59,10 @@ in the table above.
 
 Worst TTFT is DeepSeekOCR at -0.23%; worst decode is Qwen3.5 4B at -0.86%.
 
+These twelve rows are not the reference matrix's twelve `PASS` rows. Nine of the 21 rows
+remain outside this gate; the list and their reference port sources are in
+`../model-support.md`, "Coverage of the current branch".
+
 ### Last-token FFN wrapper
 
 `extra/rockchip/last_token_ffn.py` wraps the final dense block's `_feed_forward` after
@@ -166,7 +170,7 @@ does not block the acceptance run.
 | Item                          | Where                                           | Change                                                                                         |
 | ----------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `eval()` on a log line        | `extra/rockchip/compare_pool_sweep.py`          | `ast.literal_eval`                                                                             |
-| hardcoded temp-path log | `tinygrad/llm/kernels/replay_c.py`              | removed with the word-load debug logging it served                                             |
+| hardcoded temp-path log       | `tinygrad/llm/kernels/replay_c.py`              | removed with the word-load debug logging it served                                             |
 | `sys.path.insert` at import   | `extra/rockchip/kernels/cpu/ffn_pack_native.py` | removed; the import already requires `extra/rockchip` on the path, so the insert added nothing |
 
 ## Applied in this round
