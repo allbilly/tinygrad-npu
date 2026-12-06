@@ -1,38 +1,95 @@
---- a/drivers/accel/rocket/rocket_core.h	2026-12-06 22:39:38.604795957 +0800
-+++ b/drivers/accel/rocket/rocket_core.h	2026-12-06 22:39:38.670740324 +0800
-@@ -40,6 +40,7 @@
+--- a/drivers/accel/rocket/rocket_core.h	2026-12-07 00:02:05.004362883 +0800
++++ b/drivers/accel/rocket/rocket_core.h	2026-12-07 00:02:05.021719114 +0800
+@@ -27,6 +27,8 @@
+ #define rocket_core_writel(core, reg, value) \
+ 	writel(value, (core)->core_iomem + (REG_CORE_##reg) - REG_CORE_S_STATUS)
+ 
++struct rocket_iommu_domain;
++
+ struct rocket_core {
+ 	struct device *dev;
+ 	struct rocket_device *rdev;
+@@ -40,6 +42,7 @@
  	struct reset_control_bulk_data resets[2];
  
  	struct iommu_group *iommu_group;
-+	struct iommu_domain *attached_domain;
++	struct rocket_iommu_domain *attached_domain;
  
  	struct mutex job_lock;
  	struct rocket_job *in_flight_job;
---- a/drivers/accel/rocket/rocket_job.c	2026-12-06 22:39:37.728246175 +0800
-+++ b/drivers/accel/rocket/rocket_job.c	2026-12-06 22:39:38.670848823 +0800
-@@ -314,9 +314,18 @@
+--- a/drivers/accel/rocket/rocket_core.c	2026-12-07 00:02:05.006274729 +0800
++++ b/drivers/accel/rocket/rocket_core.c	2026-12-07 00:02:05.021787363 +0800
+@@ -12,6 +12,7 @@
+ #include <linux/reset.h>
+ 
+ #include "rocket_core.h"
++#include "rocket_drv.h"
+ #include "rocket_job.h"
+ 
+ int rocket_core_init(struct rocket_core *core)
+@@ -95,9 +96,20 @@
+ {
+ 	pm_runtime_dont_use_autosuspend(core->dev);
+ 	pm_runtime_disable(core->dev);
++
++	/*
++	 * Stop the scheduler before tearing down the IOMMU so an in-flight
++	 * job can no longer touch the (about to be detached) domain.
++	 */
++	rocket_job_fini(core);
++
++	if (core->attached_domain) {
++		iommu_detach_group(NULL, core->iommu_group);
++		rocket_iommu_domain_put(core->attached_domain);
++		core->attached_domain = NULL;
++	}
+ 	iommu_group_put(core->iommu_group);
+ 	core->iommu_group = NULL;
+-	rocket_job_fini(core);
+ }
+ 
+ void rocket_core_reset(struct rocket_core *core)
+--- a/drivers/accel/rocket/rocket_job.c	2026-12-07 00:02:05.001030643 +0800
++++ b/drivers/accel/rocket/rocket_job.c	2026-12-07 00:02:05.022049568 +0800
+@@ -9,6 +9,7 @@
+ #include <drm/rocket_accel.h>
+ #include <linux/interrupt.h>
+ #include <linux/iommu.h>
++#include <linux/kref.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ 
+@@ -314,9 +315,26 @@
  	if (ret < 0)
  		return fence;
  
 -	ret = iommu_attach_group(job->domain->domain, core->iommu_group);
 -	if (ret < 0)
 -		return fence;
-+	/* One attach per domain switch, not one per job: iommu_attach_group dominates the
-+	 * per-job latency on RK3588 (measured 2.1 ms work-independent). Keep the last domain
-+	 * attached for the common single-context case and only switch when it changes.
++	/*
++	 * Attach the job's IOMMU domain only when it differs from the one
++	 * already attached. Re-attaching per job toggles the rk_iommu
++	 * stall/reset handshake on an idle NPU MMU, which is slow and
++	 * noisy; keep the domain attached across jobs instead.
 +	 */
-+	if (core->attached_domain != job->domain->domain) {
-+		if (core->attached_domain)
-+			iommu_detach_group(core->attached_domain, core->iommu_group);
++	if (core->attached_domain != job->domain) {
++		if (core->attached_domain) {
++			iommu_detach_group(NULL, core->iommu_group);
++			rocket_iommu_domain_put(core->attached_domain);
++			core->attached_domain = NULL;
++		}
++
 +		ret = iommu_attach_group(job->domain->domain, core->iommu_group);
 +		if (ret < 0)
 +			return fence;
-+		core->attached_domain = job->domain->domain;
++
++		kref_get(&job->domain->kref);
++		core->attached_domain = job->domain;
 +	}
  
  	scoped_guard(mutex, &core->job_lock) {
  		core->in_flight_job = job;
-@@ -340,7 +349,6 @@
+@@ -340,7 +358,6 @@
  				return;
  			}
  
@@ -40,15 +97,28 @@
  			dma_fence_signal(core->in_flight_job->done_fence);
  			pm_runtime_put_autosuspend(core->dev);
  			core->in_flight_job = NULL;
-@@ -364,7 +372,10 @@
+@@ -364,14 +381,22 @@
  		if (core->in_flight_job)
  			pm_runtime_put_noidle(core->dev);
  
 -		iommu_detach_group(NULL, core->iommu_group);
-+		if (core->attached_domain) {
-+			iommu_detach_group(core->attached_domain, core->iommu_group);
-+			core->attached_domain = NULL;
-+		}
- 
+-
  		core->in_flight_job = NULL;
  	}
+ 
+ 	/* Proceed with reset now. */
+ 	rocket_core_reset(core);
+ 
++	/*
++	 * The reset wipes the IOMMU page-table base, so drop the attached
++	 * domain to force the next job to re-attach and reprogram it.
++	 */
++	if (core->attached_domain) {
++		iommu_detach_group(NULL, core->iommu_group);
++		rocket_iommu_domain_put(core->attached_domain);
++		core->attached_domain = NULL;
++	}
++
+ 	/* NPU has been reset, we can clear the reset pending bit. */
+ 	atomic_set(&core->reset.pending, 0);
+ 

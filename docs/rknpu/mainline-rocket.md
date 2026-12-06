@@ -134,11 +134,23 @@ No userspace wait strategy can remove a kernel-side attach/detach.
 
 ### Kernel fix (prepared, needs root)
 
-[`patches/0001-rocket-cache-iommu-attach.patch`](patches/0001-rocket-cache-iommu-attach.patch)
-keeps `core->attached_domain` and only detaches/attaches when a job's domain
-changes; the reset path still detaches. Expected effect: removes the dominant
-per-job cost, so decode should approach the vendor-scale numbers instead of
-being capped near 127 waits x 2 ms.
+This is a **backport of the upstream RFC v4 series by Midgy BALON**:
+
+- `[RFC PATCH v4 4/9] accel: rocket: Reset the NPU before detaching the IOMMU on timeout`
+- `[RFC PATCH v4 5/9] accel: rocket: Keep the IOMMU domain attached across jobs`
+
+Links: <https://lists.freedesktop.org/archives/dri-devel/2026-June/573829.html>,
+<https://lists.infradead.org/pipermail/linux-rockchip/2026-June/072162.html>.
+The series was posted for RK3568 support and **is not merged** in v6.18 or
+current master (master still attaches per job), so this is a local backport to
+the v6.18 tree: `core->attached_domain` holds the `rocket_iommu_domain` with a
+kref, the IRQ handler no longer detaches, reset quiesces the NPU first and then
+drops the domain, and `rocket_core_fini` stops the scheduler before teardown.
+
+The patch keeps `core->attached_domain` and only detaches/attaches when a job's
+domain changes. Expected effect: removes the dominant per-job cost, so decode
+should approach the vendor-scale numbers instead of being capped near
+127 waits x 2 ms.
 
 Apply against the matching Armbian `6.18.24-current-rockchip64` source tree:
 
