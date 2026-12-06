@@ -37,7 +37,7 @@ DEV=CPU ../../.venv/bin/python bench_llm.py \
   --ckpt <checkpoint.gguf> --name "<name>" --out <dir> --npu
 
 # current twelve-row gate
-T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/rockchip/pinned_12_regress.sh
+CK=<checkpoint-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/rockchip/pinned_12_regress.sh
 ```
 
 `sweep_npu.py` is the historical baseline driver and keeps its own older paths. Use the
@@ -50,7 +50,7 @@ The NPU is single-owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
 
 The gate uses one canonical root:
 
-`$CHECKPOINT_ROOT/<Model>/<file>.gguf`
+`<checkpoint-root>/<Model>/<file>.gguf`
 
 Every `report.json` records `checkpoint_sha256`; compare it before moving a checkpoint.
 
@@ -69,16 +69,16 @@ Every `report.json` records `checkpoint_sha256`; compare it before moving a chec
 | qwen35-4b      | `Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf`                      |
 | tinyllama      | `TinyLlama-1.1B/tinyllama-1.1b-chat-v1.0.Q8_0.gguf`    |
 
-`sweep_npu.py` still names older roots for three rows: the root-level
-`qwen2.5-1.5b-instruct-q8_0.gguf`, `tinyllama-1.1b-chat-v1.0.Q8_0.gguf` and
-`Qwen2-0.5B-Instruct-Q8_0.gguf`, plus `oNPU/.data/models/72717...` for Qwen3-0.6B.
+The gate script takes `CK`, the checkpoint root itself. `sweep_npu.py` takes
+`MODEL_ROOT`, the directory containing `checkpoints/`; both resolve the same canonical
+files.
 
-The root-level Qwen2.5 and TinyLlama files are byte-identical to their `checkpoints/`
+Legacy root-level Qwen2.5 and TinyLlama copies are byte-identical to their `checkpoints/`
 copies (SHA-256 `d7efb072...` and `a4c9bb1d...`). Replacing them with symlinks would free
 about 3.06 GB. The root-level `Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file
 (`a07bd33b...`, against `834f4115...`), so it is not a duplicate.
 
-Do not hand-place GGUFs in `the HuggingFace hub cache`; that tree is managed by
+Do not hand-place GGUFs in the HuggingFace hub cache; that tree is managed by
 `huggingface_hub` and can be pruned. Use `hf download --local-dir <root>` for new files.
 
 ## Timing protocol

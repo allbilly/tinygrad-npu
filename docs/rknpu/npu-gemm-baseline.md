@@ -42,7 +42,7 @@ only. RKLLM columns are the published reference rates.
 |   3 | Qwen3.5 2B     | qwen35    | `checkpoints/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf`              |        164.75 |        13.59 |
 |   4 | Qwen3.5 0.8B   | qwen35    | `checkpoints/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf`          |        217.78 |        27.05 |
 |   5 | Qwen3-VL 2B    | qwen3vl   | `checkpoints/Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf`    |        333.66 |        14.98 |
-|   6 | Qwen3 0.6B     | qwen3     | `checkpoints/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf`  |        642.93 |        32.91 |
+|   6 | Qwen3 0.6B     | qwen3     | `checkpoints/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf`              |        642.93 |        32.91 |
 |   7 | Gemma2 2B      | gemma2    | `checkpoints/Gemma2-2B/gemma-2-2b-it-Q8_0.gguf`            |        213.90 |        10.37 |
 |   8 | TinyLLAMA 1.1B | llama     | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf`                       |        524.74 |        24.43 |
 |   9 | TeleChat2 3B   | telechat2 | `checkpoints/TeleChat2-3B/TeleChat2-3B-f16.gguf`           |        206.96 |        10.18 |
@@ -50,9 +50,9 @@ only. RKLLM columns are the published reference rates.
 |  11 | MiniCPM4 0.5B  | minicpm   | `checkpoints/MiniCPM4-0.5B/MiniCPM4-0.5B.Q8_0.gguf`        |        946.12 |        45.34 |
 |  12 | InternLM2 1.8B | internlm2 | `checkpoints/InternLM2-1.8B/internlm2-chat-1_8b.Q8_0.gguf` |        336.72 |        15.45 |
 
-Checkpoint root for this historical table: `$MODEL_ROOT/`,
-except Qwen3 0.6B at `$REFERENCE_ROOT/.data/models/`. The current gate's canonical
-paths are in `README.md`, "Model files".
+Checkpoint root for this historical table: a model root containing `checkpoints/`.
+The current gate takes `CK=<checkpoint-root>`; its canonical paths are in `README.md`,
+"Model files".
 
 ## Results
 
@@ -85,7 +85,7 @@ sampling and the KV cache. Against a 0.044 ms median raw submit (5 trials,
 Three caveats. The probe was M=64, N=64, K=896 with zero-filled operands and
 `cores=1` — a submit-cost floor, not the M=1 decode shape; a retained
 real-workload artifact measures **0.1105 ms** for a `[1,896,896]` INT8 GEMM
-(`the reference archive's docs/benchmark-natural896-wide-golden-probe-v1.json`), 2.5x higher. Its
+(the reference archive's `docs/benchmark-natural896-wide-golden-probe-v1.json`), 2.5x higher. Its
 only record is the session transcript (`ses_e2ecd054effeSPzmuGpHUtCi2X`,
 `msg_1e8ae6b2f0013Vs79ug20M7YbW`), not a results file. And the RKLLM columns are
 whole-model INT8 at maximum clocks while this baseline is FP16 linears-only at
@@ -128,7 +128,7 @@ Packed sizes are the 2-D weights at 2 bytes, plus a packed copy of `token_embd`
 when the head is tied — which it is for Qwen3.5 4B, Qwen3.5 2B and Gemma2. The
 single-domain boundary sits between 3.76 GB and 5.23 GB. The ~4 GB per-domain
 window is independently supported by the reference's git-tracked allocation
-inventory (`the reference archive's docs/benchmark-w8a8-allocation-context-v3.json`, commit
+inventory (the reference archive's `docs/benchmark-w8a8-allocation-context-v3.json`, commit
 `cf07c7c`), which records `span_bytes: 4293414912` — 4.29 GB of tracked DMA
 ranges — and an errno-14 refusal of a 20 MB buffer while 5 GiB was free.
 
@@ -137,7 +137,7 @@ ranges — and an errno-14 refusal of a 20 MB buffer while 5 GiB was free.
 The RSS figures come from the kernel ring buffer, captured to
 `results/oom-stack.log` before the 19:54 reboot that would have lost them. A 30 s
 dmesg snapshot now persists to `/var/log.hdd/dmesg-crash.log` (host setup:
-`the local scripts/setup-crash-log.sh`), because `/var/log` is `/dev/zram1` and the
+the local setup script), because `/var/log` is `/dev/zram1` and the
 journal dies with the machine.
 
 | attempt                | outcome                                    | evidence                          |

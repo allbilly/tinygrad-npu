@@ -14,7 +14,7 @@
 harnesses and the recorded result captures stay on `rkllm`. The code is 44 files
 (+13,662 / -139) against `3eaa9e716`.
 
-One sweep of all twelve rows (`PREFIX=clean2`, `extra/rockchip/pinned_12_regress.sh`) reports
+One sweep of all twelve rows (`CK=<checkpoint-root> PREFIX=clean2`, `extra/rockchip/pinned_12_regress.sh`) reports
 **12/12 ahead of RKLLM on both metrics and 12/12 ahead of oNPU on both**. Protocol is the
 sweep's: `--npu --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to 78`.
 DeepSeekOCR runs the same protocol with `--gen 64`.
@@ -69,7 +69,7 @@ in memory, with no `.so`. `rockchip_idle` and the shared-library builds in `moe_
 ## Reproduce
 
 ```
-PREFIX=clean2 extra/rockchip/pinned_12_regress.sh
+CK=<checkpoint-root> PREFIX=clean2 extra/rockchip/pinned_12_regress.sh
 .venv/bin/python extra/rockchip/pinned_table.py --fresh --prefix clean2
 ```
 
