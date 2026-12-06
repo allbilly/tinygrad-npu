@@ -250,6 +250,35 @@ clock (now fixed), the per-submit wait, and the ~1.5 ms host per-call cost. The
 fused submit port is already in; batched submit (`086`) is the next kernel
 lever but needs its uAPI and a userspace flag.
 
+#### Built module (2026-12-07)
+
+Patched `rocket.ko` is preserved outside `/tmp`:
+
+- path: `/home/orangepi/rocket-6.18.24/rocket.ko`
+- sha256: `2c9f36bd3bf6e1c7510ee447e919014cf6d99625b7aba65d264d4e59f68f5f09`
+- vermagic: `6.18.24-current-rockchip64 SMP preempt mod_unload aarch64`
+- param: `rocket_npu_clk_hz` (e.g. `600000000`; `0` = stock 200 MHz)
+
+Built from vanilla stable `v6.18.24` + `/boot/config-6.18.24-current-rockchip64`
+with `CONFIG_LOCALVERSION="-current-rockchip64"`, then 081 (clock), 089
+(clocks-by-name) and the 6.18 IOMMU backport. `KBUILD_MODPOST_WARN=1` was
+needed because no full-kernel `Module.symvers` exists; with `CONFIG_MODVERSIONS`
+and module signing both off, the symbols resolve at load time.
+
+Load (root, idle first; never pin `power/control`):
+
+```bash
+sudo rmmod rocket
+sudo insmod /home/orangepi/rocket-6.18.24/rocket.ko rocket_npu_clk_hz=600000000
+lsmod | grep rocket
+```
+
+Expected: NPU compute clock 600 MHz under load (parks at 200 MHz idle), plus the
+IOMMU keep-attach. Then rerun the local qwen2 row and compare against the fused
+5.399 tok/s. If the module refuses to load (e.g. the board's Armbian build has
+different driver internals), rebuild from the Armbian source tree instead; the
+vermagic is already correct, and there are no symbol CRCs.
+
 ## Driver differences (from `~/rk3588/README.md`)
 
 | Aspect        | rknpu (vendor)                          | rocket (upstream 6.18)                    |
