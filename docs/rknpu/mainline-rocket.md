@@ -269,20 +269,34 @@ CK=<downloads-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final \
   extra/rockchip/pinned_12_regress.sh
 ```
 
-## Blockers for the 12-model run on this host
+## Post-reboot state and re-provisioning
 
-1. Checkpoints absent: `~/.cache/tinygrad/downloads` does not exist; the 12
-   GGUF files are not on disk.
-2. Disk: 29 GB total, 27 GB used, 2.3 GB free — not enough for the 12
-   checkpoints (several GB each).
-3. No CPU compiler: `clang`, `llc`, `tcc` are absent and `sudo` needs a
-   password, so `bench_llm.py`'s `DEV=CPU` host graph cannot compile. The
-   `~/rk3588/.venv` is also broken (no NumPy/torch) and points `tinygrad` at
-   this checkout.
+The 2026-12-07 reboot wiped `/tmp`, so the userspace clang tree, the GGUF
+checkpoints and the probe binaries are gone. The four model reports under
+`docs/rknpu/results/rocket-*` survived. Disk is 12 GB free of 29 GB — enough
+for a local row or two, not the full ~25 GB set.
 
-The NPU GEMM path itself is ready: once the checkpoints are present and a CPU
-compiler is available, `bench_llm.py --npu` uses this ported transport with no
-further NPU changes.
+Re-provision without root:
+
+```bash
+# userspace clang-18
+mkdir -p /tmp/opencode/clang && cd /tmp/opencode/clang
+apt-get download clang-18 libclang-cpp18 libllvm18 libclang-common-18-dev \
+  libclang1-18 llvm-18-linker-tools
+for d in *.deb; do dpkg-deb -x "$d" root; done
+ln -sf clang-18 root/usr/bin/clang
+export PATH=/tmp/opencode/clang/root/usr/bin:$PATH
+export LD_LIBRARY_PATH=/tmp/opencode/clang/root/usr/lib/aarch64-linux-gnu
+
+# the local qwen2 row (507 MB)
+mkdir -p /tmp/opencode/models/qwen2-05b
+curl -L --fail -o /tmp/opencode/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf \
+  https://huggingface.co/Qwen/Qwen2-0.5B-Instruct-GGUF/resolve/main/qwen2-0_5b-instruct-q8_0.gguf
+```
+
+Then `simple_add.py` and `smoke_matmul.py` must pass before any timed run. The
+remaining 8 checkpoints still need more disk and are out of scope for the
+local-first work.
 
 ## Plan to run the 12 models on the rocket driver
 
@@ -303,17 +317,17 @@ plan below is ordered by dependency.
 | Model rows on rocket (4/12) | done | qwen2-05b, qwen3-06b, qwen35-08b, tinyllama; full 3+3, `problems=[]` |
 | 10x gap isolated | done | host-side per-Linear work; raw path 5.96 ms vs fused vendor 0.2 ms |
 | Driver/fused fix | pending | needs root for the module; fused submit port at the desk |
-| Models, storage, CPU compiler | partly unblocked | userspace clang 18 + Qwen2 0.5B Q8_0 installed without root; 11 rows need more disk |
+| Models, storage, CPU compiler | re-provision | `/tmp` wiped by the reboot; clang-18 debs + qwen2 GGUF restore from the commands above; other rows need disk |
 
 ### Phase 0 — host prerequisites
 
 1. **Storage.** The 12 Q8_0 GGUFs are ~25 GB in total (qwen35-4b alone is
    ~4.3 GB), and packed fp16 NPU weights are ~2 bytes/parameter, so the 4B row
-   stages ~9.8 GiB. The eMMC has 2.3 GB free; attach a USB/NVMe disk and point
-   `CK` at it.
+   stages ~9.8 GiB. The eMMC has 12 GB free after the cleanup; local rows fit,
+   the full set needs a USB/NVMe disk via `CK`.
 2. **CPU compiler + venv.** `bench_llm.py` runs the host graph with
-   `DEV=CPU`; that needs clang/LLVM. Restore a venv with NumPy and clang (root
-   install or a prebuilt venv). `~/rk3588/.venv` is broken.
+   `DEV=CPU`; that needs clang/LLVM. The userspace clang-18 debs above restore
+   it without root. `~/rk3588/.venv` is broken.
 3. **Health.** `python3 ~/rk3588/examples/kernel_6_18/simple_add.py` and
    `python3 extra/rockchip/smoke_matmul.py` must pass before timing.
 
