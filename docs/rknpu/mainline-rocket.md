@@ -1,0 +1,316 @@
+# Mainline rocket driver port (kernel 6.18)
+
+This is the record of moving this checkout's NPU GEMM path from the vendor
+`rknpu` DRM driver (`/dev/dri/card1`) to the upstream Linux 6.18 `rocket`
+driver (`/dev/accel/accel0`). The register programming is unchanged; only the
+userspace transport changed.
+
+Branch: `rkllm-clean2-mainline` (from `rkllm-clean2`). The port is an
+uncommitted working-tree diff in:
+
+- `tinygrad/runtime/autogen/rockchip.py`
+- `tinygrad/runtime/ops_rockchip.py`
+
+## Why the whole mainline branch was not merged
+
+`rockchip-mainline-6.18` already drives the rocket UAPI, but its renderer is
+built for an older tinygrad with vector dtypes: `DType.scalar()`, `DType.vec()`
+and `Ops.VECTORIZE` (195 `.scalar()` calls in its renderer). This checkout's
+tinygrad has none of those (`DType` has no `scalar`/`vec`; `Ops` has no
+`VECTORIZE`), so its renderer cannot run here. The model path in this checkout
+emits explicit `SOURCE`/`BINARY` matmul programs (`extra/rockchip/npu_linear.py`)
+and only needs the driver transport ported.
+
+## What changed
+
+| Area          | Vendor path before                                  | Rocket path now                                                   |
+| ------------- | --------------------------------------------------- | ----------------------------------------------------------------- |
+| Device        | `/dev/dri/card1`, `DRM_IOCTL_RKNPU_*`               | `/dev/accel/accel*` (first openable), `DRM_IOCTL_ROCKET_*`         |
+| Allocation    | `RKNPU_MEM_CREATE` + `RKNPU_MEM_MAP`                 | `ROCKET_CREATE_BO` + `mmap(meta.offset)`                          |
+| Cache sync    | `RKNPU_MEM_SYNC` with offset/size                    | `FINI_BO` before device reads, `PREP_BO` before CPU reads         |
+| Submit        | `RKNPU_SUBMIT` with `task_obj_addr`, `subcore_task`  | `drm_rocket_submit` job with `in_bos`/`out_bos` handle lists       |
+| Reset         | `RKNPU_ACT_RESET`                                    | none; rocket has no reset UAPI                                    |
+| Domains       | `iommu_domain_id` per allocation                     | one address space per DRM file; domain id kept for bookkeeping    |
+| Host compile  | clang for the finite-weight check                    | NumPy scan of the mapped BO (no clang on this board)              |
+| Device registry| no renderer class                                   | stub `RockchipRenderer` (programs ship SOURCE/BINARY)             |
+
+Rocket submission detail: the kernel writes the PC base and
+`REGISTER_AMOUNTS=((regcmd_count+1)/2-1)` itself, then enables the units. The
+command stream must therefore carry the full PC tail **inside** `regcfg_amount`.
+
+## Crash root cause (two board reboots)
+
+The first port kept the vendor PC-chain encoding. Rocket executes it literally,
+and the vendor tail is not valid for it. Fixed by matching the working
+`~/rk3588/experimental/kernel_6_18/gemm.py`:
+
+1. `regcfg_amount` must include the 4-qword tail (`len(body)+4`), not just the
+   body. This is step 7 of the port recipe in
+   `~/rk3588/examples/kernel_6_18/README.md`; without it `OPERATION_ENABLE` is
+   never fetched and the job does nothing.
+2. The last-task tail must not emit `_cmd(1, 0)`; use PC base/amount `0`.
+3. `PC_OPERATION_ENABLE` is `0xd` (`(6<<1)|1`, CNA/CORE/DPU) for the matmul
+   path. `0x18` is the DPU-only gate used by `simple_add.py`; it hangs this
+   path.
+4. `PC_REGISTER_AMOUNTS` for a chained tail stays `ceil_div(next_len, 2) + 1`.
+
+The rocket driver has a hard 500 ms DRM-scheduler timeout. A hung job is reset,
+and the mainline 6.18 driver has a known NULL-deref on a failed submit cleanup
+(see `~/rk3588/ref/librocket/kernel-patches/`), which is why a bad stream is a
+reboot instead of an error.
+
+## Verification on this host
+
+Host: Orange Pi 5, kernel `6.18.24-current-rockchip64`, `/dev/accel/accel0`.
+
+| Test                                                          | Result                                          |
+| ------------------------------------------------------------- | ----------------------------------------------- |
+| `~/rk3588/examples/kernel_6_18/simple_add.py` (health)         | `SUBMIT ret=0`, `ADD ... PASS`                  |
+| `rockchip-mainline-6.18` worktree direct add/matmul            | `add/matmul8/matmul4x64x32` `max_err=0.00000`   |
+| `extra/rockchip/smoke_matmul.py` (64x64x64, direct runtime)    | `max_abs_err=0.0000 rel=0.00000`                |
+| `npu_linear._matmul` model path, 3-core chains                 | `4x96x64`, `1x256x768`, `2x96x96` all `rel=0.00000` |
+
+Commands:
+
+```bash
+cd /home/orangepi/tinygrad
+python3 extra/rockchip/smoke_matmul.py
+python3 ~/rk3588/examples/kernel_6_18/simple_add.py
+```
+
+## First model row on the rocket driver
+
+Two rows ran the full 3-warmup + 3-trial protocol through
+`bench_replay_c.py --npu`:
+
+| model | TTFT ms (trials) | median | decode tok/s (trials) | median | prefill submits/tasks | decode submits/tasks |
+| ----- | ---------------- | ------ | --------------------- | ------ | --------------------- | -------------------- |
+| qwen2-05b | 857.59 / 690.70 / 699.69 | **699.69** | 4.3601 / 4.2560 / 4.3612 | **4.3601** | 150 / 450 | 127 / 381 |
+| qwen3-06b | 672.91 / 675.18 / 676.19 | **675.18** | 3.8747 / 3.7046 / 3.8476 | **3.8476** | 146 / 438 | 119 / 357 |
+
+- NPU active on both: 5.0-5.6 ms NPU per decode token, 471.1 / 568.4 MiB
+  packed weights, 97 / 113 linears.
+- All three trials produced **identical greedy token ids** on both rows;
+  `problems=[]`; reports are in `docs/rknpu/results/rocket-qwen2-05b` and
+  `rocket-qwen3-06b`.
+- The run needs `ONPU_FUSED_CALL=0`: the fused INT8 C wrapper issues the vendor
+  ioctl itself and is not ported to rocket. With it off, `NPULinear` uses the
+  raw `packed_matmul_int8` path (row-split at m=64 for k>2048) and the stock
+  logits+argmax path (`HEAD_FUSED_ARGMAX` follows `FUSED_CALL`).
+- `replay_c` reports `Unsupported: device ROCKCHIP` for the NPU kernels and only
+  replays CPU kernels; that is expected and keeps correctness intact.
+
+Reproduce:
+
+```bash
+export PATH=/tmp/opencode/clang/root/usr/bin:$PATH
+export LD_LIBRARY_PATH=/tmp/opencode/clang/root/usr/lib/aarch64-linux-gnu
+cd extra/rockchip
+DEV=CPU ONPU_FUSED_CALL=0 python3 -u bench_replay_c.py \
+  --ckpt /tmp/opencode/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf \
+  --name qwen2-05b --out /tmp/opencode/results/qwen2-05b-full2 --npu \
+  --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3
+```
+
+The numbers are **not comparable** to the vendor/RKLLM columns: the mainline
+kernel exposes no NPU devfreq to pin the clock, the fused INT8 path is off, and
+the NPU kernels are not C-replayed. This row is correctness/fit evidence.
+
+## Driver differences (from `~/rk3588/README.md`)
+
+| Aspect        | rknpu (vendor)                          | rocket (upstream 6.18)                    |
+| ------------- | --------------------------------------- | ----------------------------------------- |
+| IOCTL prefix  | `DRM_IOCTL_RKNPU_*`                     | `DRM_IOCTL_ROCKET_*`                      |
+| Memory alloc  | `MEM_CREATE` -> DMA addr + GEM handle   | `CREATE_BO` -> GEM handle + mmap offset   |
+| Submit model  | packed task buffer, user builds address | job arrays, structured job descriptors    |
+| Cache sync    | `MEM_SYNC`                              | `PREP_BO` / `FINI_BO`                     |
+| Fence         | `fence_fd = -1` (none)                  | `dma_fence` + `sync_file` (ignored here)  |
+| Multi-core    | core mask + `subcore_task`              | `drm_sched` per-core entities             |
+| Timeout       | userspace retry loop (best effort)      | DRM scheduler, hard 500 ms, reset         |
+| Build mode    | builtin in the vendor kernel            | module, can `rmmod` after a hang          |
+
+Register-level programming (NC1HWC2, weight packing, CNA/CORE/DPU setup) is
+identical across both drivers.
+
+## Address space and the model-size budget
+
+The vendor driver gives each `RKNPU_MEM_CREATE` an `iommu_domain_id`; this
+checkout's `extra/rockchip/npu_linear.py` uses up to 16 domains and packs
+weights at a 3 GiB `DOMAIN_BUDGET` per domain because the driver's aperture is
+4 GiB. The rocket driver instead keeps **one IOMMU domain per DRM file** and
+sizes its `drm_mm` allocator from the IOMMU domain geometry
+(`rocket_drv.c: drm_mm_init(..., aperture_start, aperture_end)`).
+
+Consequences for this port:
+
+- `ROCKCHIP:n` device names still work: all domains share the one rocket fd and
+  address space, and the allocator stores the requested id in
+  `meta.iommu_domain_id` so `check_domain` keeps passing.
+- The 3 GiB `DOMAIN_BUDGET` is now only a bookkeeping heuristic. Whether a large
+  model fits depends on the single rocket aperture, not on 16 separate windows.
+- The task and command BOs are tiny and low (`0x0..0x9000` in the smoke test),
+  so the 32-bit `regcmd` field is safe here.
+
+## Reference map across the `~` trees
+
+The three `~` trees are:
+
+- `~/rk3588` — NPU reverse engineering, the vendor driver source, and the
+  mainline-rocket example ports (the working `gemm.py` lives here).
+- `~/rockchip-npu-notes` — hardware reference plus the FOSS `rocket-userspace` /
+  `ggml-rocket` stack guide and an 11-model llama.cpp benchmark table.
+- `~/rk3588gpu` — Mali/Panthor GPU bring-up, unrelated to the NPU port.
+
+| Path                                                    | What it gives                                                       |
+| ------------------------------------------------------- | ------------------------------------------------------------------- |
+| `~/rk3588/README.md` §"RKNPU vs rocket mainline driver"  | The driver comparison table and migration options                   |
+| `~/rk3588/examples/kernel_6_18/README.md`                | 8-step port recipe; step 7 is the `regcfg_amount`/PC-tail rule       |
+| `~/rk3588/examples/kernel_6_18/simple_add.py`            | Known-good rocket submit; NPU health check                          |
+| `~/rk3588/experimental/kernel_6_18/gemm.py`              | Working rocket matmul: tail, `regcfg_amount`, packing               |
+| `~/rk3588/experimental/kernel_6_18/problem.md`           | Port log for the 6.18 examples, including PREP_BO timeout semantics |
+| `~/rk3588/ref/librocket/README.md`                       | Userspace library; REQUIRED kernel patch for the NULL deref         |
+| `~/rk3588/ref/librocket/kernel-patches/README.md`        | Crash signature and patch application steps                         |
+| `~/rk3588/ref/rknpu_driver/`                             | Vendor driver source (`rknpu_job.c`, `rknpu_iommu.c`); extracted from airockchip/rknn-llm v1.1.0 |
+| Linux v6.18 `drivers/accel/rocket/rocket_{job,gem,drv}.c` | Canonical rocket submit, GEM sync, and IOVA aperture behavior      |
+| `~/rockchip-npu-notes/guide/README.md`                   | FOSS stack map: rocket-userspace, ggml-rocket, tflite-rocket        |
+| `~/rockchip-npu-notes/perf/benchmarks.md`                | 11-model prefill/decode table at 600 MHz (different model set)      |
+| `~/rockchip-npu-notes/MODEL-NOTES.md`, `TUNING.md`       | Per-model behavior and `ROCKET_*` tuning flags                      |
+| `~/rk3588gpu/`                                           | Mali/Panthor GPU bring-up; unrelated to the NPU port                |
+
+Note: `~/rockchip-npu-notes/perf/benchmarks.md` benchmarks a different model
+set (SmolVLM2, Llama-3.2-3B, Ministral, Phi-4, Qwen3.5-9B, ...) through
+llama.cpp/ggml-rocket, not this checkout's 12 tinygrad models.
+
+Also not available here: the notes guide's component repositories
+(`rocket-userspace`, `ggml-rocket`, `tflite-rocket`, `patches`) are not checked
+out in `~`, and `~/rk3588/ref/rknn-llm` and `~/rk3588/ref/rknn-toolkit2` are
+empty directories (submodules not initialised).
+
+## This checkout's 12 models
+
+From `extra/rockchip/pinned_table.py`:
+
+`qwen35-4b`, `qwen35-08b`, `qwen35-2b`, `qwen25-15b`, `gemma2-2b`, `phi3-38b`,
+`qwen3-vl-2b`, `qwen3-06b`, `qwen2-05b`, `tinyllama`, `gemma4-e2b`,
+`deepseekocr-3b`.
+
+The gate command is:
+
+```bash
+CK=<downloads-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final \
+  extra/rockchip/pinned_12_regress.sh
+```
+
+## Blockers for the 12-model run on this host
+
+1. Checkpoints absent: `~/.cache/tinygrad/downloads` does not exist; the 12
+   GGUF files are not on disk.
+2. Disk: 29 GB total, 27 GB used, 2.3 GB free — not enough for the 12
+   checkpoints (several GB each).
+3. No CPU compiler: `clang`, `llc`, `tcc` are absent and `sudo` needs a
+   password, so `bench_llm.py`'s `DEV=CPU` host graph cannot compile. The
+   `~/rk3588/.venv` is also broken (no NumPy/torch) and points `tinygrad` at
+   this checkout.
+
+The NPU GEMM path itself is ready: once the checkpoints are present and a CPU
+compiler is available, `bench_llm.py --npu` uses this ported transport with no
+further NPU changes.
+
+## Plan to run the 12 models on the rocket driver
+
+Current state: the GEMM transport works (smoke + synthetic linear shapes) and
+Phase 1/2 are implemented; the gate now reaches the missing checkpoints. The
+plan below is ordered by dependency.
+
+### Implementation status
+
+| Item | State | Evidence |
+| ---- | ----- | -------- |
+| Per-domain rocket fd (one 4 GiB IOMMU domain each) | done | `ROCKCHIP` and `ROCKCHIP:1` matmuls both `rel=0.00000`; counters aggregate `0 -> 1 -> 3` |
+| Aperture guard (4 GiB minus 64 MiB reserve) | done | forced budget of 8 KiB makes a 16 KiB alloc raise `MemoryError` |
+| Timeout/error mapping (500 ms scheduler, `PREP_BO`) | done | `TimeoutError` with geometry; domain poisoned |
+| Shared counters across domains | done | `Device["ROCKCHIP"].submit_count` includes domain 1 |
+| Rocket-aware preflight | done | `preflight_rk3588.sh` prints `GO` on `/dev/accel/accel0` |
+| Rocket-aware 12-row gate | done | `pinned_12_regress.sh` passes clocks/preflight, stops at `MISSING CHECKPOINT` |
+| Model rows on rocket (2/12) | done | `qwen2-05b` 699.69 ms / 4.3601 tok/s; `qwen3-06b` 675.18 ms / 3.8476 tok/s; `problems=[]` |
+| Models, storage, CPU compiler | partly unblocked | userspace clang 18 + Qwen2 0.5B Q8_0 installed without root; 11 rows need more disk |
+
+### Phase 0 — host prerequisites
+
+1. **Storage.** The 12 Q8_0 GGUFs are ~25 GB in total (qwen35-4b alone is
+   ~4.3 GB), and packed fp16 NPU weights are ~2 bytes/parameter, so the 4B row
+   stages ~9.8 GiB. The eMMC has 2.3 GB free; attach a USB/NVMe disk and point
+   `CK` at it.
+2. **CPU compiler + venv.** `bench_llm.py` runs the host graph with
+   `DEV=CPU`; that needs clang/LLVM. Restore a venv with NumPy and clang (root
+   install or a prebuilt venv). `~/rk3588/.venv` is broken.
+3. **Health.** `python3 ~/rk3588/examples/kernel_6_18/simple_add.py` and
+   `python3 extra/rockchip/smoke_matmul.py` must pass before timing.
+
+### Phase 1 — backend changes (rocket semantics)
+
+1. **One rocket fd per domain.** Each DRM file gets its own rocket IOMMU
+   domain, and the rk3588 IOMMU geometry is `aperture_end = DMA_BIT_MASK(32)`
+   (4 GiB, `drivers/iommu/rockchip-iommu.c`). The vendor backend spreads packed
+   weights over `ROCKCHIP:0..15` domains; the current port shares one fd, so all
+   weights would share one 4 GiB window and the 4B row cannot fit. Change
+   `_hardware()` to be cached per `domain:int`, open a separate
+   `/dev/accel/accel*` fd per `RockchipDevice:n`, and keep the submit lock
+   process-wide.
+2. **Shared counters.** `bench_llm.py` reads `Device["ROCKCHIP"].submit_count`
+   / `task_count` / `submit_seconds`. With per-domain fds these counters must
+   still aggregate across domains (as the vendor singleton did), otherwise NPU
+   time is under-reported.
+3. **4 GiB budget.** Keep `npu_linear._Domains` but validate each domain's
+   command/task/activation/scratch bytes against the 4 GiB aperture, not just
+   the 3 GiB weight budget. Add an early `MemoryError` naming the row when a
+   layer cannot fit.
+4. **500 ms timeout.** The rocket DRM scheduler kills any job over 500 ms and
+   resets the NPU. Bound each submit (N/K tiles and row tiles) to a safe
+   fraction of that; on `TimeoutError`, poison the domain and stop that row
+   instead of retrying into a reset storm.
+5. **Sync/error handling.** `PREP_BO` is the wait point; treat `ETIMEDOUT` /
+   `EBUSY` as a failed job, never close an fd with a job in flight.
+
+### Phase 2 — scripts
+
+1. `extra/rockchip/preflight_rk3588.sh`: accept `/dev/accel/accel0` (vendor
+   `card1` is absent); replace the `RKNPU: soft reset` counter with rocket
+   timeout/error checks; the NPU devfreq node (`fdab0000.npu`) does not exist
+   on this kernel (only `fb000000.gpu`), so make the clock line informational
+   or use `clk_summary` when run as root.
+2. `extra/rockchip/pinned_12_regress.sh`: make the interpreter configurable
+   (`PY=${PY:-.venv/bin/python}`), drop the vendor reset counter, keep the
+   thermal/page-cache protocol unchanged.
+3. Confirm `bench_replay_c.py`, `bench_dsocr.py`, and `npu_linear.py` have no
+   other `/dev/dri` or `RKNPU_*` assumptions.
+
+### Phase 3 — model provisioning
+
+Download the 12 Q8_0 files into `$CK/<slug>/` (same names the gate expects),
+verify each SHA-256 against the ledger, and start with the small rows
+(`qwen2-05b`, `qwen3-06b`, `tinyllama`, `qwen35-08b`) before the 2B/4B ones.
+
+### Phase 4 — validation ladder
+
+1. `simple_add.py` (health).
+2. `smoke_matmul.py` 64x64x64.
+3. Synthetic linears at model widths (`1x256x768`, `1x2560x2560`,
+   `1x9216x2560`, ...) to catch 500 ms and domain issues cheaply.
+4. One small model: `qwen2-05b` with a short prompt, 1 warmup + 1 run.
+5. Small half of the table, then the full `pinned_12_regress.sh` gate.
+
+### Phase 5 — results
+
+Run `extra/rockchip/pinned_table.py`, store `report.json` per row, and update
+this doc with which rows pass on rocket. Note that the mainline kernel here has
+no NPU devfreq node, so the NPU may run at its boot clock; numbers are
+correctness/fit evidence until the clock situation is resolved
+(`~/rockchip-npu-notes/perf/clock.md`).
+
+### Acceptance criteria
+
+- All 12 rows write a complete `report.json` (3 trials) with `--npu`, no board
+  reboot, and non-zero NPU counters; or a row is explicitly documented as
+  infeasible under the 4 GiB/domain and 500 ms limits with the failing geometry.
+

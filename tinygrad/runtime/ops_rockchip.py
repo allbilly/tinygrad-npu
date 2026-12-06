@@ -5,11 +5,18 @@ chosen CPU/OpenCL device. Command buffers and packed weights survive JIT replay.
 The register recipes are retained from the branch-1500 streaming experiments.
 """
 from __future__ import annotations
-import array, contextlib, ctypes, fcntl, functools, mmap, os, struct, threading, time, weakref
+import array, contextlib, ctypes, errno, fcntl, functools, glob, mmap, os, struct, threading, time, weakref
+import numpy as np
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 from tinygrad.device import Allocator, BufferSpec, BufferStorage, Compiled, Device, Program
-from tinygrad.renderer import TinyELF
+from tinygrad.renderer import Renderer, TinyELF
+
+
+class RockchipRenderer(Renderer):
+  """Placeholder for the device registry: this backend's programs ship SOURCE+BINARY from
+  extra/rockchip/npu_linear.py, so no UOp is ever rendered here."""
+  def render(self, uops): raise RuntimeError("Rockchip matmul programs must carry a BINARY payload")
 from tinygrad.helpers import ceildiv, from_mv, getenv, round_up, to_mv
 from tinygrad.runtime.autogen import rockchip as rk
 from tinygrad.runtime.support.system import FileIOInterface
@@ -29,15 +36,21 @@ static __attribute__((always_inline)) int all_finite_half(const unsigned short *
 }'''
 
 
-@functools.cache
-def _finite_program():
-  cpu = Device['CPU']
-  renderer = ClangRenderer(replace(cpu.renderer.target,renderer='CLANG'))
-  source = _FINITE_HALF_SOURCE+'''int finite_half(const unsigned short *src,unsigned long count) {return all_finite_half(src,count);}'''
-  program:Any = cpu.runtime(TinyELF(renderer.compiler.compile_cached(source),'finite_half',renderer.target,()))
-  program.fxn.restype = ctypes.c_int
-  return program
+class _HostFiniteHalf:
+  """Host-side finite check; clang is not installed on this board, so scan the mapped BO with numpy."""
+  def fxn(self, ptr, count):
+    addr, n = getattr(ptr,'value',ptr), getattr(count,'value',count)
+    words = np.ctypeslib.as_array((ctypes.c_uint16*n).from_address(addr))
+    return 1 if not np.any((words & 0x7c00) == 0x7c00) else 0
 
+@functools.cache
+def _finite_program(): return _HostFiniteHalf()
+
+
+# rk3588 rk-iommu sets aperture_end = DMA_BIT_MASK(32); one rocket DRM file gets one such domain.
+# Command/task/scratch/activation BOs share the window with the packed weights, so keep a reserve.
+_ROCKET_APERTURE = 4 << 30
+_ROCKET_APERTURE_BUDGET = _ROCKET_APERTURE - (64 << 20)
 
 def _cmd(target:int, reg:int, value:int=0) -> int: return (target<<48)|((value&0xffffffff)<<16)|reg
 
@@ -234,12 +247,16 @@ def _encode_task_chain(dev:'RockchipDevice', bodies:tuple[tuple[int, ...], ...],
   descs = (rk.struct_rknpu_task*tasks).from_address(task.addr)
   for i,body in enumerate(bodies):
     next_task = i+1 if (i+1)%per_core else None
-    tail:tuple[int, ...] = ((_cmd(rk.TARGET_PC_REG,rk.REG_PC_BASE_ADDRESS,(cmd.dma+(offset+round_up(len(body)+4,2))*8)&0xfffffff0),
-             _cmd(rk.TARGET_PC_REG,rk.REG_PC_REGISTER_AMOUNTS,ceildiv(len(bodies[next_task]),2)+1)) if next_task is not None else
-            (_cmd(1,0),_cmd(rk.TARGET_PC_REG,rk.REG_PC_REGISTER_AMOUNTS)))
-    tail += (_cmd(rk.TARGET_VERSION,0),_cmd(rk.TARGET_PC,rk.REG_PC_OPERATION_ENABLE,0xd))
+    # Rocket (drivers/accel/rocket) fetches exactly regcfg_amount qwords, so the 4-qword PC tail
+    # must be inside the count. The tail itself matches the working mainline gemm.py port:
+    # PC_REGISTER_AMOUNTS=ceil_div(next_len,2)+1 and PC_OPERATION_ENABLE=(6<<1)|1 = 0xd for CNA.
+    next_amount = ceildiv(len(bodies[next_task]),2)+1 if next_task is not None else 0
+    next_addr = (cmd.dma+(offset+round_up(len(body)+4,2))*8)&0xfffffff0
+    tail:tuple[int, ...] = (_cmd(rk.TARGET_PC_REG,rk.REG_PC_BASE_ADDRESS,next_addr if next_task is not None else 0),
+                            _cmd(rk.TARGET_PC_REG,rk.REG_PC_REGISTER_AMOUNTS,next_amount),
+                            _cmd(rk.TARGET_VERSION,0),_cmd(rk.TARGET_PC,rk.REG_PC_OPERATION_ENABLE,0xd))
     words[offset:offset+len(body)+4] = array.array('Q',body+tail)
-    descs[i] = rk.struct_rknpu_task(0,0,0xd,0x300,0x1ffff,0,len(body),0,cmd.dma+offset*8)
+    descs[i] = rk.struct_rknpu_task(0,4,0x18,(1<<8)|(1<<9),0x1ffff,0,len(body)+4,0,cmd.dma+offset*8)
     offset += round_up(len(body)+4,2)
   # Driver convention (rknpu_job.c rknpu_get_task_number): use_core_num 1-2 reads
   # subcore_task[core_index]; 3 reads subcore_task[core_index + 2]. The zero prefix is that offset.
@@ -393,6 +410,11 @@ class RockchipBuffer:
   size: int
   meta: Any
 
+  # The compiled-C replay packs captured inputs as raw pointers; a fixed buffer contributes its
+  # host mapping (the BO is mmap'd cacheable), so `buf + offset` must yield an int like CPU storage.
+  def __add__(self, offset:int) -> int: return self.addr + offset
+  def __radd__(self, offset:int) -> int: return offset + self.addr
+
 
 class RockchipAllocator(Allocator['RockchipDevice']):
   def _alloc(self, size:int, options:BufferSpec) -> BufferStorage: return BufferStorage(self.dev.allocate(size))
@@ -510,17 +532,23 @@ class RockchipMatmul:
         self.weight_version = version
       # New cacheable GEM pages can carry dirty zeroes: clean before the NPU writes,
       # otherwise the following invalidation can overwrite its result with zeroes.
-      if out.meta.cpu_clean_version!=out.meta.version: self.dev.sync(out,rk.RKNPU_MEM_SYNC_TO_DEVICE)
+      self.dev.sync(out,rk.RKNPU_MEM_SYNC_TO_DEVICE)  # rocket FINI_BO the write target like gemm.py
       start = time.perf_counter()
       try:
-        rk.DRM_IOCTL_RKNPU_SUBMIT(self.dev.fd,flags=rk.RKNPU_JOB_PC|rk.RKNPU_JOB_BLOCK|rk.RKNPU_JOB_PINGPONG,timeout=6000,
-          task_start=0,task_number=self.tasks,task_counter=0,priority=0,task_obj_addr=self.task.meta.obj_addr,
-          iommu_domain_id=self.dev.domain,task_base_addr=0,hw_elapse_time=0,core_mask=self.core_mask,fence_fd=-1,
-          subcore_task=(rk.struct_rknpu_subcore_task*5)(*(rk.struct_rknpu_subcore_task(*s) for s in self.subcores)))
+        # Rocket takes explicit in/out BO handle lists; the command and task BOs are inputs.
+        # A buffer the device writes must not also be listed as an input.
+        out_meta = out.meta
+        in_metas, seen = [], set()
+        for buf in (self.cmd, *ins):
+          if buf.meta.handle in seen or buf.meta.handle == out_meta.handle: continue
+          seen.add(buf.meta.handle); in_metas.append(buf.meta)
+        rk.rocket_submit(self.dev.fd, self.task.addr, self.tasks, in_bos=in_metas, out_bos=(out_meta,))
       except OSError as exc:
         self.dev.poisoned = True
-        if hasattr(exc,'add_note'):
-          exc.add_note(f'Rockchip geometry M={self.m}, N={self.n}, K={self.k}, cores={self.cores}')
+        note = f'Rockchip geometry M={self.m}, N={self.n}, K={self.k}, cores={self.cores}'
+        if exc.errno in (errno.ETIMEDOUT, errno.EBUSY):
+          raise TimeoutError(f'{note}: rocket scheduler reset the job after 500 ms') from exc
+        if hasattr(exc,'add_note'): exc.add_note(note)
         raise
       self.dev.submit_count += 1
       self.dev.task_count += self.tasks
@@ -545,18 +573,25 @@ class RockchipProgram(Program['RockchipDevice']):
 class PreparedNPUResource(Protocol):
   def close(self) -> None: ...
 
+def _open_rocket_device() -> FileIOInterface:
+  """Open the upstream rocket accel node (kernel 6.18); the vendor card1 node no longer exists."""
+  if (path:=os.getenv('ROCKCHIP_DRM') or os.getenv('ROCKET_DEVICE')): return FileIOInterface(path,os.O_RDWR)
+  last:OSError|None = None
+  for candidate in (*sorted(glob.glob('/dev/accel/accel*')), *sorted(glob.glob('/dev/dri/renderD*')),
+                    *sorted(glob.glob('/dev/dri/card*'))):
+    try: return FileIOInterface(candidate,os.O_RDWR)
+    except OSError as exc: last = exc
+  raise last or FileNotFoundError('No Rocket device found')
+
+
 class _RockchipHardware:
-  def __init__(self):
-    self.owner = open('/tmp/rk3588_npu_submit.lock','a')
-    try:
-      fcntl.flock(self.owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
-      self.fd = FileIOInterface(os.getenv('ROCKCHIP_DRM','/dev/dri/card1'),os.O_RDWR)
-      rk.DRM_IOCTL_RKNPU_ACTION(self.fd,flags=rk.RKNPU_ACT_RESET,value=0)
-    except BaseException:
-      self.owner.close()
-      raise
+  """One rocket DRM file per memory domain: each file gets its own 4 GiB IOMMU aperture."""
+  def __init__(self, domain:int):
+    self.domain = domain
+    self.fd = _open_rocket_device()
     self.lock = threading.Lock()
     self.poisoned, self.users = False, 0
+    self.mapped_bytes = 0
     self.submit_count = self.task_count = self.allocation_count = 0
     # Wall time spent inside blocking submits, so a run can separate device time from host time.
     self.submit_seconds = 0.0
@@ -585,20 +620,48 @@ class _RockchipHardware:
     #                                             [14]-[15] spare
 
 _hardware_lifetime_lock = threading.Lock()
+_HARDWARE: dict[int, _RockchipHardware] = {}
+_PROCESS_LOCK: Any = None
+_PROCESS_LOCK_USERS = 0
 
-@functools.cache
-def _hardware() -> _RockchipHardware: return _RockchipHardware()
+def _retain_process_lock() -> None:
+  global _PROCESS_LOCK, _PROCESS_LOCK_USERS
+  if _PROCESS_LOCK is None:
+    owner = open('/tmp/rk3588_npu_submit.lock','a')
+    try: fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+      owner.close()
+      raise RuntimeError('Rockchip NPU is owned by another worker') from None
+    _PROCESS_LOCK = owner
+  _PROCESS_LOCK_USERS += 1
+
+def _release_process_lock() -> None:
+  global _PROCESS_LOCK, _PROCESS_LOCK_USERS
+  _PROCESS_LOCK_USERS = max(0, _PROCESS_LOCK_USERS-1)
+  if _PROCESS_LOCK_USERS == 0 and _PROCESS_LOCK is not None:
+    fcntl.flock(_PROCESS_LOCK,fcntl.LOCK_UN)
+    _PROCESS_LOCK.close()
+    _PROCESS_LOCK = None
+
+def _hardware(domain:int) -> _RockchipHardware:
+  """Return the domain's rocket file, opening it on first use. Caller holds _hardware_lifetime_lock."""
+  if (hw:=_HARDWARE.get(domain)) is None:
+    _retain_process_lock()
+    try: hw = _HARDWARE[domain] = _RockchipHardware(domain)
+    except BaseException:
+      _release_process_lock()
+      raise
+  hw.users += 1
+  return hw
 
 
 class RockchipDevice(Compiled):
+  renderers = [RockchipRenderer]
   def __init__(self, device:str):
     self.domain = int(device.partition(':')[2] or '0')
     if not 0<=self.domain<16: raise ValueError('Rockchip memory domain must be between 0 and 15')
-    with _hardware_lifetime_lock:
-      try: self.hw = _hardware()
-      except BlockingIOError: raise RuntimeError('Rockchip NPU is owned by another worker') from None
-      self.hw.users += 1
-    self.fd, self.lock, self.owner = self.hw.fd, self.hw.lock, self.hw.owner
+    with _hardware_lifetime_lock: self.hw = _hardware(self.domain)
+    self.fd, self.lock = self.hw.fd, self.hw.lock
     self.released, self.mapped_bytes = False, 0
     self.allocations:dict[int,RockchipBuffer] = {}
     self.programs:weakref.WeakSet[PreparedNPUResource] = weakref.WeakSet()
@@ -612,19 +675,24 @@ class RockchipDevice(Compiled):
   @poisoned.setter
   def poisoned(self, value:bool): self.hw.poisoned = value
   @property
-  def submit_count(self) -> int: return self.hw.submit_count + self.hw.fused_stats[1]
+  def submit_count(self) -> int:
+    with _hardware_lifetime_lock: return sum(hw.submit_count + hw.fused_stats[1] for hw in _HARDWARE.values())
   @submit_count.setter
   def submit_count(self, value:int): self.hw.submit_count = value
   @property
-  def task_count(self) -> int: return self.hw.task_count + self.hw.fused_stats[2]
+  def task_count(self) -> int:
+    with _hardware_lifetime_lock: return sum(hw.task_count + hw.fused_stats[2] for hw in _HARDWARE.values())
   @task_count.setter
   def task_count(self, value:int): self.hw.task_count = value
   @property
-  def allocation_count(self) -> int: return self.hw.allocation_count
+  def allocation_count(self) -> int:
+    with _hardware_lifetime_lock: return sum(hw.allocation_count for hw in _HARDWARE.values())
   @allocation_count.setter
   def allocation_count(self, value:int): self.hw.allocation_count = value
   @property
-  def submit_seconds(self) -> float: return self.hw.submit_seconds + self.hw.fused_stats[0] * 1e-9
+  def submit_seconds(self) -> float:
+    with _hardware_lifetime_lock:
+      return sum(hw.submit_seconds + hw.fused_stats[0] * 1e-9 for hw in _HARDWARE.values())
   @submit_seconds.setter
   def submit_seconds(self, value:float): self.hw.submit_seconds = value
   @property
@@ -637,44 +705,49 @@ class RockchipDevice(Compiled):
     if self.released: raise RuntimeError('This worker released its NPU ownership')
     if self.poisoned: raise RuntimeError('Rockchip NPU submission failed; reset the device before reloading')
 
-  def reset(self): rk.DRM_IOCTL_RKNPU_ACTION(self.fd,flags=rk.RKNPU_ACT_RESET,value=0)
+  def reset(self): pass  # rocket has no reset UAPI; every submit below is blocking
 
   def allocate(self, size:int, flags:int=0) -> RockchipBuffer:
     self.check_healthy()
     if ALLOC_LOG is not None: ALLOC_LOG.append((size, flags))
     size = max(4096,round_up(size,4096))
-    meta = rk.DRM_IOCTL_RKNPU_MEM_CREATE(self.fd,size=size,flags=flags|rk.RKNPU_MEM_NON_CONTIGUOUS|
-                                      rk.RKNPU_MEM_CACHEABLE|rk.RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT,iommu_domain_id=self.domain)
-    try:
-      mapping = rk.DRM_IOCTL_RKNPU_MEM_MAP(self.fd,handle=meta.handle)
-      addr = self.fd.mmap(0,size,mmap.PROT_READ|mmap.PROT_WRITE,mmap.MAP_SHARED,mapping.offset)
+    # rk3588 IOMMU geometry is DMA_BIT_MASK(32): one rocket file = one 4 GiB address space.
+    if self.hw.mapped_bytes + size > _ROCKET_APERTURE_BUDGET:
+      raise MemoryError(f"Rockchip domain {self.domain} is full: {self.hw.mapped_bytes} mapped + {size} > {_ROCKET_APERTURE_BUDGET}")
+    meta = rk.DRM_IOCTL_ROCKET_CREATE_BO(self.fd,size=size)
+    try: addr = self.fd.mmap(0,size,mmap.PROT_READ|mmap.PROT_WRITE,mmap.MAP_SHARED,meta.offset)
     except Exception:
-      rk.DRM_IOCTL_RKNPU_MEM_DESTROY(self.fd,handle=meta.handle,obj_addr=meta.obj_addr)
+      rk.DRM_IOCTL_GEM_CLOSE(self.fd,handle=meta.handle)
       raise
     meta.version = 0
     meta.cpu_clean_version = -1
+    # The rocket driver owns one address space per file; keep the requested domain id for check_domain.
+    meta.iommu_domain_id = self.domain
     self.allocation_count += 1
-    self.mapped_bytes += size
+    self.hw.mapped_bytes += size
     buf = RockchipBuffer(addr,int(meta.dma_addr),size,meta)
     self.allocations[meta.obj_addr] = buf
     return buf
 
   def sync(self, buf:RockchipBuffer, flags:int):
     self.check_healthy()
-    # Initial pages can contain dirty zeroes anywhere in a shared allocation.
-    # Later host writes are confined to the copied range and cleaned immediately.
-    initial = bool(flags&rk.RKNPU_MEM_SYNC_TO_DEVICE and buf.meta.cpu_clean_version<0)
-    offset,size = (0,buf.meta.size) if initial else (buf.dma-int(buf.meta.dma_addr),buf.size)
-    rk.DRM_IOCTL_RKNPU_MEM_SYNC(self.fd,flags=flags,obj_addr=buf.meta.obj_addr,offset=offset,size=size)
+    # Rocket syncs a whole GEM object: FINI_BO before the device reads it, PREP_BO after it writes.
+    # PREP_BO also waits on the job's dma_fence; a timeout there means the job was reset.
+    try: rk.rocket_sync(self.fd,flags,buf.meta.handle)
+    except OSError as exc:
+      if flags&rk.RKNPU_MEM_SYNC_FROM_DEVICE and exc.errno in (errno.ETIMEDOUT, errno.EBUSY):
+        self.poisoned = True
+        raise TimeoutError(f"Rockchip job did not complete in the 500 ms scheduler budget: {exc}") from exc
+      raise
     if flags&rk.RKNPU_MEM_SYNC_TO_DEVICE: buf.meta.cpu_clean_version = buf.meta.version
 
   def free(self, buf:RockchipBuffer):
     if (owned:=self.allocations.get(buf.meta.obj_addr)) is None or owned.meta is not buf.meta: return
     FileIOInterface.munmap(owned.addr,owned.size)
     if not self.poisoned:
-      with contextlib.suppress(OSError): rk.DRM_IOCTL_RKNPU_MEM_DESTROY(self.fd,handle=buf.meta.handle,obj_addr=buf.meta.obj_addr)
+      with contextlib.suppress(OSError): rk.DRM_IOCTL_GEM_CLOSE(self.fd,handle=buf.meta.handle)
     del self.allocations[buf.meta.obj_addr]
-    self.mapped_bytes -= owned.size
+    self.hw.mapped_bytes -= owned.size
 
   def synchronize(self, timeout=None): self.check_healthy() # Every submission is blocking.
 
@@ -690,9 +763,7 @@ class RockchipDevice(Compiled):
         self.hw.users -= 1
         self.released = True
         if self.hw.users==0:
-          rk.DRM_IOCTL_RKNPU_ACTION(self.fd,flags=rk.RKNPU_SET_IOMMU_DOMAIN_ID,value=0)
+          _HARDWARE.pop(self.domain, None)
           os.close(self.fd.fd)
           del self.fd.fd
-          fcntl.flock(self.owner,fcntl.LOCK_UN)
-          self.owner.close()
-          _hardware.cache_clear()
+          _release_process_lock()

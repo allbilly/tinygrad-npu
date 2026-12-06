@@ -1,5 +1,5 @@
 # generated from RK3588 rknpu_register.h; minimal register subset used by the clean backend
-import ctypes, functools
+import ctypes, functools, time
 
 def _ioctl(nr, payload_type, fd, payload=None, **kwargs):
   made = payload or payload_type(**kwargs)
@@ -114,3 +114,61 @@ REG_PPU_RDMA_RDMA_S_POINTER, REG_PPU_RDMA_RDMA_CUBE_IN_WIDTH = 0x7004, 0x700c
 REG_PPU_RDMA_RDMA_CUBE_IN_HEIGHT, REG_PPU_RDMA_RDMA_CUBE_IN_CHANNEL = 0x7010, 0x7014
 REG_PPU_RDMA_RDMA_SRC_BASE_ADDR, REG_PPU_RDMA_RDMA_SRC_LINE_STRIDE = 0x701c, 0x7024
 REG_PPU_RDMA_RDMA_SRC_SURF_STRIDE, REG_PPU_RDMA_RDMA_DATA_FORMAT = 0x7028, 0x7030
+
+# --- mainline rocket UAPI (Linux 6.18 drivers/accel/rocket) ---
+# The vendor rknpu driver is absent on this host; the upstream rocket driver exposes GEM BOs
+# through /dev/accel/accel* and submits drm_rocket_job lists instead of rknpu_submit.
+DRM_COMMAND_BASE = 0x40
+class struct_drm_rocket_create_bo(ctypes.Structure):
+  _fields_ = [('size', ctypes.c_uint32), ('handle', ctypes.c_uint32), ('dma_address', ctypes.c_uint64), ('offset', ctypes.c_uint64)]
+  @property
+  def dma_addr(self) -> int: return int(self.dma_address)
+  @property
+  def obj_addr(self) -> int: return int(self.handle)
+class struct_drm_rocket_prep_bo(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32), ('timeout_ns', ctypes.c_int64)]
+class struct_drm_rocket_fini_bo(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('reserved', ctypes.c_uint32)]
+class struct_drm_rocket_task(ctypes.Structure):
+  _fields_ = [('regcmd', ctypes.c_uint32), ('regcmd_count', ctypes.c_uint32)]
+class struct_drm_rocket_job(ctypes.Structure):
+  _fields_ = [('tasks', ctypes.c_uint64), ('in_bo_handles', ctypes.c_uint64), ('out_bo_handles', ctypes.c_uint64),
+              ('task_count', ctypes.c_uint32), ('task_struct_size', ctypes.c_uint32),
+              ('in_bo_handle_count', ctypes.c_uint32), ('out_bo_handle_count', ctypes.c_uint32)]
+class struct_drm_rocket_submit(ctypes.Structure):
+  _fields_ = [('jobs', ctypes.c_uint64), ('job_count', ctypes.c_uint32), ('job_struct_size', ctypes.c_uint32), ('reserved', ctypes.c_uint64)]
+class struct_drm_gem_close(ctypes.Structure):
+  _fields_ = [('handle', ctypes.c_uint32), ('pad', ctypes.c_uint32)]
+
+def _rocket_ioctl(idir:int, nr:int, payload_type, fd, **kwargs):
+  made = payload_type(**kwargs)
+  fd.ioctl((idir << 30) | (ctypes.sizeof(made) << 16) | (ord('d') << 8) | nr, made)
+  return made
+DRM_IOCTL_ROCKET_CREATE_BO = lambda fd, **kw: _rocket_ioctl(3, DRM_COMMAND_BASE+0x00, struct_drm_rocket_create_bo, fd, **kw)
+DRM_IOCTL_ROCKET_PREP_BO = lambda fd, **kw: _rocket_ioctl(1, DRM_COMMAND_BASE+0x02, struct_drm_rocket_prep_bo, fd, **kw)
+DRM_IOCTL_ROCKET_FINI_BO = lambda fd, **kw: _rocket_ioctl(1, DRM_COMMAND_BASE+0x03, struct_drm_rocket_fini_bo, fd, **kw)
+DRM_IOCTL_GEM_CLOSE = lambda fd, **kw: _rocket_ioctl(1, 0x09, struct_drm_gem_close, fd, **kw)
+
+def rocket_sync(fd, flags:int, handle:int, timeout_ms:int=6000):
+  """Cache maintenance: host writes finish with FINI_BO, device writes wait on PREP_BO."""
+  if flags & RKNPU_MEM_SYNC_TO_DEVICE: DRM_IOCTL_ROCKET_FINI_BO(fd, handle=int(handle))
+  else: DRM_IOCTL_ROCKET_PREP_BO(fd, handle=int(handle), timeout_ns=time.monotonic_ns()+timeout_ms*1_000_000)
+
+def rocket_submit(fd, task_addr:int, task_count:int, in_bos=(), out_bos=()) -> None:
+  import time
+  tasks = (struct_rknpu_task * task_count).from_address(int(task_addr))
+  rocket_tasks = (struct_drm_rocket_task * task_count)()
+  for i in range(task_count):
+    rocket_tasks[i].regcmd = int(tasks[i].regcmd_addr) & 0xffffffff
+    rocket_tasks[i].regcmd_count = int(tasks[i].regcfg_amount)
+  in_handles = (ctypes.c_uint32 * len(in_bos))(*(int(bo.handle) for bo in in_bos)) if in_bos else None
+  out_handles = (ctypes.c_uint32 * len(out_bos))(*(int(bo.handle) for bo in out_bos)) if out_bos else None
+  job = struct_drm_rocket_job(tasks=ctypes.addressof(rocket_tasks),
+    in_bo_handles=ctypes.addressof(in_handles) if in_handles is not None else 0,
+    out_bo_handles=ctypes.addressof(out_handles) if out_handles is not None else 0,
+    task_count=task_count, task_struct_size=ctypes.sizeof(struct_drm_rocket_task),
+    in_bo_handle_count=len(in_bos), out_bo_handle_count=len(out_bos))
+  jobs = (struct_drm_rocket_job * 1)(job)
+  submit = struct_drm_rocket_submit(jobs=ctypes.addressof(jobs), job_count=1,
+                                    job_struct_size=ctypes.sizeof(struct_drm_rocket_job), reserved=0)
+  fd.ioctl((1 << 30) | (ctypes.sizeof(submit) << 16) | (ord('d') << 8) | (DRM_COMMAND_BASE+0x01), submit)

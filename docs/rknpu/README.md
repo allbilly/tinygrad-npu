@@ -7,6 +7,7 @@ this checkout. Code lives in `extra/rockchip/`; this is the written record.
 
 | file                       | contents                                                                                                                                           |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mainline-rocket.md`       | Port of the NPU GEMM transport to the upstream Linux 6.18 rocket driver (`/dev/accel/accel0`), crash root cause, verification, reference map       |
 | `npu-gemm-baseline.md`     | Historical generic-NPU-GEMM baseline: 11 of 12 measured there, Qwen3.5 4B blocked on that tree, RKLLM comparison                                   |
 | `model-support.md`         | The 21-row download selection with `native` PASS/FAIL and each FAIL's root cause                                                                   |
 | `results/style-cleanup.md` | Current branch, the final 12-row gate, and the `.so` removal record                                                                                |
@@ -44,7 +45,9 @@ CK=<downloads-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/ro
 gate script for the current comparison.
 
 The NPU is single-owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
-`/dev/dri/card1`. Run one process at a time.
+either `/dev/dri/card1` (vendor rknpu driver) or `/dev/accel/accel0` (mainline
+rocket driver), whichever the host exposes. Run one process at a time. The
+rocket transport is described in [`mainline-rocket.md`](mainline-rocket.md).
 
 ## Model files
 

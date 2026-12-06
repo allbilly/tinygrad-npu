@@ -14,21 +14,39 @@ fail=0
 say() { printf '%-28s %s\n' "$1" "$2"; }
 bad() { printf '%-28s %s\n' "$1" "$2"; fail=1; }
 
+rocket=0; [ -e /dev/accel/accel0 ] && rocket=1
+
 gov=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor 2>/dev/null)
 cur=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_cur_freq 2>/dev/null)
-[ "$gov" = performance ] && [ "$cur" = 2256000 ] \
-  && say "cpu6" "performance @ 2256000" \
-  || bad "cpu6" "gov=${gov:-?} cur=${cur:-?}  (run prepare_clocks_rk3588.sh as root)"
+if [ "$rocket" = 1 ]; then
+  say "cpu6" "gov=${gov:-?} cur=${cur:-?}  (rocket host: not pinnable from userspace)"
+elif [ "$gov" = performance ] && [ "$cur" = 2256000 ]; then
+  say "cpu6" "performance @ 2256000"
+else
+  bad "cpu6" "gov=${gov:-?} cur=${cur:-?}  (run prepare_clocks_rk3588.sh as root)"
+fi
 
 ddr=$(cat /sys/class/devfreq/dmc/cur_freq 2>/dev/null)
-[ "$ddr" = 2112000000 ] && say "ddr" "2112000000" || bad "ddr" "${ddr:-?}  (528 MHz is 1/4 the bandwidth)"
+if [ "$rocket" = 1 ]; then
+  say "ddr" "${ddr:-N/A}  (no dmc devfreq on this kernel)"
+elif [ "$ddr" = 2112000000 ]; then say "ddr" "2112000000"
+else bad "ddr" "${ddr:-?}  (528 MHz is 1/4 the bandwidth)"; fi
 
 npu_min=$(cat /sys/class/devfreq/fdab0000.npu/min_freq 2>/dev/null)
 npu_cur=$(cat /sys/class/devfreq/fdab0000.npu/cur_freq 2>/dev/null)
-[ "$npu_min" = 1000000000 ] && say "npu" "min 1 GHz, cur ${npu_cur}" \
-  || bad "npu" "min=${npu_min:-?} cur=${npu_cur:-?}"
+if [ -n "$npu_min" ]; then
+  [ "$npu_min" = 1000000000 ] && say "npu" "min 1 GHz, cur ${npu_cur}" \
+    || bad "npu" "min=${npu_min:-?} cur=${npu_cur:-?}"
+elif [ "$rocket" = 1 ]; then
+  say "npu clock" "N/A (rocket: no npu devfreq; boot clock applies)"
+else
+  bad "npu" "min=${npu_min:-?} cur=${npu_cur:-?}"
+fi
 
-if [ -e /dev/dri/card1 ]; then say "device" "/dev/dri/card1 present"; else bad "device" "/dev/dri/card1 MISSING"; fi
+if [ "$rocket" = 1 ]; then
+  say "device" "/dev/accel/accel0 present (rocket)"
+elif [ -e /dev/dri/card1 ]; then say "device" "/dev/dri/card1 present"
+else bad "device" "/dev/dri/card1 MISSING"; fi
 
 lock=/tmp/rk3588_npu_submit.lock
 if [ -e "$lock" ]; then
@@ -45,9 +63,14 @@ free_mb=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
 [ "$free_mb" -ge "$need_mb" ] && say "memory" "${free_mb} MB available (need ${need_mb})" \
   || bad "memory" "${free_mb} MB available, need ${need_mb} (cache drop is denied; reboot to clear)"
 
-resets=$(dmesg 2>/dev/null | grep -c 'RKNPU: soft reset' || true)
-[ "${resets:-0}" -eq 0 ] && say "npu resets (boot)" "none" \
-  || say "npu resets (boot)" "$resets  (one per process start is normal; more means a wedge)"
+if [ "$rocket" = 1 ]; then
+  timeouts=$(dmesg 2>/dev/null | grep -c 'NPU job timed out' || true)
+  say "npu timeouts (boot)" "${timeouts:-0}"
+else
+  resets=$(dmesg 2>/dev/null | grep -c 'RKNPU: soft reset' || true)
+  [ "${resets:-0}" -eq 0 ] && say "npu resets (boot)" "none" \
+    || say "npu resets (boot)" "$resets  (one per process start is normal; more means a wedge)"
+fi
 
 temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
 say "temperature" "${temp} C"

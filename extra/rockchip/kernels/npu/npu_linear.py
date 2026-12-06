@@ -44,7 +44,7 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # the argmax kernel still reads that buffer before the eleven submits have run, i.e. the
 # `UOp.after(call)` edge does not survive `from_blob` + reshape into the custom CALL. Until that is
 # understood the logits path stays the default.
-HEAD_FUSED_ARGMAX = True
+HEAD_FUSED_ARGMAX = os.getenv("ONPU_HEAD_ARGMAX", "1") != "0"
 #: Compute a fused gate/up's gated activation straight from its int32 planes, in one kernel
 #: (`extra/rockchip/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
 #: separate activation kernel. Bit-identical by composition; gate on `logits_sha256`.
@@ -368,7 +368,7 @@ def _dequant_source(m: int, n: int, parts: tuple[tuple[int, int], ...], scale_of
   }}''' for offset, width in parts)
   return f'''#pragma clang fp contract(off)
 void rockchip_dequantize(void *args) {{
-  {'__fp16' if key.out_half else 'float'} *out = *({'__fp16' if key.out_half else 'float'} **)args;
+  float *out = *((float **)args);
   const int *raw = *((const int**)args + 1);
   const float *a_scale = *((const float**)args + 2);
   const float *w_scale = *((const float**)args + 3);{planes}
@@ -429,6 +429,13 @@ def packed_matmul_int8(x: Tensor, weight: Tensor, w_scale: Tensor, columns: int,
     m, original_k = x.shape
     k = weight.shape[1] * 32
     n = round_up(columns, 32)
+    # The INT8 register recipe tops out at m=64 once K exceeds 2048 (CBUF banks). The fused path
+    # used to hide this split; the raw path has to do it here so 128-row prefill runs.
+    row_tile = 128 if k <= 2048 else 64
+    if m > row_tile:
+        pieces = [packed_matmul_int8(x[r0:r0 + row_tile], weight, w_scale, columns, device, cores, column_offset)
+                  for r0 in range(0, m, row_tile)]
+        return pieces[0].cat(*pieces[1:], dim=0)
     # The pad is a no-op at the Tensor level when K already matches, but the call itself
     # costs 0.056 ms and this runs 323 times per token. _int8_padded_depth zero-fills the
     # tail inside the quantize kernel, so the only real padding needed is a ragged K tile.
@@ -1424,7 +1431,7 @@ static __attribute__((always_inline)) inline int sync_mem(int fd,U32 flags,U64 o
   return ioctl(fd,{_SYNC_REQUEST}UL,&sync);
 }}
 void rockchip_linear(void *args) {{
-  {'__fp16' if key.out_half else 'float'} *out = *({'__fp16' if key.out_half else 'float'} **)args;
+  float *out = *((float **)args);
   const {xtype} *x = *((const {xtype}**)args + 1);{" " + up_decl if up_decl else ""}
   const U64 *params = *((const U64**)args + 2);
   int fd = (int)params[7];
@@ -1989,7 +1996,8 @@ PAYLOAD_REUSE = False
 # A/B switch: False routes NPULinear through the raw `packed_matmul_int8` (separate quantise,
 # submit, dequantise) instead of the fused C wrapper, so the k-proportional excess on
 # 2560x4096 can be attributed to the wrapper or to the device submit.
-FUSED_CALL = True
+FUSED_CALL = os.getenv("ONPU_FUSED_CALL", "1") != "0"
+HEAD_FUSED_ARGMAX = HEAD_FUSED_ARGMAX and FUSED_CALL
 # attn_qkv+attn_gate fusion: 4096 + 8192 = 12288, exactly the prefill three-core width, so it fits
 # one prefill submit and one decode submit. Recorded measurement before this switch existed:
 # decode -0.71 ms and 283 -> 259 submits per token. It was held back only by a one-sample prefill
@@ -2553,7 +2561,7 @@ class NPULinear:
                     i = 0
                     # Mandatory 4096-depth wall: both K tiles in ONE chain (bitwise, 0 of 896 differ).
                     _wp = getattr(self, "wscale_all", {}).get((tile, c0))
-                    if (part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
+                    if (FUSED_CALL and part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
                             and _wp is not None and not SPLIT_PROBE and not ALL_LAYER_DUMP):
                       acc = packed_matmul_int8_ktiles(part, entries[0][3], entries[1][3], _wp, w2,
                                                       self.device, part.shape[0], row_offset=r0,

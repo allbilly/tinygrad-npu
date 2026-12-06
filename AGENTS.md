@@ -30,9 +30,11 @@ Results and logs belong in this checkout, under `docs/rknpu/results/`.
 - `tinygrad/runtime/ops_rockchip.py` and `tinygrad/runtime/autogen/rockchip.py`
   are the ported RK3588 device. Only the `Compiled`/`Program` signature changes
   were needed: `renderers` is a class attribute and `Program` takes `links`.
-- Single owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
-  `/dev/dri/card1`. Run one NPU process at a time.
-- Smoke test: `.venv/bin/python extra/rockchip/smoke_matmul.py`
+- Single owner: it takes `/tmp/rk3588_npu_submit.lock`; each memory domain
+  (`ROCKCHIP:n`) opens its own rocket DRM file (`/dev/accel/accel0`) with a
+  4 GiB IOMMU window. The vendor driver's node is `/dev/dri/card1`. Run one NPU
+  process at a time.
+- Smoke test: `python3 extra/rockchip/smoke_matmul.py` (or `PY=...`)
   must print `max_abs_err=0.0000 rel=0.00000`.
 - Matmul layouts: lhs `(m,k) -> (k/8,m,8)`, weight
   `(n,k) -> (n/16,k/32,16,32)`, out `(n/4,m,4) -> (m,n)`.

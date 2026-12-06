@@ -19,11 +19,13 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 TILE = 24576  # max packed columns per weight tile
 K_TILE = 4096  # max K per matmul call (CBUF limit)
 
-# Bytes of packed weights per IOMMU domain. The driver gives each domain an
-# aperture of exactly 4 GiB (rknpu_iommu.c: dma_limit = 1ULL << 32), but this
-# budget counts weights only: command buffers, activation buffers and
-# allocator-retained frees are not in the sum. 3.906 GiB was tried and reverted —
-# it bought nothing measurable (Qwen3.5 2B 2.09/3.05 vs 2.05/3.04 tok/s) and one
+# Bytes of packed weights per IOMMU domain. Each domain has a 4 GiB aperture on
+# both drivers (vendor `rknpu_iommu.c`, mainline `rocket_drv.c` + rk-iommu
+# `DMA_BIT_MASK(32)`), and the backend opens one rocket DRM file per domain.
+# This budget counts weights only: command buffers, activations and
+# allocator-retained frees are not in the sum; `ops_rockchip.allocate` enforces
+# the full mapped-byte cap per domain. 3.906 GiB was tried and reverted — it
+# bought nothing measurable (Qwen3.5 2B 2.09/3.05 vs 2.05/3.04 tok/s) and one
 # Gemma2 2B run ended in a board reboot. Measured: 3.76 GB of packed weights fits
 # in one domain and 5.23 GB does not. 3 GiB matches the reference's default.
 DOMAIN_BUDGET = 3 << 30

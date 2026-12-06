@@ -17,6 +17,7 @@
 set -u
 set -o pipefail
 cd "$(dirname "$0")/../.." || exit 1
+PY=${PY:-.venv/bin/python}
 CK=${CK:?set CK to the tinygrad downloads directory (contains qwen35-4b/, gemma2-2b/, ...)}
 OUT=${OUT:-docs/rknpu/results}
 mkdir -p "$OUT"
@@ -26,12 +27,17 @@ LOG=${LOG:-$OUT/pinned12-regress.log}
 
 say() { echo "$*" | tee -a "$LOG"; }
 
-gov6=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor)
-ddr=$(cat /sys/class/devfreq/dmc/cur_freq)
-npu_min=$(cat /sys/class/devfreq/fdab0000.npu/min_freq)
-say "clocks: cpu6=$gov6 ddr=$ddr npu_min=$npu_min"
-[ "$gov6" = performance ] && [ "$ddr" = 2112000000 ] && [ "$npu_min" = 1000000000 ] || {
-  say "REFUSING: clocks are not pinned"; exit 2; }
+gov6=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_governor 2>/dev/null)
+ddr=$(cat /sys/class/devfreq/dmc/cur_freq 2>/dev/null)
+npu_min=$(cat /sys/class/devfreq/fdab0000.npu/min_freq 2>/dev/null)
+say "clocks: cpu6=${gov6:-?} ddr=${ddr:-N/A} npu_min=${npu_min:-N/A}"
+if [ -e /dev/accel/accel0 ]; then
+  say "rocket host: no npu/dmc devfreq; timing rows are not clock-pinned"
+elif [ "$gov6" = performance ] && [ "$ddr" = 2112000000 ] && [ "$npu_min" = 1000000000 ]; then
+  say "clocks pinned"
+else
+  say "REFUSING: clocks are not pinned"; exit 2
+fi
 # Full state check, not just clocks: a reboot also clears the submit lock, orphans and the page cache,
 # and one of those is a plausible cause of the reboot that killed this sweep in its first row.
 "$(dirname "$0")/preflight_rk3588.sh" "${MIN_FREE_MB:-4096}" | tee -a "$LOG" || {
@@ -47,7 +53,14 @@ T_START=${T_START:-65}
 COOL_TO=${COOL_TO:-78}
 T_MIN=${T_MIN:-58}
 
-resets() { dmesg 2>/dev/null | awk '/RKNPU: soft reset/{n++} END{print n+0}'; }
+# Vendor resets are counted from RKNPU log lines; rocket reports a scheduler timeout instead.
+resets() {
+  if [ -e /dev/accel/accel0 ]; then
+    dmesg 2>/dev/null | awk '/NPU job timed out/{n++} END{print n+0}'
+  else
+    dmesg 2>/dev/null | awk '/RKNPU: soft reset/{n++} END{print n+0}'
+  fi
+}
 
 # The gate used to be one-sided: a 45 C cold start passed it and produced a 45% spread. Warm the
 # board with the smoke matmul rather than waiting, since idle does not warm it at all.
@@ -55,7 +68,7 @@ warm_board() {
   local t cap=$((SECONDS + 900))
   t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
   while [ "$t" -lt "$T_MIN" ] && [ "$SECONDS" -lt "$cap" ]; do
-    timeout 120 .venv/bin/python extra/rockchip/smoke_matmul.py >> "$LOG" 2>&1 || {
+    timeout 120 "$PY" extra/rockchip/smoke_matmul.py >> "$LOG" 2>&1 || {
       say "ABORT: warm-up smoke failed"; exit 3; }
     t=$(awk '{printf "%.0f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)
   done
@@ -77,7 +90,7 @@ drop_caches() {
 }
 
 complete_report() {
-  [ -f "$1/report.json" ] && .venv/bin/python -c '
+  [ -f "$1/report.json" ] && "$PY" -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 sys.exit(0 if d["complete"] is True and d["trials_completed"] == len(d["ttft_ms"]) == 3 else 1)
@@ -105,7 +118,7 @@ run() { # name ckpt [extra args...]
   say "=== $name $(date -u +%H:%M:%S) temp=$(awk '{printf "%.1f", $1/1000}' /sys/class/thermal/thermal_zone0/temp)C"
   # Full per-row log, not a grep in the pipe. The 4B row rebooted the board once and left no trace of
   # how far it got, because a buffering grep kept every line in memory until the process exited.
-  DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
+  DEV=CPU timeout 1800 "$PY" -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
     --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" \
     > "$OUT/$PREFIX-$name.log" 2>&1 || {
@@ -142,7 +155,7 @@ if complete_report "$OUT/$PREFIX-deepseekocr-3b"; then
 else
   wait_cool
   drop_caches
-  DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_dsocr.py \
+  DEV=CPU timeout 1800 "$PY" -u extra/rockchip/bench_dsocr.py \
     --q8-experts --ckpt "$CK/deepseekocr-3b/DeepSeek-OCR-Q8_0.gguf" \
     --name "$PREFIX-deepseekocr-3b" --out "$OUT/$PREFIX-deepseekocr-3b" --npu \
     --prompt 128 --gen 64 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" \
