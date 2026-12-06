@@ -17,7 +17,7 @@
 set -u
 set -o pipefail
 cd "$(dirname "$0")/../.." || exit 1
-CK=$CHECKPOINT_ROOT
+CK=${CK:?set CK to the checkpoint root (contains Qwen3.5-4B/, Gemma2-2B/, ...)}
 OUT=${OUT:-docs/rknpu/results}
 mkdir -p "$OUT"
 PREFIX=${PREFIX:-regress}

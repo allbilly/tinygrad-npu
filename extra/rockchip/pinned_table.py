@@ -2,8 +2,8 @@
 """Build the single pinned 12-row table from the artefacts the pinned runner wrote.
 
 Reads only `docs/rknpu/results/pinned-<model>/report.json` - no number is typed in from memory. The RKLLM
-and oNPU columns are their published tables (`the reference benchmark.md:9-32`, and the oNPU per-model rows used
-throughout `supported-models.md`), which are quoted, not reproduced: RKLLM's toolkit is x86_64-only and
+and oNPU columns are their published tables (the reference `benchmark.md`, lines 9-32, and the
+per-model rows used throughout `supported-models.md`), which are quoted, not reproduced: RKLLM's toolkit is x86_64-only and
 there is no `.rkllm` for these models, and oNPU's published prefill has been shown to disagree with its own
 engine in both directions.
 
@@ -29,7 +29,7 @@ REF = {
   "qwen3-06b":        ( 199.09, 32.91,  184.83, 40.48),
   "qwen2-05b":        ( 145.90, 41.58,  141.62, 48.78),
   "tinyllama":        ( 243.93, 24.43,  235.18, 27.04),
-  "gemma4-e2b":       ( 599.06, 11.12,  479.08, 11.37),   # RKLLM cells from the reference archive's benchmark.md:953 (RKLLM / oNPU pairs)
+  "gemma4-e2b":       ( 599.06, 11.12,  479.08, 11.37),   # RKLLM cells from the reference `benchmark.md`, line 953 (RKLLM / oNPU pairs)
   "deepseekocr-3b":   ( 701.21, 31.60,  617.63, 37.24),
 }
 
