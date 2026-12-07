@@ -59,7 +59,8 @@ class SimpleTokenizer:
     # SentencePiece Unigram shape (TeleChat2).
     if kv.get("tokenizer.ggml.pre") == "chatglm-spm" or (
         "tokenizer.ggml.pre" not in kv and kv.get("tokenizer.ggml.model") == "llama"
-        and not kv.get("tokenizer.ggml.merges")):
+        and not kv.get("tokenizer.ggml.merges")) or (
+        kv.get("general.architecture") == "gemma3n" and not kv.get("tokenizer.ggml.merges")):
       return SentencePieceTokenizer(kv)
     return SimpleTokenizer(dict(normal_tokens), special_tokens_dict, kv["tokenizer.ggml.pre"],
       bos_id=kv.get('tokenizer.ggml.bos_token_id'), add_bos=kv.get('tokenizer.ggml.add_bos_token', True),

@@ -1754,6 +1754,12 @@ class Transformer:
     if arch == 'gemma4':
       from tinygrad.llm.gemma4 import Gemma4Transformer
       return Gemma4Transformer.from_gguf(gguf, max_context=max_context, realize=realize, shard=shard)
+    # Gemma3n is Gemma4's decoder plus AltUp streams, LAUREL and sparse MLPs. It needs
+    # `per_layer_token_embd` (divided by block count) and the K/V-less shared tail layers, so it is
+    # dispatched here, before that entry is popped below.
+    if arch == 'gemma3n':
+      from tinygrad.llm.gemma3n import Gemma3nTransformer
+      return Gemma3nTransformer.from_gguf(gguf, max_context=max_context, realize=realize, shard=shard)
     # kimi-k31 is kimi-k3 plus dsa indexers
     if arch == 'kimi-k31': arch, kv = 'kimi-k3', {k.replace('kimi-k31.', 'kimi-k3.', 1): v for k, v in kv.items()}
     kda, mla_nope = arch in ('kimi-linear', 'glm5-next', 'kimi-k3', 'bailingmoe3'), arch in ('kimi-linear', 'glm5-next', 'kimi-k3')

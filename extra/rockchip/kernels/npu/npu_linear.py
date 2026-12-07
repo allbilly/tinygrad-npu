@@ -2958,7 +2958,11 @@ def replace_linears(model) -> int:
     # "pack on" arm captured after preparation a no-op (M530).
     import tinygrad.llm.model as _model
     _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
-    return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) else NPULinear(linear))
+    # The INT8 plan pads the output width to a 32-wide tile, so a linear narrower than one tile
+    # (Gemma3n's 4-wide altup router) has no NPU output to reshape back. Leave those on the host;
+    # they are a few thousand multiply-adds per token.
+    return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) or linear.weight.shape[0] < 32
+                 else NPULinear(linear))
 
 
 def materialize_norms(model) -> int:
