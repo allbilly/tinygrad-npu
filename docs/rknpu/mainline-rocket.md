@@ -285,6 +285,17 @@ slice (477 MB over 120 submits), which is 132 us at our best measured 30 GB/s an
 the prefill. Skipping PREP_BO would recover 0.46 ms of 120. Their implied fixed part (~11.6 ms)
 would need ~41 GB/s, above anything measured on this NPU at 600 MHz or 1 GHz.
 
+**The prefill K-tile merge was built, measured and reverted: it needs an input-stride register.**
+The 3-source mixed-m plan (two 64-row `k=4096` halves + one 128-row `k=768` task, 9 tasks), the
+doubled payload scale header, the pooled+serial two-plane dequantise and the call-site helper were
+all implemented. It ran with 97 prefill submits instead of 120 and TTFT 118.98/119.21 ms (baseline
+120.29-120.89, decode 49.85 unchanged) — only ~1.6 ms, because the tile's own work stays and just
+the submit overhead goes. The greedy ids differed, and the cause is in the CNA program: the input
+row stride is baked as `k` (register `0x107c`), so the second tile's codes were read at stride 768
+instead of the payload's 4864. That is also why `k2` was decode-only — at m=1 there is one row and
+the stride is irrelevant. Doing this correctly needs an input-stride parameter threaded through
+`_int8_matmul_body`, with its own bitwise gate. Reverted; the tree is back at the committed state.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
