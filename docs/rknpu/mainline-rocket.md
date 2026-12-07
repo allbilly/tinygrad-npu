@@ -725,6 +725,12 @@ measured per-shape before was run end to end with legal input reuse: TTFT 118.08
 rule does not hold across the down's row-half/K-tile sources even when restricted to a source's own
 column pairs. Reverted; the shipped build is unchanged.
 
+**Bit 13 under a batched PC kick: identical failure.** Re-testing weight reuse inside ONE
+`TASK_NUMBER = task_count` kick (no intervening completion IRQ, module `rocket-parallel-r8.ko` with the
+shim's batched flag) reproduces the IRQ-rearmed result exactly: mode 1 gives rows 64-127 wrong, 44.6%,
+max abs diff 9.668. So the weight tile is not retained across tasks under either dispatch mechanism,
+and the 5.3 ms that bit 13 would buy is unreachable. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
