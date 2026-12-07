@@ -323,6 +323,23 @@ The cause is structural: eight groups force the *scalar* dequantise body, becaus
 them. The scalar body is ~2.6x the tiled one, so the extra cores cannot pay for it. Four groups with
 the tiled body is the optimum for this tile height. Reverted.
 
+**Prefill CBUF weight banks: the formula is required, not conservative (swept, rejected).**
+`CBUF_PREFILL_BANKS` raised only the weight nibble at m>1 and kept the formula's data banks. The
+per-shape prefill counters (about 1500 samples per run) show why it is tempting — the formula leaves a
+128-row `k=4096` tile just two weight banks (0x2a):
+
+| weight banks | prefill wait | `down` 896x4096 | `gate/up` 9728x896 | TTFT |
+| -----------: | -----------: | --------------: | -----------------: | ---: |
+| formula      | 60.0 ms      | 18.82 ms        | 28.63 ms           | 118 |
+| 8            | 57.8         | 16.71           | 28.58              | 117 |
+| 11           | 56.8         | **16.17**       | 28.18              | 115 |
+| 12           | 57.3         | 16.42           | 28.29              | 116 |
+
+Eleven looks like -1.35 ms of TTFT, but the generated ids are **62-63 of 63 tokens different from
+token 0**: with the bank count the tile needs, the stream overflows and the CNA produces garbage,
+which is also why it "runs faster". The formula's two weight banks for that tile are a correctness
+requirement. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
