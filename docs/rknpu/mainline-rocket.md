@@ -719,6 +719,12 @@ being shared between weight and data banks: each task's data-bank use evicts the
 "win" was therefore the skipped load itself, not a real reuse. Bit 13 is unusable on this program;
 reverted.
 
+**The six-part down split is neutral in time and wrong in ids (full 3+3).** The configuration only
+measured per-shape before was run end to end with legal input reuse: TTFT 118.08/117.59/117.27 (median
+117.59) against 117.43 for the shipped build - no gain - and the generated ids differ, so the reuse
+rule does not hold across the down's row-half/K-tile sources even when restricted to a source's own
+column pairs. Reverted; the shipped build is unchanged.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
