@@ -32,6 +32,18 @@ Qwen2-0.5B is already present at
 `qwen2-05b` model entirely; the local lower-case file is the reference checkpoint. The bartowski
 `Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file (same byte size) and was removed.
 
+## Status at the stop (2026-12-08)
+
+Complete: Qwen2-0.5B (local, 531,065,536 B), Qwen3-0.6B (639,446,688), Qwen3.5-0.8B
+(811,843,840), TinyLlama (1,170,781,568), Qwen2.5-1.5B (1,894,532,128), Qwen3.5-2B
+(2,012,012,800). About 3.2 GiB free.
+
+The downloader was stopped when the root filesystem reached 95%: its HEAD size lookup
+for Qwen3-VL returned 0, bypassing the space check, and the 1.61 GiB partial was removed.
+The script now skips a model whose size is unknown. The remaining models (Qwen3-VL,
+Gemma2, Gemma4, Phi3, Qwen3.5-4B, DeepSeekOCR) need external storage; set `MODELS_DIR`
+there and rerun.
+
 ## Running
 
 ```bash

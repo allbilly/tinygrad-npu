@@ -95,6 +95,9 @@ def main() -> None:
       print(f"[skip] {name}: no Q8_0 .gguf in {repo}", flush=True)
       continue
     total = sum(head_size(RESOLVE.format(repo, f)) for f in files)
+    if not total:
+      print(f"[size] {name}: size lookup failed; skipped to protect the disk", flush=True)
+      continue
     plan.append((total, name, repo, files))
   plan.sort()
   free = shutil.disk_usage(BASE).free
