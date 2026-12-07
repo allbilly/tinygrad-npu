@@ -632,6 +632,24 @@ moves the head from 4.53 to 4.71 ms of prefill wait, i.e. nothing: the head is b
 29.5 GB/s stream ceiling and its "input" is a single 1 KB row, so skipping its refetch saves no time.
 Reverted; the reuse that pays is the gate/up pair (25.5 vs 27.2 ms).
 
+**Per-shape fill attribution (computed from the measured waits and each plan's geometry).**
+
+| shape | us/task | TMAC/s | fill/task | fill share | fill total |
+| ----- | ------: | -----: | --------: | ---------: | ---------: |
+| qkv 1152x896 | 175.0 | 0.25 | 60 us | 34% | 1.44 ms |
+| o 896x896 | 154.2 | 0.22 | 60 us | 39% | 1.44 ms |
+| gate/up 9728x896 | 531.2 | 0.35 | 60 us | 11% | 2.88 ms |
+| down 896x4096 | 256.9 | 0.31 | 60 us | 23% | 4.32 ms |
+| head 151936x896 | 657.1 | 0.01 | 60 us | 9% | 0.42 ms |
+| total | | | | | 10.5 ms of 56.5 |
+
+The largest *share* is the narrow pair (o 39%, qkv 34%) but they are only 1.4 ms each because there
+is one task per layer; the largest *absolute* is `down` at 4.3 ms, whose three tasks per core (two
+64-row halves because m<=64 above k=2048, plus the k=768 tile) each read a different input, so reuse
+cannot apply. Making it reuse-legal by splitting columns is the +6.4 -> -0.27 ms zero-sum case already
+measured. A driver-side (m,n,k) tag on the fast submit would sharpen these numbers but cannot change
+the ranking: the fill is spread over every shape, with no single recoverable block.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
