@@ -474,6 +474,21 @@ here the one-row head (7 column slices) and the decode gate/up chain - and singl
 submits have nothing to reuse. Applied globally it corrupts, as the ids show. Not shipped; the
 sound gain is confined to the head (~0.3 ms) and needs per-plan gating.
 
+**Why the 7.6 ms DATA_REUSE win cannot be made legal at this geometry.** The bit only skips a fill
+that is *repeated* for the same input. Counting distinct inputs per core per prefill submit:
+
+| submit | tasks/core | distinct inputs | fills today | fills with reuse |
+| ------ | ---------: | --------------: | ----------: | ---------------: |
+| qkv / o / gate-up (m=128, 3 column parts) | 1 | 1 | 1 | 1 |
+| down merged (2 row halves + k=768) | 3 | 3 | 3 | 3 |
+| head (7 column slices of one row, m=1) | 7 | 1 | 7 | 1 |
+
+Only the head repeats a fill, and its fill is one row (~1 KB, a few us), so a gated bit is worth well
+under 0.1 ms there. Broadening the tasks (more column parts per core) does not reduce distinct inputs
+either: it splits the same activation into more slices, so the fill is still paid once per input and
+the narrower tiles only add chain IRQs - measured earlier as +4.0 ms for a 2x task count. The global
+bit's 7.6 ms came from skipping *required* fills, which is why the ids were wrong.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
