@@ -741,6 +741,12 @@ repair: the six-part task order no longer matches the order the dequantise walks
 split needs its own chain+dequantise implementation. Its timing is neutral regardless (full 3+3:
 117.59 vs 117.43 median), so there is no gain behind that work. Reverted.
 
+**Batching with the legal input bit: no change (measured).** With the batched PC kick
+(`TASK_NUMBER = task_count`, module `rocket-parallel-r8.ko`) and the shipped six-part gate/up plus
+legal DATA_REUSE: gate/up 25.47 ms, down 18.87, prefill total 56.7 against 25.51 / 18.48 / 56.5
+non-batched, first tokens identical. Removing the inter-task completion IRQ entirely changes nothing,
+so the 78.6 us/task the reuse recovers is the CBUF load itself, not the dispatch around it. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
