@@ -538,7 +538,7 @@ cores: `Unbalanced Rockchip matrix task chains`), and the legal points are worse
 | parts | gate/up wait | prefill total |
 | ----: | -----------: | ------------: |
 | 6 | **27.19 ms** | **58.7 ms** |
-| 9 | (see below) | |
+| 9 | 29.76 | 61.7 |
 | 12 | 28.24 | 60.3 |
 
 The shipped rule stays at six, worth -1.14 ms of TTFT (118.82 -> 117.68).
