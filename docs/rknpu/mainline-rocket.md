@@ -489,6 +489,14 @@ either: it splits the same activation into more slices, so the fill is still pai
 the narrower tiles only add chain IRQs - measured earlier as +4.0 ms for a 2x task count. The global
 bit's 7.6 ms came from skipping *required* fills, which is why the ids were wrong.
 
+**A per-plan DATA_REUSE gate is not safe and not worth anything (measured).** The bit was then set
+only where a plan chains more than one task per core with the same `lhs` (the head's column slices
+and the decode gate/up pair): greedy ids still differ, and TTFT is 119.70/119.84/119.14 against
+120.07/120.61/119.53 without it - the predicted sub-0.5 ms, inside noise. The selection is proof that
+"same lhs" is not sufficient either: those chains differ in more than the column range, so the
+hardware's "resident input" is not the same operand. DATA_REUSE is therefore unusable in this model
+in any form; reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
