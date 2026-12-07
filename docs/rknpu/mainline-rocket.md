@@ -624,6 +624,14 @@ and the gate stays at `n >= 4096`. The result is the clean statement of why the 
 amortised by splitting: a split *adds* one task (one fill) per core and legal reuse *saves* one fill
 per core, so the two cancel exactly. The fill is conserved under splitting, not hidden.
 
+**The head chain gains nothing from reuse (measured).** The head is built through
+`int8_task_plan_multi` (seven column-tile sources), which until now carried no reuse bit at all - so
+the reviewer's suspicion was right that it was not receiving it. Setting bit 12 on its follow-on
+tasks (the correct per-core rule: reuse iff the previous task on that core reads the same activation)
+moves the head from 4.53 to 4.71 ms of prefill wait, i.e. nothing: the head is bandwidth-bound at the
+29.5 GB/s stream ceiling and its "input" is a single 1 KB row, so skipping its refetch saves no time.
+Reverted; the reuse that pays is the gate/up pair (25.5 vs 27.2 ms).
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
