@@ -10,6 +10,7 @@ process is not representative:
 Both keep every trial, so the result cannot depend on picking a favourable process.
 """
 import argparse
+import ast
 import hashlib
 import json
 import statistics
@@ -34,16 +35,35 @@ head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 renderer = Path("tinygrad/renderer/rockchip.py")
 
 
+def executable_view(path, rev):
+  """The part of a file that can change behaviour: AST without docstrings, or shell without comments."""
+  data = subprocess.check_output(["git", "show", f"{rev}:{path}"], text=True, stderr=subprocess.DEVNULL)
+  if not path.endswith((".py", ".sh")): return data
+  if path.endswith(".sh"): return "\n".join(line for line in data.splitlines() if not line.lstrip().startswith("#"))
+  def strip(node):
+    for child in ast.walk(node):
+      body = getattr(child, "body", None)
+      if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and \
+         isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        child.body = body[1:] or [ast.Pass()]
+    return ast.dump(node)
+  return strip(ast.parse(data))
+
+
 def source_ok(source, failures):
   if source["tracked_diff_sha256"] != digest: failures.append("source")
-  # The row may predate later commits. Only imported paths matter: a change under
-  # tinygrad or extra/rockchip invalidates it, except host-setup and check scripts that
-  # the benchmark never imports.
+  # The row may predate later commits. Only paths the benchmark imports matter, and only
+  # their executable content: a docstring or comment edit cannot change a measurement.
+  # New host-setup scripts are also ignored because nothing imports them.
   if source["head"] != head:
     shells = ("extra/rockchip/check_", "extra/rockchip/pin_clocks_")
     changed = subprocess.check_output(
       ["git", "diff", "--name-only", source["head"], head, "--", "tinygrad", "extra/rockchip"], text=True).split()
-    if [p for p in changed if not p.startswith(shells)]: failures.append("source")
+    for path in changed:
+      if path.startswith(shells): continue
+      try: same = executable_view(path, source["head"]) == executable_view(path, head)
+      except subprocess.CalledProcessError: same = False  # added or removed
+      if not same: failures.append("source")
   # Renderer is tracked in this tree; an untracked copy would shadow it.
   if str(renderer) in source["untracked_sha256"]: failures.append("renderer")
 
