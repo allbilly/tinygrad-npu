@@ -198,9 +198,13 @@ elif len({tuple(x) for x in bid}) != 1: fails.append("baseline trials disagree w
 if b.get("checkpoint_sha256") != r.get("checkpoint_sha256"): fails.append("checkpoint sha mismatch")
 rid = r.get("generated_ids")
 if not isinstance(rid, list) or len(rid) != 1: fails.append("run has no single trial")
-elif not fails and rid[0] != bid[0]: fails.append("token IDs differ from baseline")
+# A tokenizer fix changes the prompt for the affected models, so their generated ids cannot match
+# the old baseline by construction; report those rows as timing-only instead of failing them.
+same_prompt = b.get("prompt_source") == r.get("prompt_source")
+elif not fails and same_prompt and rid[0] != bid[0]: fails.append("token IDs differ from baseline")
 sha = (r.get("checkpoint_sha256") or "")[:12]
-ids = "match" if not any("token IDs" in f for f in fails) and not any("baseline" in f for f in fails) else "DIFF"
+ids = ("timing" if not same_prompt else
+       "match" if not any("token IDs" in f for f in fails) and not any("baseline" in f for f in fails) else "DIFF")
 decode = r.get("decode_tokens_per_second")
 decode = decode[0] if isinstance(decode, list) and decode else None
 median = b.get("median_decode_tokens_per_second")
