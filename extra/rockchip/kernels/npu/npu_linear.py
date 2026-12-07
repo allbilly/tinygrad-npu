@@ -1677,8 +1677,8 @@ class _FusedInt8Plan:
           # fill they add. Narrow prefill tiles (qkv 1152, o 896) are the opposite: +1.3 ms each.
           _pp = None
           if m > 1 and n >= 4096:
-            _w6 = (-(-n // 6) + 31) // 32 * 32
-            _pp = tuple((i * _w6, min(_w6, n - i * _w6)) for i in range(6) if i * _w6 < n)
+            _w6 = (-(-n // PREFILL_WIDE_PARTS) + 31) // 32 * 32
+            _pp = tuple((i * _w6, min(_w6, n - i * _w6)) for i in range(PREFILL_WIDE_PARTS) if i * _w6 < n)
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
               self.payload.dma + header + payload_offset, weight_dma + column_offset * k,
@@ -2076,6 +2076,7 @@ PREFILL_TILE_W = 12288
 # 0.9560x, 3/3 rounds, host -24.55 ms, device unchanged, logits bitwise. The remaining ~25 ms of
 # host penalty is not the load width and not the loop order; it is the blocked read itself.
 SDK_PREFILL = True
+PREFILL_WIDE_PARTS = 6
 CORES_OVERRIDE: dict[int, int] = {}
 # Harness knob for in-model core-count A/B, e.g. "4864:2,896:2". Empty keeps the shipped 3.
 for _pair in os.getenv("ONPU_CORES_OVERRIDE", "").split(","):
