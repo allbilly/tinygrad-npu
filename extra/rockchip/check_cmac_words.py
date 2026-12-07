@@ -11,7 +11,7 @@ import sys
 from tinygrad.renderer.rockchip import compile_int8_cmac
 from tinygrad.runtime import ops_rockchip
 
-BASE_REV = "940f33dcb"
+BASE_REV = "rknpu-pre-wmma"
 
 src = subprocess.check_output(["git", "show", f"{BASE_REV}:tinygrad/runtime/ops_rockchip.py"], text=True)
 fn = next(n for n in ast.parse(src).body if getattr(n, "name", "") == "_int8_matmul_body")

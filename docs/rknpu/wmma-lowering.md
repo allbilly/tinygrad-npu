@@ -42,7 +42,7 @@ geometry and the three buffer bindings.
 ## Equivalence
 
 `python extra/rockchip/check_cmac_words.py` compares every register word against the encoder at
-`940f33dcb` for all supported task geometries in the ranges used by the 12 models:
+`rknpu-pre-wmma` for all supported task geometries in the ranges used by the 12 models:
 
 ```text
 204 geometries: compiler words identical to 940f33dcb, geometry preserved
