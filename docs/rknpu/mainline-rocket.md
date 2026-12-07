@@ -130,11 +130,24 @@ fused C as function pointers (`params[25]`, `params[26]`). The C now builds the
 rocket job from the vendor task array, passes `in_bos=[cmd,payload,weight]`,
 `out_bos=[out]`, and syncs with `FINI_BO`/`PREP_BO`. Results:
 
-| test | raw path | fused + shim |
-| ---- | -------- | ------------ |
-| synthetic `NPULinear` 896x896 | 5.96 ms/call | **2.58 ms/call** |
-| qwen2-05b full 3+3, TTFT | 699.69 ms | **544.10 ms** |
-| qwen2-05b full 3+3, decode | 4.3601 tok/s | **5.399 tok/s** |
+| test | raw path | fused + shim | + kernel module (600 MHz, IOMMU) |
+| ---- | -------- | ------------ | ------------------------------- |
+| synthetic `NPULinear` 896x896 | 5.96 ms/call | **2.58 ms/call** | — |
+| qwen2-05b full 3+3, TTFT | 699.69 ms | **544.10 ms** | **201.65 ms** |
+| qwen2-05b full 3+3, decode | 4.3601 tok/s | **5.399 tok/s** | **16.9519 tok/s** |
+
+The module row is the local qwen2 row after loading
+`/home/orangepi/rocket-6.18.24/rocket.ko rocket_npu_clk_hz=600000000` (081 clock +
+089 clocks-by-name + IOMMU keep-attach). The generated ids match the fused
+report exactly and `problems=[]`.
+
+Post-kernel `fused_stats` on a quick run: `sync_ns` 0.52 s (was 1.70 s),
+`submit_ns` 12.8 ms — the clock and keep-attach removed ~3.3x of the wait.
+A core-count A/B on the 4864-wide layers (`4864:2`) gave 16.84 tok/s vs 16.95
+with the shipped 3-core split, so it was not adopted. The remaining gap to the
+documented 141-146 ms / 41-49 tok/s is ~1.4-1.7x TTFT and ~2.5-2.9x decode; it
+is per-task dispatch at 600 MHz. `086` batched submit does not apply to INT8
+(CACC clears per kick), and 1 GHz needs the voltage patch with V/f risk.
 
 The first 58 of 63 greedy tokens match the raw path; the last five diverge
 (rounding-level difference between the fused and raw accumulations), and the

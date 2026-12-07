@@ -2024,6 +2024,11 @@ PREFILL_TILE_W = 12288
 # host penalty is not the load width and not the loop order; it is the blocked read itself.
 SDK_PREFILL = True
 CORES_OVERRIDE: dict[int, int] = {}
+# Harness knob for in-model core-count A/B, e.g. "4864:2,896:2". Empty keeps the shipped 3.
+for _pair in os.getenv("ONPU_CORES_OVERRIDE", "").split(","):
+  if ":" in _pair:
+    _w, _c = _pair.split(":")
+    CORES_OVERRIDE[int(_w)] = int(_c)
 # A/B: the ssm_alpha+ssm_beta fusion is suspected of breaking numerics (logits are zero in the
 # fused stack while stock Linears give real logits). Set False to grade the unfused path.
 FUSE_ALPHA_BETA = True
