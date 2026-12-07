@@ -577,6 +577,16 @@ task's own time barely moves. So the constant is per dispatch, independent of th
 a taller-K / narrower-N layout would add tasks and lose, and the only lever is fewer tasks, which the
 one-to-two-per-core geometry already minimises.
 
+**The DATA_REUSE audit selects the case that already failed.** Dumping the baked registers of the
+only chains that carry more than one task per core (gate/up at six parts; the head) shows they are
+already maximally shareable: every task's register program carries the same lhs address
+(`0x1070 = 0x1000000`), the same row count (`0x1084` high half) and the same K; only the weight and
+output offsets differ, by construction in `_int8_matmul_body`. So "set bit 12 only where consecutive
+tasks share lhs and rows" is exactly the condition the earlier gated arm applied - and it corrupted
+the ids. There is no tighter legal subset to find: the qualifying plans are the ones that failed,
+which means the bit's behaviour on this program is not the notes' simple "skip the refetch" model
+(it rewrites `CNA_CBUF_CON0` per task, and reuse depends on the bank state the rewrite changes).
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
