@@ -231,10 +231,22 @@ prefill instead gives NPU wait 60.5 ms, quantise 6.5, dequantise 12.6, submit
 1.1, and ~40 ms of tinygrad CPU kernels outside the fused calls; the gap is
 prefill throughput on both sides, not dispatch.
 
-**1 GHz is not worth it and is not stable.** At 1 GHz + 0.85 V the first trial
-ran TTFT 119.8 ms / 49.97 tok/s and the next two collapsed to 200 ms/token;
-`dmesg` shows no fault, the applied clock reads back 1000000000 Hz, and 600 MHz
-is reproducible. Keep `rocket_npu_clk_hz=600000000`.
+**1 GHz trades TTFT for decode, so 600 MHz stays.** Sampling
+`/sys/kernel/debug/clk/clk_summary` every 0.5 s through a full 1 GHz run shows
+`scmi_clk_npu` at 1000000000 for the whole run (200000000 only while idle), so
+the rate is applied. At that rate: **TTFT 119.00 ms on all three trials**
+(121.6 at 600 MHz) but decode **45.16/46.29/45.16** against 49.5 at 600 — the
+host half of decode loses ~9%. The clock does not buy back the remaining TTFT
+either: 119.0 is still 5% off 113.37. Keep `rocket_npu_clk_hz=600000000`.
+
+**What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
+core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
+work is spread over the submits, not stacked in one kernel. The warm-prefill
+split is NPU wait 60.5 ms against 6.5 quantise + 12.6 dequantise + 1.1 submit +
+~40 ms of CPU kernels, so the gap to 113.37 is a few percent of both halves, not
+one dispatch cost. Levers measured and excluded: NPU clock (above), DDR (already
+2112), PC task chaining, task count, CBUF banks, cache-sync size (4.4 ms of the
+whole prefill), and dequantise vector width (documented 0.9998x, latency-bound).
 
 ### Crash record (2026-12-07)
 
