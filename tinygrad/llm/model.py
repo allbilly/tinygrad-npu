@@ -1994,8 +1994,11 @@ class Transformer:
     if arch == 'minicpm3' and 'blk.0.attn_kv_b.weight' in state_dict:
       minicpm3_v_head_dim = state_dict['blk.0.attn_output.weight'].shape[1] // n_heads
       nope = head_dim - rope_dim
+      want = (n_heads * (nope + minicpm3_v_head_dim), kv_lora_rank)
       for i in range(num_blocks):
-        fused = state_dict.pop(f'blk.{i}.attn_kv_b.weight').reshape(n_heads, nope + minicpm3_v_head_dim, -1)
+        raw = state_dict.pop(f'blk.{i}.attn_kv_b.weight')
+        if raw.shape != want: raise ValueError(f'MiniCPM3 fused kv shape {raw.shape} does not fit {want}')
+        fused = raw.reshape(n_heads, nope + minicpm3_v_head_dim, -1)
         state_dict[f'blk.{i}.attn_k_b.weight'] = fused[:, :nope].transpose(1, 2)
         state_dict[f'blk.{i}.attn_v_b.weight'] = fused[:, nope:]
 
@@ -2021,8 +2024,11 @@ class Transformer:
       factor_key = 'rope_factors_' + ('long' if max_context > original else 'short') + '.weight'
       if factor_key not in state_dict: raise ValueError(f'LongRoPE requires {factor_key}')
       rope_factors = tuple(float(v) for v in state_dict.pop(factor_key).tolist())  # consumed here, not a weight
-      # Concentration the reference applies when the requested context exceeds the original one.
-      if max_context > original: rope_mscale = math.sqrt(1.0 + math.log(max_context / original) / math.log(original))
+      # Concentration is a property of the checkpoint (context_length / original), not of the
+      # requested context; `max_context` is clamped to context_length, so a max_context test here
+      # would never fire.
+      scale = kv[f'{arch}.context_length'] / original
+      if scale > 1: rope_mscale = math.sqrt(1.0 + math.log(scale) / math.log(original))
 
     # Keep packed GGUF Q/K weights intact with interleaved RoPE when no norm/bias precedes RoPE; otherwise permute weights.
     # llama keeps the weight-permute + non-interleaved path. Upstream's packed interleaved path is
