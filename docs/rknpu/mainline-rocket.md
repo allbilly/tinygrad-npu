@@ -256,7 +256,23 @@ sudo insmod drivers/accel/rocket/rocket.ko rocket_npu_clk_hz=600000000
 
 600 MHz is the validated operating point (~1.43x); the driver parks back to
 200 MHz on runtime-suspend, so the pin is safe. Raising beyond 600 MHz needs the
-voltage patch and is not worth it on this board.
+voltage patch and is not worth it on this board (measured 1 GHz: 17.16 vs 16.95 tok/s).
+
+#### Clock-prep script on mainline
+
+`~/prepare_clocks_rk3588.sh` (backup `.bak`) was made mainline-aware:
+
+- CPU cpuidle disable + `performance` governor, and the GPU `fb000000.gpu`
+  devfreq pin, still apply.
+- The NPU has no `fdab0000.npu` devfreq node. The script reports and validates
+  the `rocket_npu_clk_hz` module parameter (must be >= 600 MHz) instead of
+  writing a devfreq node.
+- The DDR `dmc` devfreq node is absent; that step is skipped rather than failed.
+
+`--check` on this host: NPU param `1000000000` (1 GHz module loaded), DDR
+skipped, GPU 300 MHz / 1 GHz, CPUs on `ondemand` until the script runs as root.
+Usage: `sudo ~/prepare_clocks_rk3588.sh` (or `--check` / `--status`, read-only).
+The NPU clock itself is still controlled only by `insmod ... rocket_npu_clk_hz=...`.
 
 With 081+089 and the IOMMU patch, the remaining qwen2 gap is split between the
 clock (now fixed), the per-submit wait, and the ~1.5 ms host per-call cost. The
