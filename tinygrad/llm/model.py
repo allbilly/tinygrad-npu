@@ -695,6 +695,11 @@ class TransformerConfig:
   attn_res_normed: bool = False
   attn_head_gate: bool = False
   mla_nope: bool = False  # NoPE (No Positional Embeddings)
+  # MiniCPM3: run decode attention as one int8 kernel over the per-head Q8 weights instead of
+  # four fp32 matmuls. Those matmuls stream 6.5 MB/layer/token and measured 203 ms of a 335 ms
+  # ctx-64 token; the kernel keeps the checkpoint's Q8 bytes (1.6 MB/layer). Set only when the
+  # packed weights are attached (see `from_gguf`).
+  mla_q8: bool = False
   compress_ratios: tuple[int, ...] = ()
   kv_source_layers: tuple[int, ...] = ()
   indexer_candidates: IndexerCandsConfig|None = None
@@ -1370,6 +1375,12 @@ class MLATransformerBlock(FFNBlock):
     self.attn_v_b = {"weight": Tensor.zeros(config.n_heads, config.v_head_dim, config.kv_lora_rank)}
     self.attn_output = Linear(config.n_heads * config.v_head_dim, config.dim, bias=False)
     self.indexer = Indexer(config) if config.indexer else None
+    if config.mla_q8:
+      from kernels.cpu import mla_native as _mla
+      kb_bytes, vb_bytes, _ = _mla.sizes(config.n_heads, config.head_dim - config.rope_dim,
+                                         config.kv_lora_rank, config.rope_dim, config.v_head_dim)
+      self.mla_kb_q8 = Tensor.empty(kb_bytes, dtype=dtypes.uint8, device="CPU")
+      self.mla_vb_q8 = Tensor.empty(vb_bytes, dtype=dtypes.uint8, device="CPU")
     if config.attn_output_gate: self.attn_gate = Linear(config.dim, config.n_heads * config.v_head_dim, bias=False)
     if config.attn_head_gate: self.attn_gate = Linear(config.dim, config.n_heads, bias=False)
 
@@ -1381,10 +1392,6 @@ class MLATransformerBlock(FFNBlock):
     q_nope, q_rope = q[..., :q_nope_head_dim], q[..., q_nope_head_dim:]
     freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos)) if not self.config.mla_nope else None
     if freqs is not None: q_rope = apply_rope(q_rope, freqs, self.config.rope_interleave)
-    if 'weight_scale_inv' in self.attn_k_b:
-      q_nope = fp8_matmul(q_nope, self.attn_k_b['weight'], self.attn_k_b['weight_scale_inv'], self.kv_b_block_size[::-1])
-    else: q_nope = q_nope @ self.attn_k_b['weight'].transpose(-1, -2)
-    q = q_nope.cat(q_rope, dim=-1)
 
     kv_a = self.attn_kv_a_mqa(x)
     c_kv = self.attn_kv_a_norm(kv_a[..., :self.config.kv_lora_rank])
@@ -1392,7 +1399,23 @@ class MLATransformerBlock(FFNBlock):
     if freqs is not None: k_rope = apply_rope(k_rope, freqs, self.config.rope_interleave)
 
     k_store = c_kv.reshape(B, 1, T, self.config.kv_lora_rank).cat(k_rope.reshape(B, 1, T, self.config.rope_dim), dim=-1)
-    k = _cache_prefix(_update_cache(self.cache_k, k_store, start_pos, 2), start_pos, T, 2)
+    cache = _update_cache(self.cache_k, k_store, start_pos, 2)
+    # Decode: one int8 kernel for the two per-head projections and the attention itself. It needs
+    # the *unprojected* q_nope, so it runs before `attn_k_b`; the gates are not on this path.
+    if self.config.mla_q8 and not self.config.attn_output_gate and not self.config.attn_head_gate and resolve(T == 1):
+      from kernels.cpu import mla_native
+      if not hasattr(self, '_mla_scores'):
+        # scratch, not a parameter: created after `load_state_dict` so the strict loader never asks
+        # for it (a Tensor attribute at construction time makes it a required state key).
+        self._mla_scores = Tensor.empty(self.config.n_heads * self.config.max_context, dtype=dtypes.float, device="CPU")
+      scale = (self.config.yarn and self.config.yarn.mscale or 1.0) ** 2 / self.config.head_dim ** 0.5
+      return self.attn_output(mla_native.decode(q_nope, q_rope, cache, self.mla_kb_q8, self.mla_vb_q8,
+                                                scale, start_pos[0], self._mla_scores))
+    if 'weight_scale_inv' in self.attn_k_b:
+      q_nope = fp8_matmul(q_nope, self.attn_k_b['weight'], self.attn_k_b['weight_scale_inv'], self.kv_b_block_size[::-1])
+    else: q_nope = q_nope @ self.attn_k_b['weight'].transpose(-1, -2)
+    q = q_nope.cat(q_rope, dim=-1)
+    k = _cache_prefix(cache, start_pos, T, 2)
     v = k[..., :self.config.kv_lora_rank]
 
     attn = q @ k.transpose(-1, -2) * ((self.config.yarn and self.config.yarn.mscale or 1.0) ** 2 / self.config.head_dim ** 0.5)
@@ -2034,17 +2057,29 @@ class Transformer:
     # zero extent. A zero rope dim is never meaningful, so fall back to the head dimension.
     rope_dim, log_mul = (kv.get(f'{arch}.rope.dimension_count', head_dim) or head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
     # MiniCPM3 stores K and V fused per head: (n_heads, nope + v_head_dim, kv_lora_rank).
-    minicpm3_v_head_dim = 0
+    minicpm3_v_head_dim, mla_q8 = 0, False
     if arch == 'minicpm3' and 'blk.0.attn_kv_b.weight' in state_dict:
       minicpm3_v_head_dim = state_dict['blk.0.attn_output.weight'].shape[1] // n_heads
       nope = head_dim - rope_dim
       want = (n_heads * (nope + minicpm3_v_head_dim), kv_lora_rank)
+      try:
+        from kernels.cpu import mla_native  # only importable when extra/rockchip is on the path
+      except ImportError:
+        mla_native = None
       for i in range(num_blocks):
         raw = state_dict.pop(f'blk.{i}.attn_kv_b.weight')
         if raw.shape != want: raise ValueError(f'MiniCPM3 fused kv shape {raw.shape} does not fit {want}')
         fused = raw.reshape(n_heads, nope + minicpm3_v_head_dim, -1)
         state_dict[f'blk.{i}.attn_k_b.weight'] = fused[:, :nope].transpose(1, 2)
         state_dict[f'blk.{i}.attn_v_b.weight'] = fused[:, nope:]
+        if mla_native is not None:
+          # The decode kernel reads the checkpoint's Q8 body directly; the fp16 copies above stay
+          # for the prefill path and for any run that does not attach the kernel.
+          kb8, vb8 = mla_native.pack(state_dict[f'blk.{i}.attn_k_b.weight'].float().numpy(),
+                                     state_dict[f'blk.{i}.attn_v_b.weight'].float().numpy())
+          state_dict[f'blk.{i}.mla_kb_q8'] = Tensor(kb8, dtype=dtypes.uint8, device="CPU")
+          state_dict[f'blk.{i}.mla_vb_q8'] = Tensor(vb8, dtype=dtypes.uint8, device="CPU")
+      mla_q8 = mla_native is not None
 
     # ChatGLM2/3: split q|k|v, reorder Q/K rows from adjacent-pair to half-split rotary. Runs after
     # `rope_dim` (needed for the partial rotary prefix) and before the yarn/RoPE-weight pass below,
@@ -2126,7 +2161,7 @@ class Transformer:
       shared_expert_gate=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0)}.ffn_gate_inp_shexp.weight" in state_dict,
       dense_hidden_dim=kv.get(f'{arch}.feed_forward_length', 0) if kv.get(f'{arch}.leading_dense_block_count', 0) else 0,
       routed_scaling_factor=kv.get(f'{arch}.expert_weights_scale', 1.0), attn_output_gate=arch in ('qwen35', 'qwen35moe', 'kimi-k3', 'qwen4exp'),
-      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=forward_interleave, mla_nope=mla_nope,
+      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=forward_interleave, mla_nope=mla_nope, mla_q8=mla_q8,
       conv_kernel=conv_kernel, conv_layers=conv_layers,
       qkv_bias='blk.0.attn_q.bias' in state_dict,
       expert_bias=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0) + kv.get(f'{arch}.hash_layer_count', 0)}.exp_probs_b.bias" in state_dict,
