@@ -360,6 +360,22 @@ generated tokens matching the reference in every arm:
 All within 1.3%, i.e. noise: the prefill wait is the weight stream and the arithmetic, not how the
 tile is cut. No variant is shipped; the default geometry stays.
 
+**The prefill wait is not clock-bound either (per-shape counters at both clocks).**
+
+| prefill wait | 1 GHz | 600 MHz |
+| ------------ | ----: | ------: |
+| total        | 59.0 ms | 60.0 ms |
+| qkv 1152x896 | 4.01 | 4.18 |
+| o 896x896    | 3.66 | 3.64 |
+| gate/up 9728x896 | 27.95 | 28.58 |
+| down 896x4096 | 18.67 | 18.95 |
+| TTFT         | 117 | 119 |
+
+A 1.67x compute clock buys 1.0 ms of 60, so the prefill limit is the CNA/CBUF data path, not the MAC
+clock. `final3`'s 113.37 implies ~54 ms of prefill wait, which no clock this board validates reaches;
+a prefill-at-1-GHz / decode-at-600 split would land at ~117 ms and is not worth its complexity or the
+1 GHz instability. 600 MHz stays.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
