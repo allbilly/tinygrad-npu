@@ -650,6 +650,13 @@ cannot apply. Making it reuse-legal by splitting columns is the +6.4 -> -0.27 ms
 measured. A driver-side (m,n,k) tag on the fast submit would sharpen these numbers but cannot change
 the ranking: the fill is spread over every shape, with no single recoverable block.
 
+**1 GHz is neutral with the current configuration (measured).** The full 3+3 at 1 GHz with the
+K-tile merge, six-part wide gate/up and legal DATA_REUSE: TTFT 118.05/117.64/117.45 (median 117.64)
+against 117.64 at 600 MHz, decode 49.93 vs 50.06, greedy ids identical. The run was clean (no silent
+slowdown), so the clock applied - and it moves TTFT by 0.00 ms while costing 0.13 tok/s of decode.
+The optimizations added since the last 1 GHz test removed the clock-sensitive dispatch component, so
+a prefill-only clock split would trade decode for nothing. 600 MHz stays.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
