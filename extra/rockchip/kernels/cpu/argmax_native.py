@@ -5,10 +5,9 @@ Why this exists: `logits.argmax(-1)` over the 248,320-wide vocabulary measured *
 temperature 0 that reduction is the whole sampler, so it is 6.6 ms of the decode gap sitting in a
 single reduce.
 
-The kernel is the reference's (`llm/kernels/
-rockchip_greedy.py:10 _argmax`): four float4 accumulators, 16 elements per iteration, first-maximum
-tie-break so it selects the same index as `argmax`. Ported rather than re-derived because the
-comparison above is against that exact kernel.
+The kernel is the reference tree's (`llm/kernels/rockchip_greedy.py:10 _argmax`): four float4
+accumulators, 16 elements per iteration, first-maximum tie-break so it selects the same index as
+`argmax`. Ported rather than re-derived because the comparison above is against that exact kernel.
 
 Guarded to finite fp32 2-D inputs of at most 64 rows and 2^20 columns; everything else falls back to
 `logits.argmax(-1)`, which is the same value at 78x the cost.
