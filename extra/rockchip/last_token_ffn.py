@@ -32,14 +32,11 @@ def install(model) -> int:
   if block is None or getattr(block, "_last_token_ffn", False): return 0
   inner = block._feed_forward
 
-  def feed_forward(x: Tensor, tokens: Tensor | None = None, residual: Tensor | None = None,
-                   res_scale: float = 1.0, **kwargs):
-    # Decode (T=1) and symbolic shapes keep the original path. `res_scale` is MiniCPM4's
-    # residual weight; it must be forwarded or the block silently runs with 1.0.
-    if x.ndim != 3 or not isinstance(x.shape[1], int) or x.shape[1] == 1:
-      return inner(x, tokens, residual, res_scale, **kwargs)
+  def feed_forward(x: Tensor, tokens: Tensor | None = None, residual: Tensor | None = None, **kwargs):
+    # Decode (T=1) and symbolic shapes keep the original path.
+    if x.ndim != 3 or not isinstance(x.shape[1], int) or x.shape[1] == 1: return inner(x, tokens, residual, **kwargs)
     if residual is not None: residual = residual[:, -1:]
-    return inner(x[:, -1:], tokens, residual, res_scale, **kwargs)
+    return inner(x[:, -1:], tokens, residual, **kwargs)
 
   block._feed_forward = feed_forward
   block._last_token_ffn = True

@@ -855,7 +855,7 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=config.ffn_down_bias)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None, res_scale:float=1.0) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
     def _down(t:Tensor, pack=None) -> Tensor:
       # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
       # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
@@ -864,11 +864,7 @@ class FFNBlock:
       # `pack` is `ffn_pack_native.Pack`: the down projection then fills its own int8 payload from
       # the gate/up planes instead of quantising `t`, so there is nothing to add to a residual
       # before the submit - the dequantise still adds it, or the caller does.
-      # `res_scale` is the block's residual weight (1.0 except MiniCPM4). The fused C only computes
-      # `dequant + r`, so the caller passes an already-scaled `r`; here it only guards the explicit add.
       kwargs = {} if pack is None else {"pack": pack}
-      # `res_ffn` already hands over `xs * residual_scale`, so the residual is added as given;
-      # scaling it here again would square the weight.
       if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
         return self.ffn_down(t, residual=residual, **kwargs)
       out = self.ffn_down(t, **kwargs)
@@ -980,32 +976,31 @@ class FFNBlock:
         # and their `_attention` still takes the 3-argument form.
         if residual is None: return self._attention(h, start_pos, mask), mask
         return self._attention(h, start_pos, mask, residual), mask
-      # MiniCPM4 weights both stream adds by `residual_scale` (reference model.py:288,291). The fused
-      # branches only compute `dequant + r`, so they hand over an already-scaled stream; at scale 1.0
-      # every expression below is the original one, which keeps the other arches bitwise.
+      # MiniCPM4 weights both stream adds by `residual_scale` (reference model.py:288,291), which is
+      # `x + rs*sublayer(x)`. The fused branch hands the residual to the dequantise, which only adds
+      # it (`dequant + r`), so it can express the unscaled form alone. At rs != 1.0 use the explicit
+      # arms; scaling the stream instead of the sublayer output transposes the operands.
       rs = self.config.residual_scale
-      if self.fused_residual_attn:
+      if self.fused_residual_attn and rs == 1.0:
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
         # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
         # prefill). Same two fp32 operations in the same order, so it is bitwise.
-        res_attn = (lambda xs, sublayer: sublayer(xs, xs)) if rs == 1.0 else \
-                   (lambda xs, sublayer: sublayer(xs, xs*rs))
+        res_attn = lambda xs, sublayer: sublayer(xs, xs)
       else:
         res_attn = (lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])) if rs == 1.0 else \
                    (lambda xs, sublayer: (xs + rs*(ret:=sublayer(xs))[0], ret[1]))
-      if (FFN_RESIDUAL_FUSED and getattr(self, "ffn_down", None) is not None
+      if (FFN_RESIDUAL_FUSED and rs == 1.0 and getattr(self, "ffn_down", None) is not None
           and not hasattr(self, 'ffn_gate_exps') and getattr(self.ffn_down, "accepts_residual", False)):
         # The ffn residual has no fused path in this block today; `_feed_forward(residual=)` gives it
         # the same treatment `attn_output` already gets, deleting one hidden-width add per layer.
-        res_ffn = (lambda xs, sublayer: sublayer(xs, xs)) if rs == 1.0 else \
-                  (lambda xs, sublayer: sublayer(xs, xs*rs))
+        res_ffn = lambda xs, sublayer: sublayer(xs, xs)
       else:
         res_ffn = (lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])) if rs == 1.0 else \
                   (lambda xs, sublayer: (xs + rs*(ret:=sublayer(xs))[0], ret[1]))
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r, rs), None)
+      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
