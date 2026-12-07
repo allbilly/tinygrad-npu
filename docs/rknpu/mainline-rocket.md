@@ -609,6 +609,14 @@ formula has no `n` term and only `k` and `m` enter it:
 So "constant banks plus bit 12" is exactly the configuration the gated arm already used, and it
 corrupted the ids. Neither gating nor bank constancy makes the bit legal on this program.
 
+**The DATA_REUSE bit is legal on non-first chain tasks only (and worth ~0.2 tok/s).** A single-shape
+diagnostic settled the mechanism: with bit 12 on *every* task of a 128x9728x896 call, **all 1,245,184
+elements differ** - a first task has nothing resident, so the CNA skips its input load. Setting the
+bit only on tasks that follow another on the same core makes that call **bitwise identical**
+(0 differing elements), and the model keeps identical greedy ids. Shipped; TTFT 117.68 -> 117.64 ms,
+decode 49.84 -> 50.06 tok/s. The gain is small because only gate/up (2 tasks per core) and the head
+chain have a follow-on task to reuse for; single-task-per-core submits have none.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
