@@ -352,8 +352,16 @@ def int8_sdk_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, out_dma:int, l
   return cmd, task, tasks, core_mask, subcores, parts
 
 
+def _decode_parts_count(m:int, n:int, k:int) -> int:
+  # Rocket runs the slices of one job serially. Fewer kicks for Qwen2-0.5B's
+  # decode projections; keep the existing geometry for other shapes.
+  if m == 1 and (n,k) in {(1152,896), (896,896), (896,4096), (896,768)}: return 1
+  if (m,n,k) == (1,9728,896): return 2
+  return 3
+
+
 def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma:int, lhs_dma:int,
-                   rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None
+                   rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None, *, parallel:bool=False
                    ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
                               tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
   """Command buffer, task array and part table for one INT8 matmul at explicit device addresses.
@@ -363,6 +371,7 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   the returned buffers and must `dev.free` them. `parts` overrides the split (EXP-A); `cores`
   then no longer describes the task count, so `_encode_task_chain` takes the part count instead.
   """
+  if not parallel and cores == 3 and parts is None: cores = _decode_parts_count(m,n,k)
   parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
   bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
   cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,len(parts))
@@ -370,7 +379,7 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   return cmd, task, tasks, core_mask, subcores, parts
 
 
-def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...]
+def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...], *, parallel:bool=False
                          ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
                                     tuple[tuple[int, int], ...], tuple[tuple[tuple[int,int], ...], ...]]:
   """One submit carrying several INT8 matmuls that read *different* activations.
@@ -381,7 +390,7 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
   So no register or encoding change is needed -- `_encode_task_chain` already lays out arbitrary
   bodies, requiring only `tasks % active_cores == 0`.
 
-  Every source must use 3 cores (3 parts each), so two sources give 6 bodies = 2 tasks per core.
+  Sources share a split count so that their per-part chains have the same length.
   The saving is the measured **0.920 ms fixed cost per submit**: merging two submits into one is
   worth ~0.92 ms, and halving a 603-submit prefill is worth ~0.28 s.
 
@@ -391,8 +400,9 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
   """
   per_source: list[list[tuple[int, ...]]] = []
   part_tables: list[tuple[tuple[int, int], ...]] = []
+  cores = 3 if parallel else max(_decode_parts_count(m,n,k) for m,n,k,*_ in sources)
   for m, n, k, lhs_dma, rhs_dma, out_dma in sources:
-    parts = _matmul_parts(m, n, k, 3, int8=True, parts=round_up_parts(n, round_up(ceildiv(n, 3), 32)))
+    parts = _matmul_parts(m, n, k, cores, int8=True, parts=round_up_parts(n, round_up(ceildiv(n, cores), 32)))
     # The body takes this PART's width for both `n` and `stride` (the validator requires stride==n).
     # Passing the full n made the fused qkv (n=8192) illegal: n<=4096 when m>1.
     per_source.append([_int8_matmul_body(m, w, k, lhs_dma, rhs_dma + offset*k,
@@ -402,9 +412,8 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
   # core 0's tasks for every source, then core 1's, ... Appending per source instead would chain two
   # column ranges of the same core, which is a different (and wrong) task sequence.
   bodies: list[tuple[int, ...]] = [per_source[src][core]
-                                   for core in range(3) for src in range(len(per_source))]
-  if len(bodies) % 3: raise ValueError(f'unbalanced merged chain: {len(bodies)} tasks over 3 cores')
-  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev, tuple(bodies), 3)
+                                   for core in range(cores) for src in range(len(per_source))]
+  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev, tuple(bodies), cores)
   return cmd, task, tasks, core_mask, subcores, tuple(part_tables)
 
 
