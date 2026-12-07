@@ -563,6 +563,20 @@ to every prefill shape:
 Narrow tiles pay the ~54 us per-task fill without the wide tile's CBUF-fit gain, so the gate stays at
 `n >= 4096` (gate/up only). No prefill shape in this model both benefits and is left out.
 
+**The per-task fill does not depend on task height (measured directly).** The gate/up shape was run
+with the same six column parts at m=128 and at m=64 (`FORCE_MROWS64`), reading the driver's
+`rocket_task_ns`/`cnt` in both arms:
+
+| gate/up, six parts | wait | tasks (3 runs) | mean task |
+| ----------------- | ---: | ------------: | --------: |
+| m=128 | 27.26 ms | 3843 | 197.2 us |
+| m=64 | **30.57 ms** | **4275** | 188.4 us |
+
+The +3.3 ms for +432 tasks (48 more per prefill per core) is ~69 us of fill per extra task, while the
+task's own time barely moves. So the constant is per dispatch, independent of the activation height:
+a taller-K / narrower-N layout would add tasks and lose, and the only lever is fewer tasks, which the
+one-to-two-per-core geometry already minimises.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
