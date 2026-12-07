@@ -1084,7 +1084,20 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
-    if key.k2:
+    _mrg5 = bool(key.k2) and key.m_rows == 2 * key.m
+    if _mrg5:
+      planes_serial = "".join(f"""
+  for (int t = 0; t < {2 * key.m}; t++) {{
+    int g = t / {key.m}, row = t - g*{key.m};
+    const int *s0 = raw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+    const int *s1 = raw + {2 * key.m * key.n} + {(dst_col + offset) * (2 * key.m)} + (long)t*{width};
+    float a0 = scales[t], a1 = scales[{2 * key.m} + t];
+    {'__fp16' if key.out_half else 'float'} *dst = out + (long)t*{key.n} + {dst_col + offset};
+    for (int j = 0; j < {width}; j++)
+      dst[j] = (float)s0[j]*a0*w_scale[{wcol + offset} + j]
+             + (float)s1[j]*a1*w_scale[{key.n + wcol + offset} + j];
+  }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+    elif key.k2:
       planes_serial = "".join(f"""
   for (int row = 0; row < {key.m}; row++) {{
     const int *s0 = raw + {offset * key.m} + (long)row*{width};
@@ -1198,9 +1211,26 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # or a part-blocked row-major one. It carried only the row-major form, so with the pool on an
       # SDK plan read a blocked plane row-major - the same defect as `sdk = False` (M522), one
       # branch over. `check_sdk_linear.py` is the gate and it fails without this.
-      _tile_pool = (key.sdk and DQ_TILE and key.m % 32 == 0
+      if _mrg5:
+        dq_rows = "".join(f"""
+    {{
+      const int *m0 = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m} + (long)row*{width};
+      const int *m1 = draw + {2 * key.m * key.n} + {(dst_col + offset) * (2 * key.m)} + (long)t*{width};
+      float ma0 = dscales[t], ma1 = dscales[{2 * key.m} + t];
+      {'__fp16' if key.out_half else 'float'} *md = dout + (long)t*{key.n} + {dst_col + offset};
+      for (int j = 0; j < {width}; j++)
+        md[j] = (float)m0[j]*ma0*dw[{wcol + offset} + j] + (float)m1[j]*ma1*dw[{key.n + wcol + offset} + j];
+    }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+        dq_loop = f"""  int total = {2 * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t = lo; t < hi; t++) {{
+    int g = t / {key.m}, row = t - g*{key.m};{{dq_rows}}
+  }}"""
+      _tile_pool = (not _mrg5 and key.sdk and DQ_TILE and key.m % 32 == 0
                     and (regions * key.m) % (QZ_THREADS * 32) == 0)
-      if _tile_pool:
+      if _mrg5:
+        pass
+      elif _tile_pool:
         # Same 32x32 tile as the serial path, inside each pool thread's 32- or 64-row slice. The
         # slice is 32-aligned by the guard, and a region boundary is a multiple of 32 rows, so a
         # tile never crosses regions.
@@ -1560,7 +1590,8 @@ class _FusedInt8Plan:
         self.shape = (rows_total, n_merged)
         # The dequantise's output dtype; `OUT_HALF` asks for it on the wide gate/up family only.
         self.out_dtype = dtypes.half if out_half else dtypes.float
-        header = round_up(rows_total * 4, 64)
+        merged_k2 = bool(k2) and m_rows == 2 * m
+        header = round_up(rows_total * 4 * (2 if merged_k2 else 1), 64)
         stride = payload_stride or k
         # A shared stride (`stride > k`) is the FFN pack's one-payload-for-three-groups form. The
         # row-half chains below must then address the second half at `m*stride`, not `m*k`; both
@@ -1575,7 +1606,7 @@ class _FusedInt8Plan:
             dev.sync(self.payload, rk.RKNPU_MEM_SYNC_TO_DEVICE)
             dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
         else:
-            self.payload = _payload_buffer(dev, rows_total, stride)
+            self.payload = _payload_buffer(dev, rows_total, stride, 2 if merged_k2 else 1)
             self.out = _plane_buffer(dev, rows_total, n_merged, plane_slots, buffer_slot)
         # Set by the SDK branch below and never reset afterwards: `key.sdk` is what selects the
         # blocked dequantise index for the SDK body's (n/4, m, 4) plane.
@@ -1661,7 +1692,16 @@ class _FusedInt8Plan:
               weight_b_dma + column_offset * split_k, parallel=parallel)
           if (tasks_b, parts_b, mask_b, subcores_b) != (tasks, parts, core_mask, subcores):
             raise ValueError("split chain geometry disagrees with the first chain")
-        if k2:
+        if merged_k2:
+          _lhs = self.payload.dma + header + payload_offset
+          _out = self.out.dma + plane_offset
+          cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, (
+              (m, n, k, _lhs, weight_dma + column_offset * k, _out),
+              (m, n, k, _lhs + m * stride, weight_dma + column_offset * k, _out + m * n * 4),
+              (2 * m, n, k2, _lhs + k, weight_b_dma + column_offset * k2,
+               _out + 2 * m * n * 4)), parallel=parallel, in_stride=stride)
+          cmd_b = task_b = None
+        elif k2:
           cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, (
               (m, n, k, self.payload.dma + header + payload_offset,
                weight_dma + column_offset * k, self.out.dma + plane_offset),
@@ -1828,14 +1868,14 @@ def _device(name: str):
     return dev
 
 
-def _payload_buffer(dev, m: int, stride: int):
+def _payload_buffer(dev, m: int, stride: int, scales: int = 1):
     """fp32 per-row scales in a 64-aligned header, then the int8 codes, in one NPU mapping.
 
     `stride` is the payload row stride: `k` normally, the full depth for a shared-scale K split.
     """
-    key = (id(dev), m, stride)
+    key = (id(dev), m, stride, scales)
     if (buf := _PAYLOAD_POOL.get(key)) is None:
-        _PAYLOAD_POOL[key] = buf = dev.allocate(round_up(m * 4, 64) + m * stride)
+        _PAYLOAD_POOL[key] = buf = dev.allocate(round_up(m * 4 * scales, 64) + m * stride)
     return buf
 
 
@@ -2263,6 +2303,25 @@ def packed_matmul_int8_ktiles(dense: Tensor, weight_a: Tensor, weight_b: Tensor,
     return plan(dense)
 
 
+def packed_matmul_int8_ktiles_prefill(dense: Tensor, weight_a: Tensor, weight_b: Tensor, scales_pair: Tensor,
+                                      columns: int, device: str, m: int, row_offset: int = 0,
+                                      cores: int = 3) -> Tensor:
+    """K beyond the 4096 wall for prefill rows as ONE submit: 9 mixed-m tasks instead of two submits.
+
+    The recipe refuses m>64 above k=2048, so the first tile rides as its two 64-row halves and the
+    second as one m-row task. Both tiles live in one payload row, so the CNA input stride is the
+    payload stride, not `k` (`in_stride`).
+    """
+    dev = _device(device)
+    n = round_up(columns, 32)
+    k_a = weight_a.shape[1] * 32
+    k_b = weight_b.shape[1] * 32
+    plan = _fused_plan(dev, m, n, k_a, k_a, cores, 0, dense.shape[1], row_offset, 0,
+                       weight_a, scales_pair, dense.dtype is dtypes.half,
+                       payload_stride=k_a + k_b, plane_slots=2, weight_b=weight_b, k2=k_b)
+    return plan(dense)
+
+
 class NPULinear:
     #: `__call__` takes an optional residual and adds it inside the dequantise (model.py's `project`).
     accepts_residual = True
@@ -2609,7 +2668,14 @@ class NPULinear:
                     i = 0
                     # Mandatory 4096-depth wall: both K tiles in ONE chain (bitwise, 0 of 896 differ).
                     _wp = getattr(self, "wscale_all", {}).get((tile, c0))
-                    if (FUSED_CALL and part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
+                    if (FUSED_CALL and part.shape[0] == 128 and len(entries) == 2
+                            and entries[0][2] == 0 and entries[0][3].shape[1] * 32 > 2048
+                            and _wp is not None and not SPLIT_PROBE and not ALL_LAYER_DUMP):
+                      acc = packed_matmul_int8_ktiles_prefill(part, entries[0][3], entries[1][3], _wp, w2,
+                                                              self.device, part.shape[0], row_offset=r0,
+                                                              cores=CORES_OVERRIDE.get(w2, 3))
+                      i = len(entries)
+                    elif (FUSED_CALL and part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
                             and _wp is not None and not SPLIT_PROBE and not ALL_LAYER_DUMP):
                       acc = packed_matmul_int8_ktiles(part, entries[0][3], entries[1][3], _wp, w2,
                                                       self.device, part.shape[0], row_offset=r0,
