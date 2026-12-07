@@ -44,6 +44,18 @@ CK=<downloads-root> T_START=60 COOL_TO=66 MIN_FREE_MB=9216 PREFIX=final extra/ro
 `sweep_npu.py` is the historical baseline driver and keeps its own older paths. Use the
 gate script for the current comparison.
 
+Pin the clocks before any measurement. Apply needs root, and `--check` / `--status` are
+read-only:
+
+```bash
+sudo extra/rockchip/pin_clocks_rk3588.sh      # NPU 1 GHz, DDR 2112 MHz, GPU 1 GHz, CPU performance
+extra/rockchip/pin_clocks_rk3588.sh --check   # report what apply would set
+```
+
+`preflight_rk3588.sh` refuses a run whose pins do not hold. The NPU can still be capped to
+800 MHz by the driver under sustained heat, which costs about 0.5 %, so record `cur_freq`
+per trial and compare arms within one clock.
+
 The NPU is single-owner: it takes `/tmp/rk3588_npu_submit.lock` and opens
 `/dev/dri/card1`. Run one process at a time.
 
