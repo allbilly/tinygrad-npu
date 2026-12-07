@@ -666,6 +666,27 @@ the three tasks read different activations so reuse is illegal by construction, 
 reuse-legal layout - the column split - is measured zero-sum (-0.27 ms). "Fewer tasks" is blocked by
 that wall and "share an activation" is blocked by the conservation law; a tag cannot unblock either.
 
+**Driver-side bucket timing: the down is its two k=4096 halves, and WEIGHT_REUSE is illegal too.**
+Bucketing every task by (tasks-per-core, index in that core's chain) gives the per-shape split
+(one 128-token prefill, three runs):
+
+| bucket | tasks | mean | total |
+| ------ | ----: | ---: | ----: |
+| qkv/o | 1688 | 123.7 us | 208.7 ms |
+| gate/up first task | 640 | 239.1 us | 153.0 ms |
+| gate/up follow-on (input reuse) | 647 | **160.5 us** | 103.8 ms |
+| down half 0 (k=4096) | 206 | 303.9 us | 62.6 ms |
+| down half 1 (k=4096) | 207 | 310.1 us | 64.2 ms |
+| down k=768 | 207 | 130.4 us | 27.0 ms |
+
+The input-reuse bit saves **78.6 us per follow-on task** (239.1 -> 160.5), which is the fill measured
+directly. The down is dominated by its two k=4096 row halves (14.6 of 18.9 ms); the k=768 tile is
+only 3.1 ms. Those halves read different rows but the SAME weight tile, so WEIGHT_REUSE (bit 13) is
+the right operand for them: it takes the down from 18.48 to **16.11 ms** (-2.37 ms) and the prefill to
+54.4 ms - but the generated ids are wrong, exactly as the input bit was before the first-task fix.
+So the fast-down configuration exists in this chain but is not yet legal; both bits need their own
+first-task/exact-operand rule, and the input bit's rule (non-first, same activation) does not transfer.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
