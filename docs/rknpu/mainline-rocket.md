@@ -513,6 +513,24 @@ that would separate "cost per task" from "cost per task height" needs that path 
 The row-split result therefore remains the only established one, and the shipped state is unchanged:
 `r25` re-runs at TTFT 119.47/119.20 with decode 49.75/49.82 and identical ids.
 
+**Six column parts, finally measured: extra tasks cost time in both directions.** The plan-path
+IndexError was `int8_task_plan` telling `_encode_task_chain` that the *part* count was the *core*
+count, so six parts asked for six lanes and the submit-table lookup overflowed; capping it at `cores`
+made the arm run. Per-shape prefill wait (two prefills):
+
+| wait | 3 parts (1 task/core) | 6 parts (2 tasks/core) |
+| ---- | --------------------: | ---------------------: |
+| qkv 1152x896 | 4.09-4.23 | 5.41-5.54 |
+| o 896x896 | 3.63-3.65 | 4.94-5.09 |
+| gate/up 9728x896 | 28.45-28.55 | 27.24-27.90 |
+| down 896x4096 | 19.00-19.25 | 19.02-20.26 |
+| total | 60.2 | 61.4-63.3 |
+
+So columns (+1.2 to +3.1 ms) and rows (+4.0 ms) both cost time when the task count doubles: the ~56 us
+is **per task**, not per task height, and one task per core at m=128 is already the optimum. That also
+kills the "single input-resident task per core over all K tiles" idea, which would need *fewer* tasks
+than the legal maximum. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
