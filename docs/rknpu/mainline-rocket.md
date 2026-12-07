@@ -347,6 +347,19 @@ arithmetic ceiling for it was about 1.4-1.8 ms (weighted big/little columns: 21.
 25% for four uniform groups), which would not have reached 113.37 anyway. Reverted; the shipped
 merge re-runs at 119.18/120.38 with identical ids.
 
+**Prefill task geometry makes no difference (swept, all bitwise-equal).** Against the per-shape wait
+counters (about 1500 samples per run, prompt 128), three geometries were compared with the first two
+generated tokens matching the reference in every arm:
+
+| prefill geometry | wait | qkv | o | gate/up | down |
+| ---------------- | ---: | --: | -: | ------: | ---: |
+| 3 parts (one task per core) | 60.8 ms | 4.17 | 3.72 | 28.85 | 19.45 |
+| 6 parts (two chained per core) | 60.2 | 4.17 | 3.66 | 28.54 | 19.10 |
+| 2x64 rows (`FORCE_MROWS64`) | 60.0 | 4.22 | 3.68 | 28.57 | 18.91 |
+
+All within 1.3%, i.e. noise: the prefill wait is the weight stream and the arithmetic, not how the
+tile is cut. No variant is shipped; the default geometry stays.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
