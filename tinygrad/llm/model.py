@@ -408,6 +408,15 @@ def _causal_mask(x:Tensor, start_pos:StartPos, window:int=0) -> Tensor|None:
   if window: valid = valid & (k_pos > q_pos-window)
   return valid.where(0.0, -math.inf).cast(x.dtype)
 
+def _block_norm(norm, x:Tensor) -> Tensor:
+  """The block's pre-attention / pre-FFN norm, optionally through the fused kernel.
+
+  The graph emits it as two kernels (`r_<n>_4` reduce + `E_<n>_4` apply); `_rms_apply` runs the
+  same arithmetic in one. Bitwise by construction and by `rmsnorm_native.py`'s own self-test.
+  """
+  return _rms_apply(norm, x) if BLOCK_NORM_NATIVE else norm(x)
+
+
 def clip_norm(x:Tensor, limit:float) -> Tensor: return x * (limit / x.square().sum(-1, keepdim=True).sqrt().maximum(limit))
 
 def permute_rope(w:Tensor, n_heads:int, rope_dim:int) -> Tensor:
@@ -462,7 +471,7 @@ RMS_NORM_NATIVE = True
 # model by ablation (`results/abba-nonorm`, 3/3) against 23.26 ms of site time, and the graph emits
 # two kernels per norm (`E_32_512_3_4` + `r_128_384_4`, 175 calls each). Separate switch from
 # `RMS_NORM_NATIVE` so the change is one variable and can be priced on its own.
-BLOCK_NORM_NATIVE = False
+BLOCK_NORM_NATIVE = True
 # The per-layer side embedding gathered straight from the checkpoint's Q8_0 bytes
 # (`embedding_native.PackedQ8Embedding`), instead of a masked sum over 16 chunked `nn.Embedding`
 # lookups: one row per token instead of 18.4 M element reads.
@@ -955,7 +964,7 @@ class FFNBlock:
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
-        h = self.attn_norm(h)
+        h = _block_norm(self.attn_norm, h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
         # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
         # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
@@ -979,7 +988,7 @@ class FFNBlock:
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      def _ffn(h, r=None): return (self._feed_forward(_block_norm(self.ffn_norm, h), tokens, r), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
