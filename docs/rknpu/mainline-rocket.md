@@ -265,6 +265,18 @@ quantise/dequantise dispatched eight groups for rows >= 64. Two things went wron
   cores' lower per-byte throughput, and the eight-way row split also changed the generated ids,
   so it is not bitwise either. Reverted; both files are back at their committed state.
 
+**The declared KV/rope fusion is neutral too (wired, measured, reverted).** `KV_ROPE_FUSED` was
+wired to `extra/rockchip/kernels/cpu/kv_rope_native.py` (rope on k + `stack(k,v)` + the masked KV
+store in one kernel). Its self-test is bitwise and in-place at the prefill geometry (kvh 4, tok 128)
+and at the decode ones, and the model's greedy ids are unchanged, but the numbers do not move:
+TTFT 120.49 against 120.57, decode 49.69 against 49.80, and none of quantise / dequantise / sync
+changes. The three per-layer passes it removes are a few microseconds each. Reverted, so the tree
+stays measurement-driven.
+
+The other per-layer fusions are already on: `ATTN_KERNEL` is true and
+`attn_native.supported(128, 14, 2, 64, 512)` holds, so prefill attention already runs the native
+kernel, and `FFN_PACK_NATIVE` runs the gate/up pack in C.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
