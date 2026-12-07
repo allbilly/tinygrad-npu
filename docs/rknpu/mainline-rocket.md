@@ -655,10 +655,17 @@ ln -sf clang-18 root/usr/bin/clang
 export PATH=/tmp/opencode/clang/root/usr/bin:$PATH
 export LD_LIBRARY_PATH=/tmp/opencode/clang/root/usr/lib/aarch64-linux-gnu
 
-# the local qwen2 row (507 MB)
-mkdir -p /tmp/opencode/models/qwen2-05b
-curl -L --fail -o /tmp/opencode/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf \
+# the local qwen2 row (507 MiB, sha256 834f4115ad5a836c9f17716b1577290fda96de3deb881ba45a4d5476fd202e96)
+# Keep it out of /tmp: a reboot wipes tmpfs and both this checkpoint and the clang tree with it.
+mkdir -p ~/models/qwen2-05b
+curl -L --fail -o ~/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf \
   https://huggingface.co/Qwen/Qwen2-0.5B-Instruct-GGUF/resolve/main/qwen2-0_5b-instruct-q8_0.gguf
+# The debs must be extracted and `clang` symlinked, and clang needs the matching LD_LIBRARY_PATH.
+mkdir -p /tmp/opencode/clang/root && cd /tmp && apt-get download clang-18 libclang-cpp18 libllvm18 \
+  libclang-common-18-dev libclang1-18 llvm-18-linker-tools
+for d in /tmp/*.deb; do dpkg-deb -x "$d" /tmp/opencode/clang/root; done
+ln -sf clang-18 /tmp/opencode/clang/root/usr/bin/clang
+ln -sf clang++-18 /tmp/opencode/clang/root/usr/bin/clang++
 ```
 
 Then `simple_add.py` and `smoke_matmul.py` must pass before any timed run. The
