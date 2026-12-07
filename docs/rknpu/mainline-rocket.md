@@ -497,6 +497,14 @@ and the decode gate/up pair): greedy ids still differ, and TTFT is 119.70/119.84
 hardware's "resident input" is not the same operand. DATA_REUSE is therefore unusable in this model
 in any form; reverted.
 
+**Two geometry sweeps were invalid; only the row-split result stands.** The column-split arms
+(`PREFILL_PARTS`) never applied - the knob had been removed when the earlier experiment was reverted,
+so `hasattr` fell back to 3 and both arms ran 3636 tasks, which the driver's task counter shows
+directly. The same mistake invalidated the `FORCE_MROWS64` arm of the first "flat geometry" sweep.
+Only the re-run of the row split is valid, and it is the one measurement that shows a cost: 3636 ->
+4275 tasks, prefill wait 60.4 -> 64.4 ms. So a task does cost ~56 us, but the "column split is free"
+half of that comparison is unestablished and should not be relied on.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
