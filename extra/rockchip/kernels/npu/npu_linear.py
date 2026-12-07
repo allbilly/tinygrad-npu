@@ -2885,7 +2885,11 @@ def fuse_linears(model) -> int:
         if (FUSE_QKV_GATE and all(hasattr(node, name) for name in ("attn_qkv", "attn_gate"))
                 and not hasattr(node, "attn_qkv_gate")):
             qkv, gate = node.attn_qkv, node.attn_gate
-            if isinstance(qkv, nn.Linear) and isinstance(gate, nn.Linear) and qkv.weight.shape[1] == gate.weight.shape[1]:
+            # The CNA plan pads an output width to a 32-wide tile and the host reshapes the padding
+            # away. A head gate adds n_heads rows (8 for Spark), making the frozen width indivisible
+            # and the reshape impossible, so keep those two projections separate.
+            if (isinstance(qkv, nn.Linear) and isinstance(gate, nn.Linear) and qkv.weight.shape[1] == gate.weight.shape[1]
+                    and (qkv.weight.shape[0] + gate.weight.shape[0]) % 32 == 0):
                 node._qkv_gate_width = qkv.weight.shape[0]
                 node.attn_qkv_gate = _cat_linears([qkv, gate])
                 delattr(node, "attn_qkv"); delattr(node, "attn_gate")

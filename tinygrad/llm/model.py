@@ -362,6 +362,9 @@ def gated_activation(gate:Tensor, up:Tensor, config:TransformerConfig) -> Tensor
   # and quantified, not bit-identical -- see FINDINGS.md.
   # Gemma4 gates with gelu (tanh approximation) instead of SiLU; every other model keeps the default.
   if config.ffn_activation == "gelu_tanh": return up * gate.gelu(approximate="tanh")
+  # Spark-X2.5 uses the exact (erf) gelu, which is what `approximate="none"` computes; the tanh
+  # approximation above is 3e-4 off and is a different model. Both are the gated `act(gate) * up`.
+  if config.ffn_activation == "gelu": return up * gate.gelu(approximate="none")
   if config.ffn_activation not in ("silu", ""): raise ValueError(f"unsupported ffn_activation {config.ffn_activation!r}")
   return gate * (gate * alpha).sigmoid() * (up + up_bias)
 
@@ -700,6 +703,10 @@ class TransformerConfig:
   rel_attn: RelAttnConfig|None = None
   loop: LoopConfig|None = None
   fused: frozenset[str] = frozenset()
+  # Spark-X2.5: the sliding blocks rotate only the first `swa_rope_dim` dims at `swa_rope_theta`,
+  # the full-attention blocks rotate `rope_dim` at `rope_theta`. 0 keeps every other arch on the
+  # single global rotary it already uses.
+  swa_rope_dim: int = 0
 
 class AttentionResidual:
   def __init__(self, config:TransformerConfig, new_block:bool=False, queries:int|None=None):
@@ -1002,7 +1009,17 @@ class TransformerBlock(FFNBlock):
     self.attn_output = Linear(config.head_dim * config.n_heads, config.dim, bias=config.attn_output_bias)
     if config.qk_norm: self.attn_q_norm, self.attn_k_norm = nn.RMSNorm(config.qk_norm, config.norm_eps), nn.RMSNorm(config.qk_norm, config.norm_eps)
     if config.attn_sinks: self.attn_sinks = {"weight": Tensor.zeros(config.n_heads)}
+    # Spark-X2.5: one sigmoid gate per head (`attn_gate.weight` is (n_heads, dim)), unlike
+    # `attn_output_gate`, whose gate is fused into the q projection's rows.
+    if config.attn_head_gate: self.attn_gate = Linear(config.dim, config.n_heads, bias=False)
     self.indexer = Indexer(config) if config.indexer else None
+
+  def _apply_head_gate(self, attention:Tensor, x:Tensor, gate:Tensor|None=None) -> Tensor:
+    # (B,T,H*Hd) with one sigmoid gate per head, broadcast over that head's Hd dims.
+    # `gate` is passed when the projection is fused: fuse_linears folds attn_gate into the
+    # qkv GEMM and deletes the module, so the gate arrives as the tail of one output.
+    if gate is None: gate = self.attn_gate(x)
+    return attention * gate.sigmoid().repeat_interleave(self.config.head_dim, -1)
 
   def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None,
                  residual:Tensor|None=None) -> Tensor:
@@ -1012,7 +1029,14 @@ class TransformerBlock(FFNBlock):
       if residual is None: return self.attn_output(t)
       if getattr(self.attn_output, "accepts_residual", False): return self.attn_output(t, residual=residual)
       return self.attn_output(t) + residual
-    if hasattr(self, 'attn_qkv'):
+    head_gate = None
+    if hasattr(self, 'attn_qkv_gate'):
+      # q/k/v and the per-head gate fused into one GEMM (head-gated models such as Spark-X2.5).
+      combined = self.attn_qkv_gate(x)
+      qkv, head_gate = combined[..., :self._qkv_gate_width], combined[..., self._qkv_gate_width:]
+      qw, kw, vw = self._qkv_widths
+      q, k, v = qkv[..., :qw], qkv[..., qw:qw+kw], qkv[..., qw+kw:qw+kw+vw]
+    elif hasattr(self, 'attn_qkv'):
       # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
       # and one activation quantisation instead of three. Exact: the weight scales are per output
       # row, so the concatenated GEMM reproduces each column bit for bit.
@@ -1059,6 +1083,7 @@ class TransformerBlock(FFNBlock):
                            d_blks=D // 64, n_blks=N_phys // 32, valid_kv_offset=valid_kv_offset, q_start_from_end=0 if isinstance(T_real, UOp) else 1)
       if attn is not None:
         attn = (attn if not isinstance(T_real, UOp) else attn[:, :, :T_real]).transpose(1, 2).reshape(B, T, -1)
+        if self.config.attn_head_gate: attn = self._apply_head_gate(attn, x, head_gate)
         return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     # fp32 CPU attention kernel (extra/rockchip/kernels/cpu/attn_native.py): 17.55 ms per block at 14.6x the
     # generated kernel's throughput. It takes the *whole concrete cache buffer* plus start_pos as a
@@ -1083,6 +1108,7 @@ class TransformerBlock(FFNBlock):
         # the same memory in the same order, but the flat binding of the transposed view costs an
         # fp16 copy of the whole cache (E_262144_4, 8 per token); transposing back makes it a view.
         attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0])   # (B,T,H*D), token-major
+        if self.config.attn_head_gate: attn = self._apply_head_gate(attn, x, head_gate)
         return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     assigned_kv = _cache_prefix(assigned_kv, start_pos, T, 3).transpose(0, 1)
     k, v = assigned_kv[0], assigned_kv[1]
@@ -1090,6 +1116,7 @@ class TransformerBlock(FFNBlock):
             _causal_mask(x, start_pos, self.config.sliding_window))
     attn = sink_attention(q, k, v, mask, self.attn_sinks["weight"].reshape(1, -1, 1, 1) if hasattr(self, 'attn_sinks') else None)  # (B,H,T,Hd)
     attn = attn.transpose(1, 2).reshape(B, T, -1)                                    # back to (B,T,D)
+    if self.config.attn_head_gate: attn = self._apply_head_gate(attn, x, head_gate)
     return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
 
   def _indexer_mask(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None) -> Tensor|None:
@@ -1631,6 +1658,8 @@ class Transformer:
       c = dense_config if i < config.leading_dense_blocks else config
       if config.loop and not config.loop.start <= i < config.loop.end: c = replace(c, loop=None)
       if config.sliding_window_layers and not config.sliding_window_layers[i]: c = replace(c, sliding_window=0)
+      # Spark-X2.5 gives its sliding blocks their own partial rotary; see `swa_rope_dim`.
+      if c.sliding_window and config.swa_rope_dim: c = replace(c, rope_dim=config.swa_rope_dim, rope_theta=config.swa_rope_theta or c.rope_theta)
       if config.indexer_shared and config.indexer_shared[i]: c = replace(c, indexer=None)
       if config.attn_res_block_size and i % config.attn_res_block_size == 0: c = replace(c, attn_res_new_block=True)
       if config.ple: c = replace(c, ple=config.ple.layer(i))
@@ -1940,7 +1969,7 @@ class Transformer:
       shared_expert_gate=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0)}.ffn_gate_inp_shexp.weight" in state_dict,
       dense_hidden_dim=kv.get(f'{arch}.feed_forward_length', 0) if kv.get(f'{arch}.leading_dense_block_count', 0) else 0,
       routed_scaling_factor=kv.get(f'{arch}.expert_weights_scale', 1.0), attn_output_gate=arch in ('qwen35', 'qwen35moe', 'kimi-k3', 'qwen4exp'),
-      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch == 'bailingmoe3', rope_interleave=rope_interleave, mla_nope=mla_nope,
+      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=rope_interleave, mla_nope=mla_nope,
       qkv_bias='blk.0.attn_q.bias' in state_dict,
       expert_bias=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0) + kv.get(f'{arch}.hash_layer_count', 0)}.exp_probs_b.bias" in state_dict,
       expert_proj_bias='blk.0.ffn_gate_exps.bias' in state_dict, attn_output_bias='blk.0.attn_output.bias' in state_dict,
@@ -1948,6 +1977,8 @@ class Transformer:
       swiglu_alpha=1.702 if swiglu_oai else 1.0, swiglu_limit=7.0 if swiglu_oai else kv.get(f'{arch}.swiglu_clamp_exp', [None])[0],
       swiglu_up_bias=1.0 if swiglu_oai else 0.0, attn_sinks='blk.0.attn_sinks.weight' in state_dict,
       sliding_window=kv.get(f'{arch}.attention.sliding_window', 0), sliding_window_layers=swa_layers, hc=hc, indexer=indexer,
+      swa_rope_dim=kv.get(f'{arch}.rope.dimension_count_swa', 0), swa_rope_theta=kv.get(f'{arch}.rope.freq_base_swa', 0.0),
+      ffn_activation='gelu' if arch == 'spark2_5' else 'silu',
       # without indexer.types, GLM-5.2+ (1M context) runs the indexer on blocks 0-2 and every 4th after (6, 10, ..), GLM-5/5.1 on all
       indexer_shared=tuple(not full for full in kv[f'{arch}.attention.indexer.types']) if f'{arch}.attention.indexer.types' in kv else
         tuple(i > 2 and i % 4 != 2 for i in range(num_blocks)) if arch == 'glm-dsa' and kv[f'{arch}.context_length'] >= 1048576 else

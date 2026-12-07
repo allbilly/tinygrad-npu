@@ -6,7 +6,7 @@ class SimpleTokenizer:
                bos_id:int|None=None, add_bos:bool=True, eos_id:int=0, eot_id:int|None=None, eom_id:int|None=None, chat_template:str|None=None):
     marks = preset in (qwen_next:=("qwen35", "qwen35moe", "qwen4"))
     preset = {**dict.fromkeys(qwen_next, "qwen2"),"minimax-m2":"gpt-4o","inkling2":"gpt-4o","deepseek-v3":"joyai-llm"}.get(preset, preset)
-    if preset not in ("llama3","llama-v3","llama-bpe","qwen2","olmo","kimi-k2","tekken","glm4","gpt-4o","joyai-llm","bailingmoe2"):
+    if preset not in ("llama3","llama-v3","llama-bpe","qwen2","olmo","kimi-k2","tekken","glm4","gpt-4o","joyai-llm","bailingmoe2","spark2_5"):
       raise ValueError(f"Invalid tokenizer preset '{preset}'")
     # https://github.com/openai/gpt-2/blob/9b63575ef42771a015060c964af2c3da4cf7c8ab/src/encoder.py#L9
     bs = [*range(33, 127), *range(161, 173), *range(174, 256)]  # bytes that map to themselves
@@ -33,6 +33,15 @@ class SimpleTokenizer:
       r_w = f"{r_l}[{r_up}]*[{r_lo}]+{sfx}|{r_l}[{r_up}]+[{r_lo}]*{sfx}"
       if preset != "kimi-k2": r_p = f" ?[^{r_ws}{r_p_N}{r_p_L}]+[\\r\\n/]*"
     self._pre_split = None
+    self._pre_splits:tuple[re.Pattern,...] = ()
+    if preset == "spark2_5":
+      # Spark isolates digit runs, then individual digits (adjacent to CJK), then words; punctuation
+      # and whitespace are not merged across those boundaries, which is what its tokenizer.json does.
+      r_ps, r_pm = ucat_range(("P","S")), ucat_range("M")
+      words = (f"[{re.escape(string.punctuation)}][A-Za-z]+|[^\\r\\n{r_p_L}{r_ps}]?[{r_p_L}{r_pm}]+|"
+               f" ?[{r_ps}]+|[\\r\\n]|[{r_ws}]+(?![^{r_ws}])|[{r_ws}]+")
+      self._pre_splits = tuple(re.compile(f"({pat})") for pat in
+        (f"[{r_p_N}]{{1,3}}", "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+", words, f"[{r_p_N}]"))
     if preset == "joyai-llm":
       r_ps = ucat_range(("P", "S"))
       r_p, r_w = f" ?[{r_ps}]+[\\r\\n]*", f"[{re.escape(string.punctuation)}][A-Za-z]+|[^\\r\\n{r_p_L}{r_ps}]?[{r_p_L}{ucat_range('M')}]+"
@@ -92,7 +101,10 @@ class SimpleTokenizer:
     try: return [self._normal_tokens[p] for p in parts]
     except KeyError: raise RuntimeError("token not found")
   def _encode_sentence(self, chunk:str) -> list[int]:
-    if self._pre_split is None: words = self._split_to_word.findall(chunk)
+    if self._pre_splits:
+      words = [chunk]
+      for pattern in self._pre_splits: words = [piece for word in words for piece in pattern.split(word) if piece]
+    elif self._pre_split is None: words = self._split_to_word.findall(chunk)
     else: words = [w for p in self._pre_split.split(chunk) for w in self._split_to_word.split(p) if w]
     return [tok for word in words for tok in self._encode_word(word.encode())]
   def encode(self, text:str) -> list[int]:
