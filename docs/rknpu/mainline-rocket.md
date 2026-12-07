@@ -415,6 +415,16 @@ scale with that clock, so it is a fixed-rate data-path cost (CNA/CBUF feed and D
 only register that touches it, the CBUF bank count, corrupts the output (measured) or reboots the
 board at larger K (measured). That is a driver/silicon path, not another userspace knob.
 
+**Per-task timing in the driver: a prefill task is 6.5x its I/O, so it is not I/O-bound.** The driver
+timestamps every task from the submit that starts it to the completion that retires it
+(`ktor`/`ktime_get` into `rocket_task_ns` and `rocket_task_cnt`, readable as module params). A warm
+run (two warmups plus one trial, gen 1) gives, per core, 831 tasks at a mean of **239.7 us**, and the
+per-core totals (187-218 ms over three prefills, ~66 ms each) match the measured 60 ms prefill wait,
+so the instrumentation is consistent. An average task streams 574 KB of weights (19 us at 29.5 GB/s)
+and writes ~500 KB of DPU output (17 us): **36 us of I/O against 240 us measured, 6.5x**. The
+weight-DMA and DPU-write terms are therefore ~15% of a task; the rest is the CNA/CBUF feed and the
+compute, which is exactly the part the 1.67x clock did not move (1.0 ms of 60).
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
