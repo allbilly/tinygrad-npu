@@ -731,6 +731,16 @@ shim's batched flag) reproduces the IRQ-rearmed result exactly: mode 1 gives row
 max abs diff 9.668. So the weight tile is not retained across tasks under either dispatch mechanism,
 and the 5.3 ms that bit 13 would buy is unreachable. Reverted.
 
+**Element-wise diff of the six-part down split: 98.4% of the output differs.** On the single
+128x896x4864 merged call, the six-part chain against the shipped chain gives
+
+    112,896 / 114,688 elements differ (98.4%), all 128 rows, all 896 columns, max abs diff 10.56
+
+That is not a localized rows/columns pattern, so it is not a reuse-rule misfire that a restriction can
+repair: the six-part task order no longer matches the order the dequantise walks its parts in, i.e. the
+split needs its own chain+dequantise implementation. Its timing is neutral regardless (full 3+3:
+117.59 vs 117.43 median), so there is no gain behind that work. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
