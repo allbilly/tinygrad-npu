@@ -376,6 +376,16 @@ clock. `final3`'s 113.37 implies ~54 ms of prefill wait, which no clock this boa
 a prefill-at-1-GHz / decode-at-600 split would land at ~117 ms and is not worth its complexity or the
 1 GHz instability. 600 MHz stays.
 
+**A larger prefill K tile wedges the board (k=4864, one tile, measured).** The reference archive
+reports a CBUF wall at k<=11264, so a single unpadded k=4864 tile for the down projection looked
+legal: at m=64 the bank formula gives `0x2a` (two weight banks), not the `0x1b` floor that the
+tree's own note records as the timeout case. It is not legal on this board: the ioctl returns -EIO,
+three `NPU job timed out` lines appear in the kernel log, and the machine **rebooted**. `k=4096` at
+m=64 (banks `0x48`) is the real wall for this recipe. After the reboot the stock module auto-loaded
+(the 32768-byte build has no `rocket_npu_clk_hz` parameter), the patched `rocket-parallel-r7.ko` had
+to be re-inserted, and the CPU `performance` governors plus the 5/6/7 IRQ affinity had to be re-applied
+— all of which are runtime state.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
