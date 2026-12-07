@@ -505,6 +505,14 @@ Only the re-run of the row split is valid, and it is the one measurement that sh
 4275 tasks, prefill wait 60.4 -> 64.4 ms. So a task does cost ~56 us, but the "column split is free"
 half of that comparison is unestablished and should not be relied on.
 
+**The six-part column split is not implemented in the plan path (IndexError).** Re-running the
+column-split experiment with the knob verified applied (`PREFILL_PARTS = 6` printed by the process)
+raises `IndexError: tuple index out of range` while building the plan: the prefill plan and its
+dequantise only handle the part counts the recipe emits (three, or a single part), so the experiment
+that would separate "cost per task" from "cost per task height" needs that path implemented first.
+The row-split result therefore remains the only established one, and the shipped state is unchanged:
+`r25` re-runs at TTFT 119.47/119.20 with decode 49.75/49.82 and identical ids.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
