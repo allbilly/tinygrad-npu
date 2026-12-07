@@ -431,7 +431,7 @@ def pairwise_topk(x: Tensor, k: int) -> tuple[Tensor, Tensor]:
 SKIP_ZERO_PAD_DECODE = True
 # Temperature-0 decode only; see the comment at the sampler. The reference runs gpt2_argmax here.
 GREEDY_SAMPLING = True
-# First-maximum SIMD argmax (extra/rockchip/argmax_native.py): `logits.argmax(-1)` over the 248,320
+# First-maximum SIMD argmax (extra/rockchip/kernels/cpu/argmax_native.py): `logits.argmax(-1)` over the 248,320
 # vocabulary measured 6.6 ms/token against the reference's 0.086 ms. The kernel is 1.55 ms and
 # returns the identical index; this constant is the A/B arm in extra/rockchip/ab_argmax.py.
 ARGMAX_KERNEL = True
@@ -449,7 +449,7 @@ SWIGLU_NATIVE = True
 # two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
 # with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
 GELU_NATIVE = True
-# Gated activation computed straight from the gate/up INT8 planes (extra/rockchip/ffn_tail_native.py).
+# Gated activation computed straight from the gate/up INT8 planes (extra/rockchip/kernels/cpu/ffn_tail_native.py).
 # Assigned by `extra/rockchip/npu_linear.py` when it is installed, so the graph hook costs nothing for
 # models that never set it. `None` keeps the existing dequantise-then-activate path.
 FFN_TAIL_ACTIVATION = None
@@ -478,7 +478,7 @@ PLE_GATHER_PACKED = True
 #: embedding always ran the 16-chunk masked gather: three kernels over the 262144-row table where the
 #: reference runs one `cpu_packed_q8_embedding`. Off is the shipped graph path, for the A/B.
 EMBED_PACKED = True
-# rope(k) + the KV-cache store as one kernel (`extra/rockchip/kv_rope_native.py`) instead of
+# rope(k) + the KV-cache store as one kernel (`extra/rockchip/kernels/cpu/kv_rope_native.py`) instead of
 # `apply_rope(k)` -> `Tensor.stack(k, v)` -> masked store, which is three graph passes per layer.
 # Reaches only the non-shared layers: a shared layer reads the source layer's cache and stores
 # nothing. The kernel is bitwise against the graph pair at four geometries in its own self-test.
@@ -604,12 +604,12 @@ class LoopConfig:  # run blocks [start, end) count times
 #     standard to preserve; the ids are not comparable across implementations
 # It is not bit-reproducible against the loop (1-2 ulp state difference, amplified), so any
 # recorded token ids must be re-baselined per configuration.
-# The SIMD port of the reference `rockchip_recurrent.c` (extra/rockchip/scan_native.py).
+# The SIMD port of the reference `rockchip_recurrent.c` (extra/rockchip/kernels/cpu/scan_native.py).
 # Measured 4.38x faster per block than our scalar scan_head (128.36 -> 29.32 ms), and matches an
 # fp64 replay of the recurrence at every geometry tested to 2-4e-07, the same order as scan_head
 # (docs/rknpu/results/split/FINDINGS.md). The one thing that had to be right was `start=1`: the
 # reference zeroes the state when start==0, which silently ignored the supplied state.
-# fp32 causal GQA attention written for this CPU (extra/rockchip/attn_native.py): 17.54 ms per
+# fp32 causal GQA attention written for this CPU (extra/rockchip/kernels/cpu/attn_native.py): 17.54 ms per
 # block at 15.28 GFLOP/s against the generated kernel's 252 ms at 1.06 GFLOP/s, a 14.4x gain, and
 # within 5.0e-06 of an fp64 reference. Only used at T=128, 16 heads / 4 kv heads / 256 dim.
 ATTN_KERNEL = True
@@ -1059,7 +1059,7 @@ class TransformerBlock(FFNBlock):
       if attn is not None:
         attn = (attn if not isinstance(T_real, UOp) else attn[:, :, :T_real]).transpose(1, 2).reshape(B, T, -1)
         return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
-    # fp32 CPU attention kernel (extra/rockchip/attn_native.py): 17.55 ms per block at 14.6x the
+    # fp32 CPU attention kernel (extra/rockchip/kernels/cpu/attn_native.py): 17.55 ms per block at 14.6x the
     # generated kernel's throughput. It takes the *whole concrete cache buffer* plus start_pos as a
     # float scalar, because a symbolic extent cannot be a kernel placeholder. Guarded to exactly the
     # geometry it was verified at; everything else falls through to the generic path below.

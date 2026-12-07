@@ -9,7 +9,7 @@ order, to stay bitwise:
   acc = 0;  for i in 0..n/4: acc += (v0^2 + v1^2 + v2^2 + v3^2)
   r   = sqrtf(acc/n + eps);  out = (x / r) * (float)w[i]
 
-  DEV=CPU python extra/rockchip/rmsnorm_native.py      # bitwise self-test against the graph
+  DEV=CPU python extra/rockchip/kernels/cpu/rmsnorm_native.py      # bitwise self-test against the graph
 """
 from __future__ import annotations
 

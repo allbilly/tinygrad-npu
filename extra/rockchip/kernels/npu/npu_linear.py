@@ -46,7 +46,7 @@ from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 # understood the logits path stays the default.
 HEAD_FUSED_ARGMAX = True
 #: Compute a fused gate/up's gated activation straight from its int32 planes, in one kernel
-#: (`extra/rockchip/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
+#: (`extra/rockchip/kernels/cpu/ffn_tail_native.py`), instead of the fused call's fp32 dequantise followed by a
 #: separate activation kernel. Bit-identical by composition; gate on `logits_sha256`.
 FFN_TAIL_NATIVE = False
 #: Fuse that activation with the down projection's quantise: `ffn_pack_native` writes the down

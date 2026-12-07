@@ -10,7 +10,7 @@ arithmetic -- `x1*cos - x2*sin` and `x2*cos + x1*sin` over the two halves of the
 first half of `freqs` and sin in the second -- writes the fp16 cache rows, and nothing else. The store's
 rows are disjoint per (kv head, token), so a four-way split over those blocks is exact.
 
-  DEV=CPU python extra/rockchip/kv_rope_native.py    # bitwise self-test against apply_rope
+  DEV=CPU python extra/rockchip/kernels/cpu/kv_rope_native.py    # bitwise self-test against apply_rope
 """
 from __future__ import annotations
 
