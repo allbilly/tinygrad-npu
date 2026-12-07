@@ -37,7 +37,7 @@ trees. Its presence is not a model signal: TeleChat2 has no `model.py` branch
 | InternLM2 1.8B | `.audit/port-minicpm4-internlm2/` | `tinygrad@99cc2ffe2` | `4016c7e4b` | `.audit/internlm2-npu/report.json` |
 | MiniCPM4 0.5B | `.audit/port-minicpm4-internlm2/` | `tinygrad@99cc2ffe2` | `144fcaa6b` | `.audit/minicpm4-npu/report.json` |
 | MiniCPM3 4B | `.audit/port-minicpm3/` | `tinygrad@99cc2ffe2` | `13045ebbd`, `3ca30587b` | CPU load + shape check (NPU pending clock pin) |
-| RWKV7 1.5B | `.audit/port-rwkv7/` | `tinygrad@99cc2ffe2` | not applied | CPU reproducer in `.audit/rwkv7-probe/` |
+| RWKV7 1.5B | `.audit/port-rwkv7/` | `tinygrad@99cc2ffe2` | `823c139f8` | `.audit/rwkv7-cpu2/report.json` (CPU, real tokenizer; NPU pending clock pin) |
 
 ## History: opencode
 
