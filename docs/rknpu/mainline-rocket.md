@@ -276,11 +276,19 @@ Patched `rocket.ko` is preserved outside `/tmp`:
   sha256 `a7182126252cce0bf30c07f1543ec6b6491ae20edb15b640a6b87db2474f08c6`
 
 **Recommendation:** keep the 600 MHz module (`rocket.ko`) as the default. 600 is the
-validated safe point; 900 measured no extra over 600 (dispatch-bound) and 1 GHz needs
-0.85 V from the voltage patch, with V/f risk. Test the 1 GHz build only as an A/B:
-`sudo insmod .../rocket-1ghz.ko rocket_npu_clk_hz=1000000000`. Even if it scales
-compute by 1.67x, decode would be ~25-28 tok/s, still short of the vendor 41-49; the
-rest is per-task dispatch. A hang is recovered by a power-cycle (module is runtime-only).
+validated safe point; 1 GHz needs 0.85 V from the voltage patch, with V/f risk.
+
+Measured 1 GHz A/B on qwen2-05b (same 3+3 protocol):
+
+| clock | TTFT | decode |
+| ----- | ---: | -----: |
+| 600 MHz | 201.65 ms | 16.9519 tok/s |
+| 1 GHz (082 voltage) | 191.67 ms | 17.1601 tok/s |
+
+That is ~5% TTFT and ~1.2% decode — the path is dispatch-bound, as the
+`~/rockchip-npu-notes/perf/clock.md` measurements predicted (900 MHz gave zero over
+600). The 1 GHz build is not worth its V/f risk; reload `rocket.ko` with
+`rocket_npu_clk_hz=600000000`.
 
 Built from vanilla stable `v6.18.24` + `/boot/config-6.18.24-current-rockchip64`
 with `CONFIG_LOCALVERSION="-current-rockchip64"`, then 081 (clock), 089
