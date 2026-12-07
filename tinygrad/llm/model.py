@@ -671,6 +671,10 @@ class TransformerConfig:
   # Gemma-family switches. Inert here: the generic block never reads them; the reference tree's
   # Gemma4 decoder does, and it is the reason these exist (see the arch dispatch comment).
   embedding_scale: float = 1.0
+  # MiniCPM4 also reads all three scales plus LongRoPE factors through `from_gguf`'s generic `kv` lookup;
+  # each keeps a 1.0 default, so every other arch stays on the unscaled path.
+  residual_scale: float = 1.0
+  logit_scale: float = 1.0
   final_logit_softcap: float = 0.0
   swa_rope_theta: float = 10000.0
   sliding_layers: tuple[bool, ...] = ()
@@ -851,7 +855,7 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=config.ffn_down_bias)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None, res_scale:float=1.0) -> Tensor:
     def _down(t:Tensor, pack=None) -> Tensor:
       # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
       # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
@@ -860,7 +864,11 @@ class FFNBlock:
       # `pack` is `ffn_pack_native.Pack`: the down projection then fills its own int8 payload from
       # the gate/up planes instead of quantising `t`, so there is nothing to add to a residual
       # before the submit - the dequantise still adds it, or the caller does.
+      # `res_scale` is the block's residual weight (1.0 except MiniCPM4). The fused C only computes
+      # `dequant + r`, so the caller passes an already-scaled `r`; here it only guards the explicit add.
       kwargs = {} if pack is None else {"pack": pack}
+      # `res_ffn` already hands over `xs * residual_scale`, so the residual is added as given;
+      # scaling it here again would square the weight.
       if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
         return self.ffn_down(t, residual=residual, **kwargs)
       out = self.ffn_down(t, **kwargs)
@@ -972,24 +980,32 @@ class FFNBlock:
         # and their `_attention` still takes the 3-argument form.
         if residual is None: return self._attention(h, start_pos, mask), mask
         return self._attention(h, start_pos, mask, residual), mask
+      # MiniCPM4 weights both stream adds by `residual_scale` (reference model.py:288,291). The fused
+      # branches only compute `dequant + r`, so they hand over an already-scaled stream; at scale 1.0
+      # every expression below is the original one, which keeps the other arches bitwise.
+      rs = self.config.residual_scale
       if self.fused_residual_attn:
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
         # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
         # prefill). Same two fp32 operations in the same order, so it is bitwise.
-        res_attn = lambda xs, sublayer: sublayer(xs, xs)
+        res_attn = (lambda xs, sublayer: sublayer(xs, xs)) if rs == 1.0 else \
+                   (lambda xs, sublayer: sublayer(xs, xs*rs))
       else:
-        res_attn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+        res_attn = (lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])) if rs == 1.0 else \
+                   (lambda xs, sublayer: (xs + rs*(ret:=sublayer(xs))[0], ret[1]))
       if (FFN_RESIDUAL_FUSED and getattr(self, "ffn_down", None) is not None
           and not hasattr(self, 'ffn_gate_exps') and getattr(self.ffn_down, "accepts_residual", False)):
         # The ffn residual has no fused path in this block today; `_feed_forward(residual=)` gives it
         # the same treatment `attn_output` already gets, deleting one hidden-width add per layer.
-        res_ffn = lambda xs, sublayer: sublayer(xs, xs)
+        res_ffn = (lambda xs, sublayer: sublayer(xs, xs)) if rs == 1.0 else \
+                  (lambda xs, sublayer: sublayer(xs, xs*rs))
       else:
-        res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+        res_ffn = (lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])) if rs == 1.0 else \
+                  (lambda xs, sublayer: (xs + rs*(ret:=sublayer(xs))[0], ret[1]))
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r, rs), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
@@ -1134,7 +1150,7 @@ class TransformerBlock(FFNBlock):
       if isinstance(x.device, tuple): self.cache_kv = self.cache_kv.shard(x.device, 2).realize()
       # start_pos and T have independent symbolic bounds, the slice can overrun the context by all but one of T
       self.freqs_cis = precompute_freqs_cis(self.config.rope_dim, self.config.max_context + x.max_shape[1]-1, self.config.rope_theta,
-                                            device=x.device, yarn=self.config.yarn)
+                                            device=x.device, yarn=self.config.yarn, factors=self.config.rope_factors)
     elif KV_FP32 and self.cache_kv.dtype is not dtypes.half and x.shape[1] == 1:
       # Hand the cache over from fp32 to fp16 when the decode phase starts. The fp32 cache makes the
       # 128-query prefill attention 1.45x faster (the widening convert is paid per query x key there)
@@ -1735,6 +1751,9 @@ class Transformer:
     # lookup (`nn/_embedding_fwd`) is replaced by a 0.02 ms native gather outside the captured graph.
     t = tokens.to(self.token_embd.weight.device)
     x = (self._embed(t) if embd is None else embd.to(t.device)).float()  # (B, T, D)
+    # MiniCPM4 scales the embedding by 12.0; every other arch loads 1.0 here, so the multiply is
+    # skipped entirely and their graph is unchanged.
+    if (es:=self.config.embedding_scale) != 1.0: x = x * es
     if hasattr(self, 'token_embd_norm'): x = self.token_embd_norm(x)
     if (hc:=self.config.hc) is not None: x = x.unsqueeze(2).expand(*x.shape[:2], hc.count, x.shape[-1]).contiguous()
     elif self.config.attn_res_block_size: x = x.unsqueeze(2)
@@ -1748,20 +1767,29 @@ class Transformer:
     if LOGITS_ALL:
       # `self.output_norm(x)` over the whole sequence: one distribution per position, which is what a
       # perplexity gate scores. Nothing else in the tree sets this.
-      return self.output(self.output_norm(x)).to(tokens.device)
+      return self._project_logits(self.output_norm(x)).to(tokens.device)
     # only run the output projection on the last token
     head_in = self.output_norm(x[:, -1:])
+    # MiniCPM4 divides the head by `logit_scale` (4.0) before projecting. A constant positive divisor
+    # cannot change an argmax, but both paths apply it so they cannot disagree.
+    if (ls:=self.config.logit_scale) != 1.0:
+      if not ls > 0: raise ValueError(f'logit_scale must be positive, got {ls}')
+      head_in = head_in / ls
     # Greedy decode can take the argmax straight from the head's int32 planes: one pass over the
     # planes and the weight scales instead of dequantise + select-cat + argmax (measured 0.62 ms
     # against ~0.2 on Qwen3.5-0.8B). Only the simple one-row geometry; None falls through.
     if GREEDY_SAMPLING and not LOGITS_OUT and getattr(self.output, 'head_argmax', None) is not None:
       _idx = self.output.head_argmax(head_in)
       if _idx is not None: return _idx.reshape(1, 1)
-    logits = self.output(head_in)[:, -1].to(tokens.device)
+    logits = self._project_logits(head_in)[:, -1].to(tokens.device)
     if (cap:=self.config.logit_softcap): logits = (logits / cap).tanh() * cap
     # mask instead of slicing so argmax keeps a splittable width
     if (pad:=logits.shape[-1] - self.config.vocab_size): logits = logits[:, :self.config.vocab_size].pad((None, (0, pad)), value=float("-inf"))
     return self._sample_logits(logits, temperature, tokens)
+
+  def _project_logits(self, x:Tensor) -> Tensor:
+    """Output projection, divided by the arch's `logit_scale` (1.0 everywhere except MiniCPM4)."""
+    return self.output(x if self.config.logit_scale == 1.0 else x / self.config.logit_scale)
 
   def _sample_logits(self, logits:Tensor, temperature:Tensor, tokens:Tensor) -> Tensor:
     """Logits -> next token id. Shared by the generic forward and Gemma4's own decoder."""
@@ -1977,6 +2005,15 @@ class Transformer:
                       orig_ctx_len=kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length']),
                       beta_fast=kv.get(f'{arch}.rope.scaling.yarn_beta_fast', 32.0), mscale=mscale,
                       beta_slow=kv.get(f'{arch}.rope.scaling.yarn_beta_slow', 1.0)) if kv.get(f'{arch}.rope.scaling.type') == 'yarn' else None
+    # LongRoPE (MiniCPM4, MiniCPM3) multiplies each precomputed frequency by a per-pair factor that
+    # ships as its own tensor, selected by context length. `longrope` is not `yarn`, so `yarn` above
+    # stays None and this is the only RoPE scaling the block applies.
+    rope_factors = None
+    if kv.get(f'{arch}.rope.scaling.type') == 'longrope':
+      original = kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length'])
+      factor_key = 'rope_factors_' + ('long' if max_context > original else 'short') + '.weight'
+      if factor_key not in state_dict: raise ValueError(f'LongRoPE requires {factor_key}')
+      rope_factors = tuple(float(v) for v in state_dict.pop(factor_key).tolist())  # consumed here, not a weight
 
     # Keep packed GGUF Q/K weights intact with interleaved RoPE when no norm/bias precedes RoPE; otherwise permute weights.
     # llama keeps the weight-permute + non-interleaved path. Upstream's packed interleaved path is
@@ -1987,9 +2024,9 @@ class Transformer:
                                                 and 'blk.0.attn_q_norm.weight' not in state_dict and kv_lora_rank > 0)
     for name in (() if rope_interleave else state_dict):
       if kda or '.indexer.' in name: continue
-      if ('attn_q.weight' in name or 'attn_q_b.weight' in name) and (arch == 'llama' or kv_lora_rank):
+      if ('attn_q.weight' in name or 'attn_q_b.weight' in name) and (arch in ('llama', 'minicpm', 'internlm2') or kv_lora_rank):
         state_dict[name] = permute_rope(state_dict[name], n_heads, rope_dim)
-      elif arch == 'llama' and 'attn_k.weight' in name:
+      elif arch in ('llama', 'minicpm', 'internlm2') and 'attn_k.weight' in name:
         state_dict[name] = permute_rope(state_dict[name], n_kv_heads, state_dict[name].shape[0]//n_kv_heads)
       elif kv_lora_rank and 'attn_kv_a_mqa.weight' in name:
         state_dict[name] = permute_rope(state_dict[name], 1, state_dict[name].shape[0]-kv_lora_rank)
@@ -2000,7 +2037,12 @@ class Transformer:
       n_heads=n_heads, n_kv_heads=n_kv_heads, norm_eps=kv[f'{arch}.attention.layer_norm_rms_epsilon'],
       vocab_size=len(kv['tokenizer.ggml.tokens']),
       head_dim=head_dim,
-      rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn,
+      rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn, rope_factors=rope_factors,
+      # MiniCPM4 carries all three; minicpm3's fallbacks are the same ones the reference uses, and every
+      # other arch keeps 1.0, so InternLM2 and the 12 gate rows are unchanged.
+      embedding_scale=kv.get(f'{arch}.embedding_scale', 12.0 if arch == 'minicpm3' else 1.0),
+      residual_scale=kv.get(f'{arch}.residual_scale', 1.4/math.sqrt(num_blocks) if arch == 'minicpm3' else 1.0),
+      logit_scale=kv.get(f'{arch}.logit_scale', kv[f'{arch}.embedding_length']/256 if arch == 'minicpm3' else 1.0),
       v_head_dim=kv.get(f'{arch}.attention.value_length_mla', kv.get(f'{arch}.attention.value_length', head_dim)),
       max_context=max_context,
       # LFM2's block 0 is a short-convolution block: the first q/k norm lives on the first attention
