@@ -1778,6 +1778,12 @@ class Transformer:
       shard_map = {name: rules[k] for name in entries if (k:=re.sub(r"^blk\.\d+\.", "", name)) in rules}
     devices = tuple(Device.canonicalize(f'{Device.DEFAULT}:{i}') for i in range(shard))
     ep = any(shape[-1] % (shard*_GGML_QUANT.get(typ, (1,))[0]) for k,(_,shape,typ) in entries.items() if k.endswith('ffn_down_exps.weight'))
+    # ChatGLM2/3 pack gate|up in `ffn_up` and q|k|v (+adjacent-pair rotary) in `attn_qkv`. Splitting
+    # before the shard keeps both halves file-backed, so `gguf_shard` decodes every row once:
+    # `unpack_chatglm` below cannot split a packed Q8 blob, only a decoded tensor.
+    if arch == 'chatglm':
+      from tinygrad.llm.chatglm import split_chatglm_ffn_entries
+      entries = split_chatglm_ffn_entries(entries, kv[f'{arch}.feed_forward_length'])
     ep_axis = 0 if _amd_target(devices) is not None else None
     state_dict = gguf_shard(entries, devices, {k: v for k, v in ((k, ep_axis if ep and '_exps.' in k else v) for k, v in shard_map.items())
                                                if v is not None}, repeats)
@@ -1874,6 +1880,14 @@ class Transformer:
     # frequency table, which surfaced far away as `UOp verification failed on Ops.EXPAND` with a
     # zero extent. A zero rope dim is never meaningful, so fall back to the head dimension.
     rope_dim, log_mul = (kv.get(f'{arch}.rope.dimension_count', head_dim) or head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
+
+    # ChatGLM2/3: split q|k|v, reorder Q/K rows from adjacent-pair to half-split rotary. Runs after
+    # `rope_dim` (needed for the partial rotary prefix) and before the yarn/RoPE-weight pass below,
+    # which skips `chatglm`. The gate/up split already ran on the file-backed entries before the
+    # shard, so this only sees `ffn_gate` present.
+    if arch == 'chatglm':
+      from tinygrad.llm.chatglm import unpack_chatglm
+      state_dict = unpack_chatglm(state_dict, num_blocks, n_heads, n_kv_heads, head_dim, rope_dim, kv[f'{arch}.feed_forward_length'])
     mscale = log_mul * math.log(kv.get(f'{arch}.rope.scaling.factor', 1.0)) + 1.0 if kv_lora_rank or arch.startswith('deepseek') else None
     yarn = YaRNConfig(factor=kv[f'{arch}.rope.scaling.factor'],
                       orig_ctx_len=kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length']),

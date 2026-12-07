@@ -1,4 +1,4 @@
-import sys, codecs, itertools, typing, re, string, unicodedata, json, pathlib
+import sys, codecs, heapq, itertools, typing, re, string, unicodedata, json, pathlib
 from tinygrad.helpers import partition
 
 class SimpleTokenizer:
@@ -53,6 +53,10 @@ class SimpleTokenizer:
     vocab: typing.Iterable[tuple[str, int]] = ((tok, idx) for idx, tok in enumerate(kv["tokenizer.ggml.tokens"]))
     normal_tokens, special_tokens = partition(vocab, lambda e: kv["tokenizer.ggml.token_type"][e[1]] not in (2, 3, 4)) # UNKNOWN|CONTROL|USER_DEFINED
     special_tokens_dict = dict(special_tokens)
+    # ChatGLM3 stores pre=chatglm-spm with no merges and integral Unigram scores; the byte-level
+    # BPE preset cannot express its dummy prefix, role segments, or <0xXX> byte fallback.
+    if kv.get("tokenizer.ggml.pre") == "chatglm-spm":
+      return SentencePieceTokenizer(kv)
     return SimpleTokenizer(dict(normal_tokens), special_tokens_dict, kv["tokenizer.ggml.pre"],
       bos_id=kv.get('tokenizer.ggml.bos_token_id'), add_bos=kv.get('tokenizer.ggml.add_bos_token', True),
       eos_id=kv.get('tokenizer.ggml.eos_token_id', 0), eot_id=kv.get('tokenizer.ggml.eot_token_id', special_tokens_dict.get('<|im_end|>')),
@@ -100,3 +104,118 @@ class SimpleTokenizer:
     def _decode(tid:int|None=None) -> str: return dec.decode(self._tok2bytes[tid]) if tid is not None else dec.decode(b'', final=True)
     return _decode
   def is_end(self, token_id:int) -> bool: return token_id in (self.eos_id, self.eot_id, self.eom_id)
+
+class SentencePieceTokenizer(SimpleTokenizer):
+  """SentencePiece BPE with GGUF merge ranks or piece scores and UTF-8 byte fallback.
+
+  This handles Llama/MiniCPM BPE vocabularies, not SentencePiece Unigram models.
+  BOS insertion belongs to the chat template, matching SimpleTokenizer's API.
+  """
+  def __init__(self, kv:dict):
+    tokens,types = kv['tokenizer.ggml.tokens'],kv['tokenizer.ggml.token_type']
+    self.preset = 'sentencepiece'
+    self.bos_id = kv.get('tokenizer.ggml.bos_token_id') if kv.get('tokenizer.ggml.add_bos_token',True) else None
+    self._sp_vocab = {s:i for i,s in enumerate(tokens) if types[i]==1}
+    self._sp_segmented = kv.get('tokenizer.ggml.pre')=='chatglm-spm'
+    registered = kv.get('tokenizer.tinygrad.special_token_ids')
+    if registered is None and self._sp_segmented:registered = [i for i,kind in enumerate(types) if i>2 and kind in (3,4)]
+    if registered is not None and any(type(i) is not int or not 0<=i<len(tokens) for i in registered):
+      raise ValueError('Invalid registered SentencePiece special token IDs')
+    allowed = set(registered) if registered is not None else None
+    self._special_tokens = {s:i for i,s in enumerate(tokens) if types[i] in (2,3,4) and (allowed is None or i in allowed)}
+    self._sp_special_ids = set(self._special_tokens.values())
+    self._sp_prefix_ids = {i for i,s in enumerate(tokens) if types[i]==1 and s.startswith('▁')} if self._sp_segmented else set()
+    self._sp_user = {s:i for i,s in enumerate(tokens) if types[i]==4 and s not in self._special_tokens}
+    self._sp_user_pattern = re.compile('|'.join(re.escape(s) for s in sorted(self._sp_user,key=len,reverse=True))) if self._sp_user else None
+    self.eos_id,self.eom_id = kv.get('tokenizer.ggml.eos_token_id',2),kv.get('tokenizer.ggml.eom_token_id')
+    self.eot_id = kv.get('tokenizer.ggml.eot_token_id',self._special_tokens.get('<|im_end|>'))
+    if kv.get('tokenizer.ggml.model')=='gemma4':
+      self.eot_id = kv.get('tokenizer.ggml.eot_token_id',self._special_tokens.get('<turn|>'))
+    if self._sp_segmented:
+      self.eot_id = kv.get('tokenizer.ggml.eot_token_id',self._special_tokens.get('<|user|>'))
+      self.eom_id = kv.get('tokenizer.ggml.eom_token_id',self._special_tokens.get('<|observation|>'))
+    self._sp_bytes = {int(s[3:5],16):i for i,s in enumerate(tokens) if types[i]==6 and re.fullmatch(r'<0x[0-9A-Fa-f]{2}>',s)}
+    self._sp_scores = kv.get('tokenizer.ggml.scores',[])
+    self._sp_merges = {tuple(s.split(' ',1)):i for i,s in enumerate(kv.get('tokenizer.ggml.merges',[]))}
+    if not self._sp_merges and (len(self._sp_scores)!=len(tokens) or
+                               any(self._sp_scores[i]!=int(self._sp_scores[i]) for i in self._sp_vocab.values())):
+      raise ValueError('SentencePiece Unigram tokenization is not supported')
+    self._sp_prefix = kv.get('tokenizer.ggml.add_space_prefix',True)
+    self._tok2bytes = {i:(b'' if types[i]==3 and allowed is not None and i not in allowed else
+                         bytes([int(s[3:5],16)]) if types[i]==6 and re.fullmatch(r'<0x[0-9A-Fa-f]{2}>',s)
+                         else s.replace('▁',' ').encode()) for i,s in enumerate(tokens)}
+    if self._sp_segmented:
+      for i,kind in enumerate(types):
+        if kind==2:self._tok2bytes[i] = kv.get('tokenizer.tinygrad.unknown_surface',' ⁇ ').encode()
+    self._split_to_sentence = re.compile('|'.join(re.escape(s) for s in self._special_tokens) or r'(?!)')
+
+  def _encode_sentence(self, chunk:str) -> list[int]:
+    if not chunk:return []
+    pieces,protected = (['▁'],[False]) if self._sp_prefix else ([],[])
+    def append_text(text:str):
+      chars = list(text.replace(' ','▁'))
+      pieces.extend(chars)
+      protected.extend([False]*len(chars))
+    if self._sp_user_pattern is not None:
+      start = 0
+      for match in self._sp_user_pattern.finditer(chunk):
+        append_text(chunk[start:match.start()])
+        pieces.append(match.group())
+        protected.append(True)
+        start = match.end()
+      append_text(chunk[start:])
+    else:append_text(chunk)
+    previous,next_ = list(range(-1,len(pieces)-1)),list(range(1,len(pieces)+1))
+    merges:list[tuple[float,int,int,str,str]] = []
+    def offer(left:int):
+      if left<0 or (right:=next_[left])>=len(pieces):return
+      if protected[left] or protected[right]:return
+      pair = pieces[left],pieces[right]
+      if self._sp_merges:
+        if pair not in self._sp_merges:return
+        score = -self._sp_merges[pair]
+      else:
+        if (token:=self._sp_vocab.get(pair[0]+pair[1])) is None:return
+        score = self._sp_scores[token]
+      heapq.heappush(merges,(-score,left,right,*pair))
+    for i in range(len(pieces)):offer(i)
+    while merges:
+      _,left,right,a,b = heapq.heappop(merges)
+      if next_[left]!=right or pieces[left]!=a or pieces[right]!=b:continue
+      pieces[left],pieces[right] = a+b,''
+      next_[left] = next_[right]
+      if next_[right]<len(pieces):previous[next_[right]]=left
+      offer(previous[left])
+      offer(left)
+    result = []
+    for piece in pieces:
+      if not piece:continue
+      if piece in self._sp_user:result.append(self._sp_user[piece])
+      elif piece in self._sp_vocab:result.append(self._sp_vocab[piece])
+      else:
+        try:result.extend(self._sp_bytes[b] for b in piece.encode())
+        except KeyError as exc:raise ValueError('SentencePiece byte fallback token is missing') from exc
+    return result
+
+  def decode(self, ids:list[int]) -> str:
+    if self._sp_segmented:
+      decoder = self.stream_decoder()
+      return ''.join(decoder(i) for i in ids)+decoder()
+    text = b''.join(self._tok2bytes[i] for i in ids).decode(errors='replace')
+    return text.removeprefix(' ') if self._sp_prefix else text
+
+  def stream_decoder(self) -> typing.Callable[..., str]:
+    decoder,first = codecs.getincrementaldecoder('utf-8')('replace'),True
+    def decode(tid:int|None=None) -> str:
+      nonlocal first
+      if self._sp_segmented and tid in self._sp_special_ids:
+        text = decoder.decode(b'',final=True)
+        decoder.reset()
+        first = True
+        return text+self._tok2bytes[tid].decode()
+      data = self._tok2bytes[tid] if tid is not None else b''
+      if tid is not None and first and data:
+        if self._sp_prefix and (not self._sp_segmented or tid in self._sp_prefix_ids):data=data.removeprefix(b' ')
+        first=False
+      return decoder.decode(data,final=tid is None)
+    return decode
