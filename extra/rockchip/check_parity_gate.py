@@ -56,7 +56,7 @@ def source_ok(source, failures):
   # their executable content: a docstring or comment edit cannot change a measurement.
   # New host-setup scripts are also ignored because nothing imports them.
   if source["head"] != head:
-    shells = ("extra/rockchip/check_", "extra/rockchip/pin_clocks_")
+    shells = ("extra/rockchip/check_", "extra/rockchip/pin_clocks_", "extra/rockchip/quick_gate")
     changed = subprocess.check_output(
       ["git", "diff", "--name-only", source["head"], head, "--", "tinygrad", "extra/rockchip"], text=True).split()
     for path in changed:
