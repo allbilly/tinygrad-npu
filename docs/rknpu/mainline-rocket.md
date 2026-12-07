@@ -595,6 +595,20 @@ consecutive fused submits are strictly dependent, so there is no queued job to o
 The 54-69 us fill is serialised *inside* a core's task chain by the hardware, which is the same wall
 the PC task-chaining experiment (neutral) and the DATA_REUSE audit (corrupts) hit.
 
+**The DATA_REUSE failure is not a bank-coupling artefact (register dump).** The hypothesis was that
+the bit fails because the program rewrites `CNA_CBUF_CON0` per task, so a chain with the bank field
+held constant would be safe. Dumping `0x1040` from every task of the six-part gate/up chain shows the
+field is *already* constant - `0x0084` (eight weight banks, four data) on all six parts, because the
+formula has no `n` term and only `k` and `m` enter it:
+
+| part | n | CNA_CBUF_CON0 |
+| ---: | -: | ------------: |
+| 0-4 | 1632 | 0x0084 |
+| 5 | 1568 | 0x0084 |
+
+So "constant banks plus bit 12" is exactly the configuration the gated arm already used, and it
+corrupted the ids. Neither gating nor bank constancy makes the bit legal on this program.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
