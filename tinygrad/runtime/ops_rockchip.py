@@ -159,7 +159,8 @@ def _int8_supported_depth(k:int) -> bool:
   return k in _INT8_NATURAL_DEPTHS or (512<=k<=4096 and k%512==0)
 
 
-def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int) -> tuple[int, ...]:
+def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int,
+                      in_stride:int = 0) -> tuple[int, ...]:
   """INT8 x INT8 -> INT32. `lhs` points at the activation payload, past its fp32 scale header.
 
   `n` is this program's output width; `stride` is the row stride of the output buffer, which
@@ -200,13 +201,16 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
     if not 4 <= w <= 12: raise ValueError(f"weight banks must be 4..12, got {w}")
     banks = (w << 4) | 1
   C, O, D = 0x201, 0x801, 0x1001
+  # CNA input row stride in bytes. It is `k` normally; a merged two-K-tile prefill plan keeps both
+  # tiles' codes in one payload row, so a tile's rows are `payload_stride` apart, not `k`.
+  irs = in_stride or k
   values = {
     (D,0x4004):0xe,(C,0x100c):1<<29,(C,0x1010):16*min(m+1,capacity),(C,0x1014):9,
     (C,0x1020):(1<<16)|m,(C,0x1024):((k-1)<<16)|k,(C,0x1028):1,(C,0x102c):m,
     (C,0x1030):k*n,(C,0x1034):k,(C,0x1038):0x1010000|n,(C,0x1040):banks,
     (C,0x1044):ceildiv(k,64),(C,0x104c):11,
     **{(C,r):1<<16 for r in (0x1050,0x1054,0x1058,0x105c)},
-    (C,0x1070):lhs,(C,0x1078):0xf000f,(C,0x107c):k//16,(C,0x1084):(1<<16)|m,
+    (C,0x1070):lhs,(C,0x1078):0xf000f,(C,0x107c):irs//16,(C,0x1084):(1<<16)|m,
     (C,0x1088):k,(C,0x1110):rhs,
     (O,0x3010):1,(O,0x3014):(m-1)<<16,(O,0x3018):n-1,
     (D,0x400c):0x1e4,(D,0x4010):0x80000000,(D,0x4020):dst,(D,0x4024):16,
@@ -379,7 +383,8 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   return cmd, task, tasks, core_mask, subcores, parts
 
 
-def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...], *, parallel:bool=False
+def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...], *, parallel:bool=False,
+                         in_stride:int=0
                          ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
                                     tuple[tuple[int, int], ...], tuple[tuple[tuple[int,int], ...], ...]]:
   """One submit carrying several INT8 matmuls that read *different* activations.
@@ -406,7 +411,7 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
     # The body takes this PART's width for both `n` and `stride` (the validator requires stride==n).
     # Passing the full n made the fused qkv (n=8192) illegal: n<=4096 when m>1.
     per_source.append([_int8_matmul_body(m, w, k, lhs_dma, rhs_dma + offset*k,
-                                         out_dma + offset*m*4, w) for offset, w in parts])
+                                         out_dma + offset*m*4, w, in_stride=in_stride) for offset, w in parts])
     part_tables.append(parts)
   # `_encode_task_chain` links task i -> i+1 while (i+1) % per_core, so bodies must be grouped BY CORE:
   # core 0's tasks for every source, then core 1's, ... Appending per source instead would chain two
