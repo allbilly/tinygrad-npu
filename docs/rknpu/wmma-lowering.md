@@ -95,7 +95,7 @@ individual trials 200.59 to 213.79 ms. The pooled median is 203.32 ms against a 
 bound, so the row passes by 0.05 ms. Treat it as a boundary result, not a comfortable one.
 
 The row is noisy because the host moved, and the tree that produced `final3` has identical
-code: `git diff 722dea7f1 940f33dcb -- tinygrad extra/rockchip` is empty, so only the
+code: `git diff rknpu-final3 rknpu-pre-wmma -- tinygrad extra/rockchip` is empty, so only the
 commits in this change differ. The unchanged encoder therefore measures the machine:
 
 | TinyLLAMA 1.1B                    | reference | WMMA | Δ TTFT | Δ decode |
