@@ -654,6 +654,8 @@ class TransformerConfig:
   attn_sinks: bool = False
   ssm: SSMConfig|None = None
   shared_expert_gate: bool = True
+  conv_kernel: int = 0                          # LFM2: short-convolution width (GGUF `shortconv.l_cache`)
+  conv_layers: tuple[bool, ...] = ()            # LFM2: one flag per block, True = short conv instead of attention
   leading_dense_blocks: int = 0
   dense_hidden_dim: int = 0
   routed_scaling_factor: float = 1.0
@@ -1465,6 +1467,41 @@ class CompressedAttentionBlock(FFNBlock):
     if hasattr(self, "attn_compressor"): self.attn_compressor._init_state(x)
     if self.indexer: self.indexer._init_state(x)
 
+class ShortConvBlock(FFNBlock):
+  """LFM2's depthwise short convolution in place of attention (one block for a conv layer).
+
+  The GGUF stores three tensors per conv block: `shortconv.conv.weight` (dim, l_cache), and the
+  `shortconv.in_proj` / `shortconv.out_proj` linears. `in_proj` produces `[b, c, x]`; `b * x`
+  feeds the depthwise conv, and the contract's `c` gates its result.
+  """
+  def __init__(self, config:TransformerConfig):
+    super().__init__(config)
+    # (1 - conv_kernel) causal padding, so conv output row t sees inputs t-(k-1)..t.
+    self.shortconv = {"conv":{"weight": Tensor.zeros(config.dim, config.conv_kernel)}}
+    self.shortconv["in_proj"] = Linear(config.dim, 3*config.dim, bias=False)
+    self.shortconv["out_proj"] = Linear(config.dim, config.dim, bias=False)
+
+  def _init_state(self, x:Tensor):
+    # l_cache-1 rows of history per channel, zeroed at position 0 by `rolling_window`
+    if not hasattr(self, "conv_state"):
+      self.conv_state = Tensor.zeros(x.shape[0], self.config.conv_kernel-1, self.config.dim, device=x.device).clone()
+
+  def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None) -> Tensor:
+    assert len(start_pos) == 1, "independent positions are not supported for the short convolution"
+    pos = start_pos[0]
+    pos = pos if isinstance(pos, UOp) else UOp.variable("start_pos", 0, self.config.max_context-1).bind(pos)
+    b, c, value = self.shortconv["in_proj"](x).chunk(3, dim=-1)
+    # `silu=False`: LFM2 multiplies the raw convolution by the gate rather than applying SiLU first.
+    # `short_conv` computes the T valid rows of the current chunk (it pads internally and slices).
+    conv, store = short_conv(self.conv_state, (b*value).float(), self.shortconv["conv"]["weight"], Tensor(pos).eq(0), silu=False)
+    # Sequence the state write into the block output (`rolling_window` returns a bare store): without
+    # this the conv history update is dead code and every position sees a zero past.
+    out = (c * conv[:, :x.shape[1]].cast(x.dtype)).contiguous()
+    return self.shortconv["out_proj"](Tensor(out.uop.after(store)))
+
+  def _reusable_prefix_len(self, prefix_len:int, cached_len:int) -> int: return 0  # the conv history is not addressable per token
+
+
 class GatedDeltaNetBlock(FFNBlock):
   def __init__(self, config:TransformerConfig, ssm:SSMConfig):
     super().__init__(config)
@@ -1668,7 +1705,8 @@ class Transformer:
       if config.compress_ratios:
         self.blk.append(blk:=CompressedAttentionBlock(c, config.compress_ratios[i], None if i in config.kv_source_layers else last_kv_source))
         if i in config.kv_source_layers: last_kv_source = blk
-      else: self.blk.append(GatedDeltaNetBlock(c, config.ssm) if config.ssm and config.ssm_layers[i] else block_cls(c))
+      else: self.blk.append(GatedDeltaNetBlock(c, config.ssm) if config.ssm and config.ssm_layers[i] else
+                            ShortConvBlock(c) if config.conv_kernel and config.conv_layers[i] else block_cls(c))
     self.token_embd  = nn.Embedding(config.padded_vocab_size or config.vocab_size, config.dim)
     if config.token_embd_norm: self.token_embd_norm = nn.RMSNorm(config.dim, config.norm_eps)
     self.output_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
@@ -1677,7 +1715,7 @@ class Transformer:
     if config.attn_res_block_size: self.output_res_score = AttentionResidual(config)
     self.output = Linear(config.dim, config.padded_vocab_size or config.vocab_size, bias=False)
     self.max_context = config.max_context
-    self.has_recurrent_block = any(isinstance(b, GatedDeltaNetBlock) for b in self.blk)
+    self.has_recurrent_block = any(isinstance(b, (GatedDeltaNetBlock, ShortConvBlock)) for b in self.blk)
     self._cached_tokens: list[int] = []
     self._position_count: int|None = None
     # we specialize the JIT for prefill and rollout
@@ -1888,6 +1926,16 @@ class Transformer:
 
     swa = kv.get(f'{arch}.attention.sliding_window_pattern', 2 if arch == 'gpt-oss' else 0)
     swa_layers = tuple(swa) if isinstance(swa, list) else tuple((i+1) % swa != 0 for i in range(num_blocks)) if swa else ()
+    # LFM2 interleaves full-attention and short-convolution blocks. GGUF stores a per-layer KV head
+    # count with 0 on every conv layer; `conv_layers` keeps that mask and the real attention blocks
+    # then share one head count, which `n_kv_heads` must be collapsed to before any projection is built.
+    conv_kernel, conv_layers = 0, ()
+    if arch in ('lfm2', 'lfm2moe'):
+      conv_kernel = kv[f'{arch}.shortconv.l_cache']
+      conv_layers = tuple(heads == 0 for heads in n_kv_heads)
+      n_kv_heads = max(n_kv_heads)
+      # LFM2's final norm is stored as `token_embd_norm` rather than `output_norm`
+      if 'token_embd_norm.weight' in state_dict: state_dict['output_norm.weight'] = state_dict.pop('token_embd_norm.weight')
     kv_lora_rank = kv.get(f'{arch}.attention.kv_lora_rank', 0)
     head_dim = kv.get(f'{arch}.attention.key_length_mla', kv.get(f'{arch}.attention.key_length', kv[f'{arch}.embedding_length'] // n_heads))
     # Phi-3 (and the Spark GGUFs that share its layout) store the projections fused: `attn_qkv`
@@ -1955,7 +2003,11 @@ class Transformer:
       rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn,
       v_head_dim=kv.get(f'{arch}.attention.value_length_mla', kv.get(f'{arch}.attention.value_length', head_dim)),
       max_context=max_context,
-      qk_norm=int(state_dict['blk.0.attn_q_norm.weight'].shape[0]) if 'blk.0.attn_q_norm.weight' in state_dict else 0,
+      # LFM2's block 0 is a short-convolution block: the first q/k norm lives on the first attention
+      # block, so probing `blk.0` alone would report 0 and silently drop all q/k normalisation.
+      qk_norm=(next((int(state_dict[f'blk.{i}.attn_q_norm.weight'].shape[0]) for i in range(num_blocks)
+                     if f'blk.{i}.attn_q_norm.weight' in state_dict), 0) if arch in ('lfm2', 'lfm2moe') else
+               int(state_dict['blk.0.attn_q_norm.weight'].shape[0]) if 'blk.0.attn_q_norm.weight' in state_dict else 0),
       num_experts=kv.get(f'{arch}.expert_count', 0), num_experts_per_tok=kv.get(f'{arch}.expert_used_count', 0),
       norm_topk_prob=kv.get(f'{arch}.expert_weights_norm', arch in ('qwen3moe', 'qwen35moe', 'kimi-linear', 'qwen4exp', 'inkling2_loop')),
       expert_gating_func=ExpertGating(kv.get(f'{arch}.expert_gating_func',
@@ -1970,6 +2022,7 @@ class Transformer:
       dense_hidden_dim=kv.get(f'{arch}.feed_forward_length', 0) if kv.get(f'{arch}.leading_dense_block_count', 0) else 0,
       routed_scaling_factor=kv.get(f'{arch}.expert_weights_scale', 1.0), attn_output_gate=arch in ('qwen35', 'qwen35moe', 'kimi-k3', 'qwen4exp'),
       ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=rope_interleave, mla_nope=mla_nope,
+      conv_kernel=conv_kernel, conv_layers=conv_layers,
       qkv_bias='blk.0.attn_q.bias' in state_dict,
       expert_bias=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0) + kv.get(f'{arch}.hash_layer_count', 0)}.exp_probs_b.bias" in state_dict,
       expert_proj_bias='blk.0.ffn_gate_exps.bias' in state_dict, attn_output_bias='blk.0.attn_output.bias' in state_dict,
