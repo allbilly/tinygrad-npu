@@ -252,6 +252,19 @@ super-linear term at this length and there is no large fixed host stall left to
 find. The reference's 113.37 would be 7.6 ms less on one side or the other of
 that split.
 
+**The little cluster does not help the quantise/dequantise (measured, rejected).**
+The pool was widened to eight groups (helpers 0-2 on cpus 4-6, 3-6 on cpus 0-3) and the fused
+quantise/dequantise dispatched eight groups for rows >= 64. Two things went wrong:
+
+- `decode_measure.pin_big_cores()` pins *every* thread of the process to cpus 4-7 at import, so
+  the new workers were dragged back onto the big cluster and eight groups fought over four cores
+  (`dispatch_us` 7784, quantise 936 ms). Re-asserting each worker's core on wake fixed that.
+- With the workers really on the A55s the split is slower, not faster: quantise 6.5 -> 13.4 ms,
+  dequantise 12.9 -> 16.3 ms, TTFT 120.6 -> 134.6 ms, decode 49.8 -> 48.8. The slices are too
+  small (about 14k elements each) to pay the doubled dispatch (10 -> 19.5 us) plus the little
+  cores' lower per-byte throughput, and the eight-way row split also changed the generated ids,
+  so it is not bitwise either. Reverted; both files are back at their committed state.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
