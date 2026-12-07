@@ -587,6 +587,14 @@ the ids. There is no tighter legal subset to find: the qualifying plans are the 
 which means the bit's behaviour on this program is not the notes' simple "skip the refetch" model
 (it rewrites `CNA_CBUF_CON0` per task, and reuse depends on the bank state the rewrite changes).
 
+**Raising the scheduler credit limit cannot touch the fused path (code and trace).** The inline
+submit calls `rocket_fast_arm` -> `rocket_job_hw_submit` straight from the ioctl; `credit_limit` is an
+argument to the `drm_sched` instance the *legacy* submits use, and a trace of this driver contains
+**zero** `drm_sched_job_run` events. The three lanes already run concurrently on three cores, and
+consecutive fused submits are strictly dependent, so there is no queued job to overlap the fill with.
+The 54-69 us fill is serialised *inside* a core's task chain by the hardware, which is the same wall
+the PC task-chaining experiment (neutral) and the DATA_REUSE audit (corrupts) hit.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
