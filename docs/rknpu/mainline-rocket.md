@@ -657,6 +657,15 @@ slowdown), so the clock applied - and it moves TTFT by 0.00 ms while costing 0.1
 The optimizations added since the last 1 GHz test removed the clock-sensitive dispatch component, so
 a prefill-only clock split would trade decode for nothing. 600 MHz stays.
 
+**The down's internal split needs the driver tag, and cannot change the outcome.** Since the K-tile
+merge the down's two tiles live in ONE submit keyed (128, 896, 4096), so the per-shape counter already
+covers both and `K_TILE_SKIP_SECOND` can no longer ablate them (measured: 18.90-18.99 ms either way).
+A driver-side (m,n,k) tag would refine which of its three tasks per core owns the ~4.3 ms, but the
+decision is already determined: the two 64-row halves are forced by the `m <= 64 above k=2048` wall,
+the three tasks read different activations so reuse is illegal by construction, and the only
+reuse-legal layout - the column split - is measured zero-sum (-0.27 ms). "Fewer tasks" is blocked by
+that wall and "share an activation" is blocked by the conservation law; a tag cannot unblock either.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
