@@ -705,6 +705,9 @@ class TransformerConfig:
   expert_hash: bool = False
   expert_gate_up: bool = False
   token_embd_norm: bool = False
+  # RWKV-7: (decay, iclr, value_residual_mix, gate) LoRA ranks, empty for every other arch.
+  # A non-empty value selects `RWKV7Block`, `LayerNorm` norms and the `v_first` cascade.
+  rwkv7: tuple[int, ...] = ()
   padded_vocab_size: int = 0
   logit_softcap: float = 0.0
   rel_attn: RelAttnConfig|None = None
@@ -1701,6 +1704,7 @@ class Transformer:
     dense_config = replace(config, num_experts=0, num_experts_per_tok=0, shared_expert_dim=0, hidden_dim=config.dense_hidden_dim or config.hidden_dim)
     if config.ssm: config = replace(config, qk_norm=config.head_dim)
     self.config = config
+    if config.rwkv7: from tinygrad.llm.rwkv import RWKV7Block
     block_cls = RelAttentionBlock if config.rel_attn else MLATransformerBlock if config.kv_lora_rank > 0 else TransformerBlock
     self.blk:list[FFNBlock] = []
     last_kv_source:CompressedAttentionBlock|None = None
@@ -1718,17 +1722,21 @@ class Transformer:
       if config.compress_ratios:
         self.blk.append(blk:=CompressedAttentionBlock(c, config.compress_ratios[i], None if i in config.kv_source_layers else last_kv_source))
         if i in config.kv_source_layers: last_kv_source = blk
-      else: self.blk.append(GatedDeltaNetBlock(c, config.ssm) if config.ssm and config.ssm_layers[i] else
+      else: self.blk.append(RWKV7Block(c, i) if config.rwkv7 else
+                            GatedDeltaNetBlock(c, config.ssm) if config.ssm and config.ssm_layers[i] else
                             ShortConvBlock(c) if config.conv_kernel and config.conv_layers[i] else block_cls(c))
     self.token_embd  = nn.Embedding(config.padded_vocab_size or config.vocab_size, config.dim)
-    if config.token_embd_norm: self.token_embd_norm = nn.RMSNorm(config.dim, config.norm_eps)
-    self.output_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
+    if config.rwkv7: self.token_embd_norm = nn.LayerNorm(config.dim, config.norm_eps)
+    elif config.token_embd_norm: self.token_embd_norm = nn.RMSNorm(config.dim, config.norm_eps)
+    self.output_norm: Callable[[Tensor], Tensor] = nn.LayerNorm(config.dim, config.norm_eps) if config.rwkv7 \
+      else nn.RMSNorm(config.dim, config.norm_eps)
     if config.hc and config.hc.head: self.output_hc = HyperConnection(config, head=True)
     if config.hc and config.hc.low_rank: self.output_hc, self.output_norm = GatedResidual(config, inject=False), lambda x: x
     if config.attn_res_block_size: self.output_res_score = AttentionResidual(config)
     self.output = Linear(config.dim, config.padded_vocab_size or config.vocab_size, bias=False)
     self.max_context = config.max_context
-    self.has_recurrent_block = any(isinstance(b, (GatedDeltaNetBlock, ShortConvBlock)) for b in self.blk)
+    self.has_serial_prefill = bool(config.rwkv7) or any(isinstance(b, GatedDeltaNetBlock) for b in self.blk)
+    self.has_recurrent_block = self.has_serial_prefill or any(isinstance(b, ShortConvBlock) for b in self.blk)
     self._cached_tokens: list[int] = []
     self._position_count: int|None = None
     # we specialize the JIT for prefill and rollout
@@ -1824,8 +1832,34 @@ class Transformer:
       return h, idx_mask, pre
     return [*self.blk[:loop.start], run_loop, *self.blk[loop.end:]]
 
+  def prefill_chunk_size(self, requested:int) -> int:
+    if not getattr(self.config, 'rwkv7', ()): return requested
+    # Only an installed native scan lets the recurrence be batched without unrolling it; without
+    # one, a multi-token prefill leaks open ranges and the reference steps one token at a time.
+    return min(requested, 256) if all(getattr(b, 'rwkv_scan', None) is not None for b in self.blk) else 1
+
   def __call__(self, tokens:Tensor, start_pos:StartPos, temperature:Tensor, embd:Tensor|None=None) -> Tensor:
     assert len(start_pos) in (1, tokens.shape[0]), "expected one shared position or one position per batch row"
+    if isinstance(tokens.shape[1], int) and tokens.shape[1] != 1:
+      chunk = self.prefill_chunk_size(tokens.shape[1])
+      if chunk < tokens.shape[1]:
+        out = None
+        ids = tokens.numpy()
+        embd_np = None if embd is None else embd.numpy()
+        def shift(pos, i:int):
+          if isinstance(pos, int): return pos + i
+          # A prefill position arrives as a bound Variable; re-bind it at the chunk offset
+          # instead of adding to it, which would leave an unbound ADD for the JIT.
+          if pos.op is Ops.PARAM and pos.is_bound_var:
+            return UOp.variable(pos.arg.name or "start_pos", *pos.arg.vmin_vmax).bind(pos.arg.val + i)
+          return pos
+        for i in range(0, tokens.shape[1], chunk):
+          # A sliced view handed to TinyJit keeps its SHRINK and loses its shape when the input
+          # base is substituted with NOOP, so rebuild each chunk as its own buffer.
+          t = Tensor(ids[:, i:i+chunk], device=tokens.device, dtype=tokens.dtype).realize()
+          e = None if embd_np is None else Tensor(embd_np[:, i:i+chunk], device=embd.device, dtype=embd.dtype).realize()
+          out = self(t, tuple(shift(pos, i) for pos in start_pos), temperature, embd=e)
+        return out
     if self._position_count is None: self._position_count = len(start_pos)
     assert len(start_pos) == self._position_count, "position count is fixed for this model"
     positions = tuple(UOp.variable(f"start_pos_{b}", 0, self.max_context-1).bind(p) if isinstance(p, int) else p for b, p in enumerate(start_pos))
@@ -1857,7 +1891,15 @@ class Transformer:
     kda, mla_nope = arch in ('kimi-linear', 'glm5-next', 'kimi-k3', 'bailingmoe3'), arch in ('kimi-linear', 'glm5-next', 'kimi-k3')
     ple_entry = entries.pop('per_layer_token_embd.weight', None)
     if arch == 'bailingmoe3': entries = {k.replace('ssm_f_a', 'ssm_f').replace('ssm_g_a', 'ssm_g'):v for k,v in entries.items()}
-    n_heads, n_kv_heads = kv[f'{arch}.attention.head_count'], kv[f'{arch}.attention.head_count_kv']
+    if arch == 'rwkv7':
+      # RWKV7 has no attention: head count is implied by the matrix width, and tensor parallel has
+      # no sharding rules for its matrices, so it stays on one device (as in the reference).
+      if shard != 1: raise ValueError('RWKV7 currently requires one device')
+      if kv[f'{arch}.embedding_length'] % kv[f'{arch}.wkv.head_size']:
+        raise ValueError(f"RWKV7 embedding {kv[f'{arch}.embedding_length']} is not a multiple of wkv.head_size {kv[f'{arch}.wkv.head_size']}")
+      n_heads = n_kv_heads = kv[f'{arch}.embedding_length'] // kv[f'{arch}.wkv.head_size']
+    else:
+      n_heads, n_kv_heads = kv[f'{arch}.attention.head_count'], kv[f'{arch}.attention.head_count_kv']
     assert shard >= 1, f"shard must be at least 1, got {shard}"
     if shard > 1 and f'{arch}.attention.relative_length' in kv: raise NotImplementedError("tensor parallel is not supported for relative attention")
     shard_map, repeats = {}, {}
@@ -1963,6 +2005,8 @@ class Transformer:
       if 'token_embd_norm.weight' in state_dict: state_dict['output_norm.weight'] = state_dict.pop('token_embd_norm.weight')
     kv_lora_rank = kv.get(f'{arch}.attention.kv_lora_rank', 0)
     head_dim = kv.get(f'{arch}.attention.key_length_mla', kv.get(f'{arch}.attention.key_length', kv[f'{arch}.embedding_length'] // n_heads))
+    if arch == 'rwkv7' and head_dim != kv[f'{arch}.wkv.head_size']:
+      raise ValueError(f"RWKV7 head_dim {head_dim} does not match wkv.head_size {kv[f'{arch}.wkv.head_size']}")
     # Phi-3 (and the Spark GGUFs that share its layout) store the projections fused: `attn_qkv`
     # holds q|k|v, and phi3 additionally holds gate|up in `ffn_up`. llama.cpp splits them at load;
     # this port had no such branch, so the loader died on `blk.0.ffn_gate.weight`, which the file
@@ -2049,7 +2093,7 @@ class Transformer:
     config = TransformerConfig(
       num_blocks=num_blocks, dim=kv[f'{arch}.embedding_length'],
       hidden_dim=kv.get(f'{arch}.expert_feed_forward_length', kv.get(f'{arch}.feed_forward_length', 0)),
-      n_heads=n_heads, n_kv_heads=n_kv_heads, norm_eps=kv[f'{arch}.attention.layer_norm_rms_epsilon'],
+      n_heads=n_heads, n_kv_heads=n_kv_heads, norm_eps=kv[f'{arch}.attention.' + ('layer_norm_epsilon' if arch == 'rwkv7' else 'layer_norm_rms_epsilon')],
       vocab_size=len(kv['tokenizer.ggml.tokens']),
       head_dim=head_dim,
       rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn, rope_factors=rope_factors, rope_mscale=rope_mscale,
@@ -2110,7 +2154,9 @@ class Transformer:
         'attention.relative_clip', 'attention.log_scale_floor', 'attention.log_scale_alpha', 'shortconv.l_cache')))
         if f'{arch}.attention.relative_length' in kv else None, attn_res_normed=arch == 'inkling2_loop',
       loop=LoopConfig(*(kv[f'{arch}.loop.{k}'] for k in ('start', 'end', 'count', 'gate_rank'))) if f'{arch}.loop.count' in kv else None,
-      fused=frozenset(w for w in ("down_inject", "attn_qkv_gate", "ssm_beta_alpha") if any(k.endswith(f".{w}.weight") for k in state_dict)))
+      fused=frozenset(w for w in ("down_inject", "attn_qkv_gate", "ssm_beta_alpha") if any(k.endswith(f".{w}.weight") for k in state_dict)),
+      rwkv7=tuple(kv[f'{arch}.attention.{name}_lora_rank'] for name in ('decay', 'iclr', 'value_residual_mix', 'gate'))
+        if arch == 'rwkv7' else ())
     model = Transformer(config)
     for p in (nn.state.get_parameters(model) if shard > 1 else []): p.to_(devices)
     scales = {k.removesuffix('.scale'): state_dict.pop(k) for k in list(state_dict) if k.endswith('.scale')}

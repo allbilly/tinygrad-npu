@@ -62,6 +62,8 @@ class SimpleTokenizer:
     vocab: typing.Iterable[tuple[str, int]] = ((tok, idx) for idx, tok in enumerate(kv["tokenizer.ggml.tokens"]))
     normal_tokens, special_tokens = partition(vocab, lambda e: kv["tokenizer.ggml.token_type"][e[1]] not in (2, 3, 4)) # UNKNOWN|CONTROL|USER_DEFINED
     special_tokens_dict = dict(special_tokens)
+    if kv.get("tokenizer.ggml.model") == "rwkv":
+      return RWKVTokenizer(kv)
     # ChatGLM3 stores pre=chatglm-spm with no merges and integral Unigram scores; the byte-level
     # BPE preset cannot express its dummy prefix, role segments, or <0xXX> byte fallback.
     # Some converters omit `pre`; a llama vocab with no merges and integral scores is the same
@@ -122,6 +124,42 @@ class SimpleTokenizer:
     def _decode(tid:int|None=None) -> str: return dec.decode(self._tok2bytes[tid]) if tid is not None else dec.decode(b'', final=True)
     return _decode
   def is_end(self, token_id:int) -> bool: return token_id in (self.eos_id, self.eot_id, self.eom_id)
+
+class RWKVTokenizer(SimpleTokenizer):
+  """RWKV World longest-byte-prefix tokenizer; GGUF stores repr(bytes)[2:-1]."""
+  def __init__(self, kv:dict):
+    self.preset = 'rwkv'
+    self.bos_id = kv.get('tokenizer.ggml.bos_token_id') if kv.get('tokenizer.ggml.add_bos_token',False) else None
+    self.eos_id,self.eot_id,self.eom_id = kv.get('tokenizer.ggml.eos_token_id',0),kv.get('tokenizer.ggml.eot_token_id',261),None
+    self._normal_tokens,self._tok2bytes = {},{}
+    self._trie:dict = {}
+    for index,(text,kind) in enumerate(zip(kv['tokenizer.ggml.tokens'],kv['tokenizer.ggml.token_type'])):
+      value:bytes = typing.cast(bytes,codecs.escape_decode(text.encode('ascii'))[0]) if kind==1 else text.encode()
+      self._tok2bytes[index] = value
+      if kind!=1:continue
+      if not value:raise ValueError('Empty RWKV vocabulary token')
+      self._normal_tokens[value] = index
+      node = self._trie
+      for byte in value:node = node.setdefault(byte,{})
+      node[-1] = index
+    # The official HF tokenizer/template names token zero this way; GGUF uses <s>.
+    marker = '<|rwkv_tokenizer_end_of_text|>'
+    self._special_tokens = {marker:0}
+    self._tok2bytes[0] = marker.encode()
+    self._split_to_sentence = re.compile(re.escape(marker))
+
+  def _encode_sentence(self, chunk:str) -> list[int]:
+    data,offset,ids = chunk.encode(),0,[]
+    while offset<len(data):
+      node,index,best,end = self._trie,offset,None,offset
+      while index<len(data) and data[index] in node:
+        node = node[data[index]]
+        index+=1
+        if -1 in node:best,end = node[-1],index
+      if best is None:raise ValueError('RWKV vocabulary cannot encode this byte')
+      ids.append(best)
+      offset = end
+    return ids
 
 class SentencePieceTokenizer(SimpleTokenizer):
   """SentencePiece BPE with GGUF merge ranks or piece scores and UTF-8 byte fallback.
