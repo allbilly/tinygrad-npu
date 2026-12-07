@@ -783,6 +783,36 @@ last-only and all) times out on all three cores, with `NPU fast job timed out` a
 The descriptor's flags/enable_mask/regcfg_amount units are written by librknnrt, which is not in
 the read-only archive, so the chain cannot be completed from this checkout. Reverted to `r7`.
 
+**Post-reboot confirmation (r42) and the chain-fault aftermath.** The PC task-array test wedged the
+driver, so a reboot was required. After it, `/tmp` was restored from `~/opencode-backup` (clang-18
+and the driver build tree), `rocket-parallel-r7.ko` re-inserted at 600 MHz, all three cores probed,
+CPUs 4-7 set to `performance`, IRQs 85/86/87 pinned to CPUs 5/6/7, and `smoke_matmul` printed
+`max_abs_err=0.0000 rel=0.00000`. One 3+3 starting at 56.4 C then measured:
+
+| qwen2-05b, 3+3 | TTFT ms | decode tok/s | prefill replay ms |
+| -------------- | ------: | -----------: | ----------------: |
+| r42 trial 1 | 118.21 | 38.59 | 117.78 |
+| r42 trial 2 | 117.25 | 49.96 | 116.86 |
+| r42 trial 3 | 140.21 | 46.79 | 139.78 |
+| r42 median | 118.21 | 46.79 | 117.78 |
+| `final3` | 113.37 | 49.2111 | - |
+
+Greedy ids are identical in all three trials and `problems=[]`, so the shipped code is unchanged.
+The run was warm (56.4 -> 58.2 C, the third trial starting at 58.2) and has two clear outliers:
+trial 1 decode 38.59 tok/s with a normal 117.78 ms prefill, and trial 3 a 139.78 ms prefill
+replay with 140.21 ms TTFT. Neither is a code path change; both are logged here rather than
+averaged away. The valid cool-state confirmations remain r31 (117.64/118.58/116.58, decode
+50.06/50.07/50.10) and r36 (117.45/117.41, decode 49.92/49.94).
+
+**Chain-fault aftermath (for the crash analysis).** After the PC task-array timeout, the three
+cores refused new jobs. `rmmod rocket` then segfaulted and `insmod` returned `Device or resource
+busy`. Manual unbind/bind of the platform devices produced
+`drm_sched_init: scheduler already initialized!` (`probe with driver rocket failed with error -22`)
+on fdab and `Unbalanced pm_runtime_enable!` on fdad, leaving the driver unremovable. A reboot
+recovered all three cores (probe log: core 0/1/2 at 600 MHz, smoke test 0.0000). The submit that
+triggered it is the PC task-array chain described above; the descriptor fields librknnrt writes
+are still the open question.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
