@@ -340,6 +340,13 @@ token 0**: with the bank count the tile needs, the stream overflows and the CNA 
 which is also why it "runs faster". The formula's two weight banks for that tile are a correctness
 requirement. Reverted.
 
+**The column-strided eight-way tiled dequantise segfaults.** Splitting the tiled body over strided
+32-column tiles (`j0 = 32*group; j0 < width; j0 += 32*nd`) with the eight-group pool and the tile
+left enabled crashes the process outright, so that route is closed at this geometry as well; the
+arithmetic ceiling for it was about 1.4-1.8 ms (weighted big/little columns: 21.4% makespan against
+25% for four uniform groups), which would not have reached 113.37 anyway. Reverted; the shipped
+merge re-runs at 119.18/120.38 with identical ids.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
