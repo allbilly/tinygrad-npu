@@ -55,7 +55,11 @@ class SimpleTokenizer:
     special_tokens_dict = dict(special_tokens)
     # ChatGLM3 stores pre=chatglm-spm with no merges and integral Unigram scores; the byte-level
     # BPE preset cannot express its dummy prefix, role segments, or <0xXX> byte fallback.
-    if kv.get("tokenizer.ggml.pre") == "chatglm-spm":
+    # Some converters omit `pre`; a llama vocab with no merges and integral scores is the same
+    # SentencePiece Unigram shape (TeleChat2).
+    if kv.get("tokenizer.ggml.pre") == "chatglm-spm" or (
+        "tokenizer.ggml.pre" not in kv and kv.get("tokenizer.ggml.model") == "llama"
+        and not kv.get("tokenizer.ggml.merges")):
       return SentencePieceTokenizer(kv)
     return SimpleTokenizer(dict(normal_tokens), special_tokens_dict, kv["tokenizer.ggml.pre"],
       bos_id=kv.get('tokenizer.ggml.bos_token_id'), add_bos=kv.get('tokenizer.ggml.add_bos_token', True),

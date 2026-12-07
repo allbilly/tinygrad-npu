@@ -655,6 +655,7 @@ class TransformerConfig:
   dense_hidden_dim: int = 0
   routed_scaling_factor: float = 1.0
   qkv_bias: bool = False
+  ffn_down_bias: bool = False
   expert_bias: bool = False
   expert_proj_bias: bool = False
   swiglu_alpha: float = 1.0
@@ -839,7 +840,7 @@ class FFNBlock:
     else:
       self.ffn_gate    = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
-      self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=False)
+      self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=config.ffn_down_bias)
 
   def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
     def _down(t:Tensor, pack=None) -> Tensor:
@@ -1937,6 +1938,7 @@ class Transformer:
       qkv_bias='blk.0.attn_q.bias' in state_dict,
       expert_bias=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0) + kv.get(f'{arch}.hash_layer_count', 0)}.exp_probs_b.bias" in state_dict,
       expert_proj_bias='blk.0.ffn_gate_exps.bias' in state_dict, attn_output_bias='blk.0.attn_output.bias' in state_dict,
+      ffn_down_bias='blk.0.ffn_down.bias' in state_dict,
       swiglu_alpha=1.702 if swiglu_oai else 1.0, swiglu_limit=7.0 if swiglu_oai else kv.get(f'{arch}.swiglu_clamp_exp', [None])[0],
       swiglu_up_bias=1.0 if swiglu_oai else 0.0, attn_sinks='blk.0.attn_sinks.weight' in state_dict,
       sliding_window=kv.get(f'{arch}.attention.sliding_window', 0), sliding_window_layers=swa_layers, hc=hc, indexer=indexer,
