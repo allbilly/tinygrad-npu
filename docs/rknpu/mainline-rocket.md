@@ -531,6 +531,18 @@ is **per task**, not per task height, and one task per core at m=128 is already 
 kills the "single input-resident task per core over all K tiles" idea, which would need *fewer* tasks
 than the legal maximum. Reverted.
 
+**Wide-tile column parts: six is the optimum (swept).** With the `min(cores, parts)` chain path
+working, the gate/up part count was swept above six. Eight is illegal (8 tasks do not divide by 3
+cores: `Unbalanced Rockchip matrix task chains`), and the legal points are worse past six:
+
+| parts | gate/up wait | prefill total |
+| ----: | -----------: | ------------: |
+| 6 | **27.19 ms** | **58.7 ms** |
+| 9 | (see below) | |
+| 12 | 28.24 | 60.3 |
+
+The shipped rule stays at six, worth -1.14 ms of TTFT (118.82 -> 117.68).
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
