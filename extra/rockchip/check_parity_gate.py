@@ -79,9 +79,11 @@ for name in args.models or models:
   ref = json.loads(models[name].read_text())
   runs = [json.loads(p.read_text()) for p in paths]
   failures = []
-  # Every run must be a complete, valid measurement of the same work.
-  fields = ["checkpoint_sha256", "prompt_tokens", "generated_tokens", "context", "generated_ids",
-            "first_token_ids", "warmups", "runs", "cool_to_c"]
+  # Every run must be a complete, valid measurement of the same work. When the prompt source
+  # changed (a tokenizer fix), the generated ids cannot match by construction; judge timing only.
+  same_prompt = ref.get("prompt_source") == row.get("prompt_source")
+  fields = ["checkpoint_sha256", "prompt_tokens", "generated_tokens", "context",
+            "warmups", "runs", "cool_to_c"] + ([] if not same_prompt else ["generated_ids", "first_token_ids"])
   for run in runs:
     failures += [f for f in fields if ref[f] != run[f]]
     if not run["complete"] or run["trials_completed"] != run["runs"] or run["problems"]:
@@ -108,6 +110,7 @@ for name in args.models or models:
   if ttft > 2: failures.append("TTFT")
   if decode < -2: failures.append("decode")
   spread = f" range {min(ttft_samples):.2f}-{max(ttft_samples):.2f} ms" if len(runs) > 1 else ""
+  if not same_prompt: label += f" (timing only: prompt {ref.get('prompt_source')} -> {row.get('prompt_source')})"
   print(f"{name:17} TTFT {ttft:+.2f}% decode {decode:+.2f}% "
         f"{'FAIL '+','.join(failures) if failures else 'PASS'}{label}{spread}")
   passed &= not failures

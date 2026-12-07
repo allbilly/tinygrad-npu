@@ -64,15 +64,12 @@ class SimpleTokenizer:
     special_tokens_dict = dict(special_tokens)
     if kv.get("tokenizer.ggml.model") == "rwkv":
       return RWKVTokenizer(kv)
-    # ChatGLM3 stores pre=chatglm-spm with no merges and integral Unigram scores; the byte-level
-    # BPE preset cannot express its dummy prefix, role segments, or <0xXX> byte fallback.
-    # Some converters omit `pre`; a llama vocab with no merges and integral scores is the same
-    # SentencePiece Unigram shape (TeleChat2).
-    if kv.get("tokenizer.ggml.pre") == "chatglm-spm" or (
-        "tokenizer.ggml.pre" not in kv and kv.get("tokenizer.ggml.model") == "llama"
-        and not kv.get("tokenizer.ggml.merges")) or (
-        kv.get("general.architecture") in ("gemma3n", "internlm2", "minicpm", "minicpm3")
-        and not kv.get("tokenizer.ggml.merges")):
+    # SentencePiece vocabularies, selected the way the reference tree selects them: the llama and
+    # gemma4 model families. This covers ChatGLM3 (chatglm-spm), TeleChat2 (no `pre`), Gemma3n,
+    # InternLM2, the MiniCPM pair, and four gate rows (gemma2, gemma4, phi3, tinyllama) that
+    # previously raised here and ran on a synthetic prompt. The byte-level BPE preset cannot
+    # express their dummy prefix, role segments or <0xXX> byte fallback.
+    if kv.get("tokenizer.ggml.model") in ("llama", "gemma4"):
       return SentencePieceTokenizer(kv)
     return SimpleTokenizer(dict(normal_tokens), special_tokens_dict, kv["tokenizer.ggml.pre"],
       bos_id=kv.get('tokenizer.ggml.bos_token_id'), add_bos=kv.get('tokenizer.ggml.add_bos_token', True),
