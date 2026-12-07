@@ -347,7 +347,23 @@ arithmetic ceiling for it was about 1.4-1.8 ms (weighted big/little columns: 21.
 25% for four uniform groups), which would not have reached 113.37 anyway. Reverted; the shipped
 merge re-runs at 119.18/120.38 with identical ids.
 
-**Prefill task geometry makes no difference (swept, all bitwise-equal).** Against the per-shape wait
+**Correction: the prefill geometry sweep was invalid, and there IS a ~56 us per-task cost.** The
+`FORCE_MROWS64` arm of that sweep patched `extra.rockchip.kernels.npu.npu_linear`, but the benchmark
+imports `kernels.npu.npu_linear` (two module objects), so both arms ran the same geometry — the task
+count proves it: 3636 in both. Re-run with the right module:
+
+| arm | tasks | prefill wait | qkv | o | gate/up | down | mean task |
+| --- | ----: | -----------: | --: | -: | ------: | ---: | --------: |
+| m=128 tiles (default) | 3636 | 60.4 ms | 4.13 | 3.72 | 28.26 | 19.59 | 205.1 us |
+| 2x64-row tiles | 4275 | 64.4 ms | 5.12 | 4.57 | 30.97 | 18.95 | 188.8 us |
+
+Halving the rows per task doubles the k<=2048 task count and costs 4.0 ms, i.e. **~56 us of fixed
+cost per task** (about 22 ms of the 60 ms wait over ~400 tasks per core). It does not become a lever:
+the model's Linears are strictly sequential (qkv -> attention -> o -> gate/up -> down), so there is no
+independent pair to merge as the down K-tiles were, and the geometry is already at its legal maximum
+(one task per core at m=128, which this run confirms is the faster cut).
+
+**Prefill task geometry makes no difference (swept, all bitwise-equal) - RETRACTED, see above.** Against the per-shape wait
 counters (about 1500 samples per run, prompt 128), three geometries were compared with the first two
 generated tokens matching the reference in every arm:
 
