@@ -378,7 +378,8 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   if not parallel and cores == 3 and parts is None: cores = _decode_parts_count(m,n,k)
   parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
   bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
-  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,len(parts))
+  # Parts are not cores: a plan with more parts than cores chains several tasks per core.
+  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,min(cores,len(parts)))
   if TASK_LOG is not None: TASK_LOG.append((m, n, k, tasks, tuple(parts)))
   return cmd, task, tasks, core_mask, subcores, parts
 
