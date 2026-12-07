@@ -1545,6 +1545,10 @@ class _FusedInt8Plan:
                  k2: int = 0, col_wdma: tuple[int, ...] | None = None,
                  pack: tuple | None = None, gelu_up: bool = False, out_half: bool = False):
         self.status = ctypes.c_int(0)
+        # Probe for the private three-lane submit; the stock module has no such path and
+        # keeps the single-range geometry. One ioctl per plan, not per call.
+        shim = _rocket_shim()
+        parallel = shim.rk_rocket_lanes(dev.fd.fd) == 3
         self.norm = norm
         self._raw_tensor = None
         # current value of params[9] (1 = the payload arrived pre-quantised)
@@ -1600,7 +1604,7 @@ class _FusedInt8Plan:
                         _wd, self.out.dma + (g * n_merged + dst) * m * 4)
                        for g in range(regions)
                        for (dst, wc, w), _wd in zip(col_tiles, _wdma))
-          cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs)
+          cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs, parallel=parallel)
           # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
           # `regions == 2` first: with one region the index below is out of range, and evaluating
           # the `any` before the guard made a 2-tile decode chain raise IndexError (measured).
@@ -1626,7 +1630,7 @@ class _FusedInt8Plan:
               (m, n, k, self.payload.dma + header + payload_offset,
                weight_dma + column_offset * k, self.out.dma),
               (m, n, k, self.payload.dma + header + payload_offset + m * stride,
-                          weight_dma + column_offset * k, self.out.dma + m * n * 4)))
+                          weight_dma + column_offset * k, self.out.dma + m * n * 4)), parallel=parallel)
           parts = parts[0]
           col_parts = ()
         elif SDK_PREFILL and (m, n, k) == (128, 12288, 1536) and not split_k and not k2 and m_rows == 0:
@@ -1639,7 +1643,7 @@ class _FusedInt8Plan:
         else:
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
-              self.payload.dma + header + payload_offset, weight_dma + column_offset * k)
+              self.payload.dma + header + payload_offset, weight_dma + column_offset * k, parallel=parallel)
           col_parts = ()
         # Second chain for the shared-scale split: same geometry, its own weight half, the payload
         # window at +split_k, and the next plane slot. Its address rides in params[10].
@@ -1654,7 +1658,7 @@ class _FusedInt8Plan:
           cmd_b, task_b, tasks_b, mask_b, subcores_b, parts_b = int8_task_plan(
               dev, m, n, split_k, cores, self.out.dma + plane_offset + m * n * 4,
               self.payload.dma + header + payload_offset + split_k,
-              weight_b_dma + column_offset * split_k)
+              weight_b_dma + column_offset * split_k, parallel=parallel)
           if (tasks_b, parts_b, mask_b, subcores_b) != (tasks, parts, core_mask, subcores):
             raise ValueError("split chain geometry disagrees with the first chain")
         if k2:
@@ -1662,7 +1666,7 @@ class _FusedInt8Plan:
               (m, n, k, self.payload.dma + header + payload_offset,
                weight_dma + column_offset * k, self.out.dma + plane_offset),
               (m, n, k2, self.payload.dma + header + payload_offset + k,
-               weight_b_dma + column_offset * k2, self.out.dma + plane_offset + m * n * 4)))
+                weight_b_dma + column_offset * k2, self.out.dma + plane_offset + m * n * 4)), parallel=parallel)
           cmd_b = task_b = None
         self.owned = (cmd, task, cmd_b, task_b)
         self.key = _FusedKey(
@@ -1682,8 +1686,9 @@ class _FusedInt8Plan:
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
         # runs inside a @function capture, where forcing a realize would execute eagerly.
         self.params = UOp.new_buffer("CPU", _PARAMS, dtypes.uint64)
-        shim = _rocket_shim()
-        submit_fn = ctypes.cast(shim.rk_rocket_submit, ctypes.c_void_p).value
+        lanes = core_mask.bit_count() if parallel else 1
+        submit = (shim.rk_rocket_submit, shim.rk_rocket_submit2, shim.rk_rocket_submit3)[lanes - 1]
+        submit_fn = ctypes.cast(submit, ctypes.c_void_p).value
         sync_fn = ctypes.cast(shim.rk_rocket_sync, ctypes.c_void_p).value
         ctypes.memmove(self.params.buffer._buf, struct.pack(
             f"<{_PARAMS}Q", self.payload.addr, self.out.addr,

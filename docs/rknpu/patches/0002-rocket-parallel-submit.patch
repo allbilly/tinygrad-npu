@@ -1,0 +1,549 @@
+--- a/drivers/accel/rocket/rocket_drv.h
++++ b/drivers/accel/rocket/rocket_drv.h
+@@ -24,6 +24,8 @@
+ 	struct mutex mm_lock;
+ 
+ 	struct drm_sched_entity sched_entity;
++	struct drm_sched_entity lanes[3];
++	unsigned int lane_count;
+ };
+ 
+ struct rocket_iommu_domain *rocket_iommu_domain_get(struct rocket_file_priv *rocket_priv);
+--- a/drivers/accel/rocket/rocket_job.h
++++ b/drivers/accel/rocket/rocket_job.h
+@@ -6,6 +6,7 @@
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/gpu_scheduler.h>
++#include <drm/rocket_accel.h>
+ 
+ #include "rocket_core.h"
+ #include "rocket_drv.h"
+@@ -38,10 +39,60 @@
+ 
+ 	struct rocket_iommu_domain *domain;
+ 
++	/* Inline-submit path: no drm_sched job behind this one. */
++	bool fast;
++	struct list_head fast_node;
++
+ 	struct kref refcount;
+ };
+ 
+ int rocket_ioctl_submit(struct drm_device *dev, void *data, struct drm_file *file);
++
++/* Local ABI: a job's tasks are divided into equal, core-major ranges.
++ * Ranges must be independent and their destination bytes disjoint.
++ */
++struct rocket_parallel_submit {
++	struct drm_rocket_job job;
++	__u32 lanes;
++	__u32 abi;
++};
++
++#define ROCKET_PARALLEL_ABI 0x52504c31
++#define DRM_ROCKET_PARALLEL 0x3e
++#define DRM_IOCTL_ROCKET_PARALLEL DRM_IOWR(DRM_COMMAND_BASE + DRM_ROCKET_PARALLEL, struct rocket_parallel_submit)
++int rocket_ioctl_parallel(struct drm_device *dev, void *data, struct drm_file *file);
++
++/* Local ABI: submit with the hardware started inline from the ioctl.
++ * drm_sched's workqueue costs a measured 20 us per submit on the little
++ * cores, which is 2 ms of a 24 ms decode token; the vendor driver starts
++ * the job in the ioctl. Completion is still driven by the core IRQ.
++ */
++struct drm_rocket_fast_submit {
++	__u64 tasks;
++	__u64 in_bo_handles;
++	__u64 out_bo_handles;
++	__u32 task_count;
++	__u32 task_struct_size;
++	__u32 in_bo_handle_count;
++	__u32 out_bo_handle_count;
++	__u32 lanes;
++	__u32 abi;
++};
++#define ROCKET_FAST_ABI 0x52504c32
++#define DRM_ROCKET_FAST_SUBMIT 0x3f
++#define DRM_IOCTL_ROCKET_FAST_SUBMIT DRM_IOWR(DRM_COMMAND_BASE + DRM_ROCKET_FAST_SUBMIT, struct drm_rocket_fast_submit)
++int rocket_ioctl_fast_submit(struct drm_device *dev, void *data, struct drm_file *file);
++
++/* Local ABI: block until every inline job started on this device has completed. */
++struct drm_rocket_fast_wait {
++	__u32 timeout_ms;
++	__u32 spin_us;		/* spin this long before sleeping */
++	__u32 abi;
++};
++#define ROCKET_FAST_WAIT_ABI 0x52504c33
++#define DRM_ROCKET_FAST_WAIT 0x40
++#define DRM_IOCTL_ROCKET_FAST_WAIT DRM_IOWR(DRM_COMMAND_BASE + DRM_ROCKET_FAST_WAIT, struct drm_rocket_fast_wait)
++int rocket_ioctl_fast_wait(struct drm_device *dev, void *data, struct drm_file *file);
+ 
+ int rocket_job_init(struct rocket_core *core);
+ void rocket_job_fini(struct rocket_core *core);
+--- a/drivers/accel/rocket/rocket_core.h
++++ b/drivers/accel/rocket/rocket_core.h
+@@ -67,6 +67,10 @@
+ 
+ 	struct mutex job_lock;
+ 	struct rocket_job *in_flight_job;
++	/* Jobs submitted through the inline path that wait for this core. */
++	struct list_head fast_queue;
++	struct timer_list fast_timer;
++	bool fast_poisoned;
+ 
+ 	spinlock_t fence_lock;
+ 
+--- a/drivers/accel/rocket/rocket_device.h
++++ b/drivers/accel/rocket/rocket_device.h
+@@ -19,6 +19,11 @@
+ 
+ 	struct rocket_core *cores;
+ 	unsigned int num_cores;
++
++	/* Inline-submit completion: jobs started from the ioctl bump this, the
++	 * core IRQ drops it and wakes the waiter. */
++	atomic_t fast_inflight;
++	wait_queue_head_t fast_wq;
+ };
+ 
+ struct rocket_device *rocket_device_init(struct platform_device *pdev,
+--- a/drivers/accel/rocket/rocket_drv.c
++++ b/drivers/accel/rocket/rocket_drv.c
+@@ -222,6 +222,9 @@
+ 	ROCKET_IOCTL(SUBMIT, submit),
+ 	ROCKET_IOCTL(PREP_BO, prep_bo),
+ 	ROCKET_IOCTL(FINI_BO, fini_bo),
++	ROCKET_IOCTL(PARALLEL, parallel),
++	ROCKET_IOCTL(FAST_SUBMIT, fast_submit),
++	ROCKET_IOCTL(FAST_WAIT, fast_wait),
+ };
+ 
+ DEFINE_DRM_ACCEL_FOPS(rocket_accel_driver_fops);
+--- a/drivers/accel/rocket/rocket_job.c
++++ b/drivers/accel/rocket/rocket_job.c
+@@ -12,6 +12,8 @@
+ #include <linux/kref.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/timer.h>
++#include <linux/workqueue.h>
+ 
+ #include "rocket_core.h"
+ #include "rocket_device.h"
+@@ -20,6 +22,10 @@
+ #include "rocket_registers.h"
+ 
+ #define JOB_TIMEOUT_MS 500
++
++/* These are the four A76 cores on RK3588 (cpu0-3 are A55). */
++
++static void rocket_fast_arm(struct rocket_core *core, struct rocket_job *job);
+ 
+ static struct rocket_job *
+ to_rocket_job(struct drm_sched_job *sched_job)
+@@ -103,6 +109,7 @@
+ 
+ fail:
+ 	kvfree(rjob->tasks);
++	rjob->tasks = NULL;
+ 	return ret;
+ }
+ 
+@@ -358,9 +365,28 @@
+ 				return;
+ 			}
+ 
+-			dma_fence_signal(core->in_flight_job->done_fence);
++			/* Inline jobs have no fence: completion is the counter/wake below. */
++			if (core->in_flight_job->done_fence)
++				dma_fence_signal(core->in_flight_job->done_fence);
+ 			pm_runtime_put_autosuspend(core->dev);
+-			core->in_flight_job = NULL;
++			if (core->in_flight_job->fast) {
++				struct rocket_job *done = core->in_flight_job;
++
++				core->in_flight_job = NULL;
++				atomic_dec(&done->rdev->fast_inflight);
++				wake_up_all(&done->rdev->fast_wq);
++				rocket_job_put(done);	/* threaded context: may free */
++			} else {
++				core->in_flight_job = NULL;
++			}
++			timer_delete(&core->fast_timer);
++			if (!list_empty(&core->fast_queue)) {
++				struct rocket_job *next =
++					list_first_entry(&core->fast_queue, struct rocket_job, fast_node);
++
++				list_del_init(&next->fast_node);
++				rocket_fast_arm(core, next);
++			}
+ 		}
+ }
+ 
+@@ -456,6 +482,155 @@
+ 	rocket_pc_writel(core, INTERRUPT_MASK, 0x0);
+ 
+ 	return IRQ_WAKE_THREAD;
++}
++
++/*
++ * Inline submit path.
++ *
++ * The scheduler starts jobs from an unbound workqueue; measured on the decode
++ * workload the worker is picked up 20 us after the submit, and a Qwen2-0.5B
++ * token issues 97 sequential submits, so that wake alone is 2 ms of a 24 ms
++ * token. These jobs do not go through drm_sched at all: the ioctl starts the
++ * core, the core IRQ chains the remaining tasks and signals the fence that the
++ * caller waits on in PREP_BO. This is the vendor driver's model.
++ *
++ * The caller is synchronous by construction (PREP_BO waits for the job before
++ * it returns), so a core is idle when its next fast job arrives; a job that
++ * still finds the core busy is queued and started by the IRQ.
++ */
++static void rocket_fast_arm(struct rocket_core *core, struct rocket_job *job)
++{
++	core->in_flight_job = job;
++	mod_timer(&core->fast_timer, jiffies + msecs_to_jiffies(JOB_TIMEOUT_MS));
++	rocket_job_hw_submit(core, job);
++}
++
++static void rocket_fast_timer(struct timer_list *t)
++{
++	struct rocket_core *core = container_of(t, struct rocket_core, fast_timer);
++
++	/* Nothing here can recover the block; refuse new work and let the
++	 * caller's PREP_BO timeout report the failure instead of hanging. */
++	WRITE_ONCE(core->fast_poisoned, true);
++	dev_err(core->dev, "NPU fast job timed out; core refuses new jobs until reload\n");
++}
++
++static void rocket_fast_attach_domain(struct rocket_core *core, struct rocket_job *job)
++{
++	struct rocket_device *rdev = job->rdev;
++	int ret;
++
++	scoped_guard(mutex, &rdev->sched_lock) {
++		if (core->attached_domain == job->domain)
++			continue;
++		if (core->attached_domain) {
++			iommu_detach_group(NULL, core->iommu_group);
++			rocket_iommu_domain_put(core->attached_domain);
++			core->attached_domain = NULL;
++		}
++		ret = iommu_attach_group(job->domain->domain, core->iommu_group);
++		if (ret) {
++			dev_err(core->dev, "fast submit: iommu attach failed: %d\n", ret);
++			continue;
++		}
++		kref_get(&job->domain->kref);
++		core->attached_domain = job->domain;
++	}
++}
++
++int rocket_ioctl_fast_submit(struct drm_device *dev, void *data, struct drm_file *file)
++{
++	struct rocket_file_priv *priv = file->driver_priv;
++	struct rocket_device *rdev = priv->rdev;
++	struct drm_rocket_fast_submit *args = data;
++	struct rocket_job *jobs[3] = {};
++	unsigned int lane;
++	u32 per_lane;
++
++	if (args->abi != ROCKET_FAST_ABI || args->lanes < 1 || args->lanes > 3 ||
++	    args->lanes > rdev->num_cores || !args->task_count ||
++	    args->task_count % args->lanes ||
++	    args->task_struct_size != sizeof(struct drm_rocket_task))
++		return -EINVAL;
++	per_lane = args->task_count / args->lanes;
++	for (lane = 0; lane < args->lanes; lane++)
++		if (READ_ONCE(rdev->cores[lane].fast_poisoned))
++			return -EIO;
++
++	for (lane = 0; lane < args->lanes; lane++) {
++		struct drm_rocket_job spec = {
++			.tasks = args->tasks + (u64)lane * per_lane * sizeof(struct drm_rocket_task),
++			.task_count = per_lane,
++			.task_struct_size = sizeof(struct drm_rocket_task),
++		};
++		struct rocket_job *job = kzalloc(sizeof(*job), GFP_KERNEL);
++
++		if (!job)
++			goto oom;
++		jobs[lane] = job;
++		kref_init(&job->refcount);
++		job->rdev = rdev;
++		job->fast = true;
++		job->domain = rocket_iommu_domain_get(priv);
++		if (rocket_copy_tasks(dev, file, &spec, job))
++			goto oom;
++	}
++
++	/*
++	 * Commit point. The threaded IRQ frees each job after it retires, so a
++	 * failure below is reported and poisons the core rather than unwinding.
++	 */
++	for (lane = 0; lane < args->lanes; lane++) {
++		struct rocket_core *core = &rdev->cores[lane];
++
++		if (pm_runtime_get_sync(core->dev) < 0) {
++			WRITE_ONCE(core->fast_poisoned, true);
++			dev_err(core->dev, "fast submit: runtime resume failed\n");
++			continue;
++		}
++		rocket_fast_attach_domain(core, jobs[lane]);
++		atomic_inc(&rdev->fast_inflight);
++		mutex_lock(&core->job_lock);
++		if (!core->in_flight_job && rocket_job_is_idle(core))
++			rocket_fast_arm(core, jobs[lane]);
++		else
++			list_add_tail(&jobs[lane]->fast_node, &core->fast_queue);
++		mutex_unlock(&core->job_lock);
++	}
++	return 0;
++
++oom:
++	for (lane = 0; lane < args->lanes; lane++)
++		if (jobs[lane])
++			rocket_job_put(jobs[lane]);
++	return -ENOMEM;
++}
++
++int rocket_ioctl_fast_wait(struct drm_device *dev, void *data, struct drm_file *file)
++{
++	struct rocket_device *rdev = to_rocket_device(dev);
++	struct drm_rocket_fast_wait *args = data;
++	long ret;
++
++	if (args->abi != ROCKET_FAST_WAIT_ABI)
++		return -EINVAL;
++	if (args->spin_us) {
++		ktime_t end = ktime_add_us(ktime_get(), args->spin_us);
++
++		while (atomic_read(&rdev->fast_inflight)) {
++			if (ktime_after(ktime_get(), end))
++				break;
++			cpu_relax();
++		}
++		if (!atomic_read(&rdev->fast_inflight))
++			return 0;
++	}
++	ret = wait_event_interruptible_timeout(rdev->fast_wq,
++					       atomic_read(&rdev->fast_inflight) == 0,
++					       msecs_to_jiffies(args->timeout_ms ? args->timeout_ms : 2000));
++	if (ret > 0)
++		return 0;
++	return ret == 0 ? -ETIMEDOUT : (int)ret;
+ }
+ 
+ int rocket_job_init(struct rocket_core *core)
+@@ -473,6 +648,8 @@
+ 	INIT_WORK(&core->reset.work, rocket_reset_work);
+ 	spin_lock_init(&core->fence_lock);
+ 	mutex_init(&core->job_lock);
++	INIT_LIST_HEAD(&core->fast_queue);
++	timer_setup(&core->fast_timer, rocket_fast_timer, 0);
+ 
+ 	core->irq = platform_get_irq(to_platform_device(core->dev), 0);
+ 	if (core->irq < 0)
+@@ -527,6 +704,8 @@
+ 	unsigned int core;
+ 	int ret;
+ 
++	if (!scheds)
++		return -ENOMEM;
+ 	for (core = 0; core < rdev->num_cores; core++)
+ 		scheds[core] = &rdev->cores[core].sched;
+ 
+@@ -534,8 +713,25 @@
+ 				    DRM_SCHED_PRIORITY_NORMAL,
+ 				    scheds,
+ 				    rdev->num_cores, NULL);
+-	if (WARN_ON(ret))
++	if (WARN_ON(ret)) {
++		kfree(scheds);
+ 		return ret;
++	}
++
++	rocket_priv->lane_count = min_t(unsigned int, ARRAY_SIZE(rocket_priv->lanes), rdev->num_cores);
++	for (core = 0; core < rocket_priv->lane_count; core++) {
++		ret = drm_sched_entity_init(&rocket_priv->lanes[core], DRM_SCHED_PRIORITY_NORMAL,
++					    &scheds[core], 1, NULL);
++		if (ret) {
++			while (core)
++				drm_sched_entity_destroy(&rocket_priv->lanes[--core]);
++			drm_sched_entity_destroy(&rocket_priv->sched_entity);
++			kfree(scheds);
++			return ret;
++		}
++	}
++	if (rdev->num_cores == 1)
++		kfree(scheds);
+ 
+ 	return 0;
+ }
+@@ -544,8 +740,13 @@
+ {
+ 	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
+ 
+-	kfree(entity->sched_list);
++	struct drm_gpu_scheduler **scheds = entity->sched_list;
++	unsigned int core;
++
++	for (core = 0; core < rocket_priv->lane_count; core++)
++		drm_sched_entity_destroy(&rocket_priv->lanes[core]);
+ 	drm_sched_entity_destroy(entity);
++	kfree(scheds);
+ }
+ 
+ int rocket_job_is_idle(struct rocket_core *core)
+@@ -555,6 +756,139 @@
+ 		return false;
+ 
+ 	return true;
++}
++
++/* Snapshot the old reservations for every lane before publishing any lane
++ * fence. Otherwise the second writer waits for the first writer, even for
++ * disjoint columns. Keep every lane's fence (distinct scheduler contexts)
++ * in the reservation so PREP_BO and subsequent jobs wait for all writers.
++ */
++int rocket_ioctl_parallel(struct drm_device *dev, void *data, struct drm_file *file)
++{
++	struct rocket_file_priv *priv = file->driver_priv;
++	struct rocket_parallel_submit *args = data;
++	struct drm_rocket_job spec = args->job;
++	struct rocket_job *jobs[3] = {};
++	struct drm_gem_object *bos[16];
++	bool write[ARRAY_SIZE(bos)] = {};
++	struct ww_acquire_ctx acquire;
++	unsigned int n_in = spec.in_bo_handle_count, count, held = 0;
++	unsigned int lane, i, j, prepared = 0;
++	int ret = 0;
++
++	if (args->abi != ROCKET_PARALLEL_ABI)
++		return -EINVAL;
++	if (!args->lanes && !spec.task_count) {
++		args->lanes = priv->lane_count;
++		return 0;
++	}
++	if (args->lanes < 2 || args->lanes > priv->lane_count ||
++	    !spec.task_count || spec.task_count > 64 || spec.task_count % args->lanes ||
++	    spec.task_struct_size != sizeof(struct drm_rocket_task) ||
++	    n_in > 8 || !spec.out_bo_handle_count || spec.out_bo_handle_count > 8)
++		return -EINVAL;
++	count = n_in + spec.out_bo_handle_count;
++	for (i = 0; i < count; i++) {
++		struct drm_gem_object *bo;
++		u32 __user *handles = u64_to_user_ptr(i < n_in ? spec.in_bo_handles : spec.out_bo_handles);
++		u32 handle;
++
++		if (get_user(handle, &handles[i < n_in ? i : i - n_in])) {
++			ret = -EFAULT;
++			goto out;
++		}
++		bo = drm_gem_object_lookup(file, handle);
++		if (!bo) {
++			ret = -ENOENT;
++			goto out;
++		}
++		for (j = 0; j < held; j++) {
++			if (bo == bos[j])
++				break;
++			if (bo->resv == bos[j]->resv) {
++				drm_gem_object_put(bo);
++				ret = -EINVAL;
++				goto out;
++			}
++		}
++		if (j == held)
++			bos[held++] = bo;
++		else
++			drm_gem_object_put(bo);
++		write[j] |= i >= n_in;
++	}
++	count = held;
++	spec.task_count /= args->lanes;
++	for (lane = 0; lane < args->lanes; lane++) {
++		struct rocket_job *job = kzalloc(sizeof(*job), GFP_KERNEL);
++
++		if (!job) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		ret = drm_sched_job_init(&job->base, &priv->lanes[lane], 1, NULL, file->client_id);
++		if (ret) {
++			kfree(job);
++			goto out;
++		}
++		jobs[prepared++] = job;
++		kref_init(&job->refcount);
++		job->rdev = priv->rdev;
++		job->domain = rocket_iommu_domain_get(priv);
++		ret = rocket_copy_tasks(dev, file, &spec, job);
++		if (ret)
++			goto out;
++		spec.tasks += spec.task_count * sizeof(struct drm_rocket_task);
++		/* A scheduler reference owns every buffer until this lane retires. */
++		job->in_bos = kvmalloc_array(count, sizeof(*bos), GFP_KERNEL);
++		if (!job->in_bos) {
++			ret = -ENOMEM;
++			goto out;
++		}
++		job->in_bo_count = count;
++		for (i = 0; i < count; i++) {
++			job->in_bos[i] = bos[i];
++			drm_gem_object_get(bos[i]);
++		}
++	}
++	ret = drm_gem_lock_reservations(bos, count, &acquire);
++	if (ret)
++		goto out;
++	for (i = 0; i < count; i++) {
++		ret = dma_resv_reserve_fences(bos[i]->resv, args->lanes);
++		if (ret)
++			goto unlock;
++		for (lane = 0; lane < args->lanes; lane++) {
++			ret = drm_sched_job_add_implicit_dependencies(&jobs[lane]->base, bos[i], write[i]);
++			if (ret)
++				goto unlock;
++		}
++	}
++	/* Nothing below this point can fail. */
++	scoped_guard(mutex, &priv->rdev->sched_lock) {
++		for (lane = 0; lane < args->lanes; lane++) {
++			struct rocket_job *job = jobs[lane];
++
++			drm_sched_job_arm(&job->base);
++			for (i = 0; i < count; i++)
++				dma_resv_add_fence(bos[i]->resv, &job->base.s_fence->finished,
++						   write[i] ? DMA_RESV_USAGE_WRITE : DMA_RESV_USAGE_READ);
++			drm_sched_entity_push_job(&job->base);
++		}
++	}
++	prepared = 0; /* transferred to the scheduler */
++unlock:
++	drm_gem_unlock_reservations(bos, count, &acquire);
++out:
++	while (prepared) {
++		struct rocket_job *job = jobs[--prepared];
++
++		drm_sched_job_cleanup(&job->base);
++		rocket_job_put(job);
++	}
++	while (held)
++		drm_gem_object_put(bos[--held]);
++	return ret;
+ }
+ 
+ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file,
+--- a/drivers/accel/rocket/rocket_device.c
++++ b/drivers/accel/rocket/rocket_device.c
+@@ -32,6 +32,8 @@
+ 			num_cores++;
+ 
+ 	rdev->cores = devm_kcalloc(dev, num_cores, sizeof(*rdev->cores), GFP_KERNEL);
++	atomic_set(&rdev->fast_inflight, 0);
++	init_waitqueue_head(&rdev->fast_wq);
+ 	if (!rdev->cores)
+ 		return ERR_PTR(-ENOMEM);
+ 
