@@ -761,6 +761,28 @@ matches the reference note's own `+1%` (noise) for `nMt=2` on a tile small enoug
 forbids m=128 at k=4096: the 128 x 4096 input is 512 KiB against 384 KiB of CBUF, which is why the
 down is two 64-row tasks.
 
+**m=128 above k=2048 is refused by the bank partition, not by the recipe alone (measured).**
+With the validator relaxed and the down built as one m=128, k=4096 task, the arm with the m=64
+partition (`0x48`, 4 weight / 8 data) runs but rows 0-63 are exact while rows 64-127 are wrong
+(57,344 of 114,688 elements, 50.00%). The formula's own partition at this geometry is `0x1b`
+(1 weight / 11 data), and that arm times out on all three cores ("NPU fast job timed out"; the
+cores refuse new jobs until reload). So the second 64-row group needs the 11 data banks, and the
+only 12-bank split at m=128, k=4096 is the 1/11 one the core refuses. The 2x64 row split is
+therefore a hardware wall, and the down's ~105 MB of weights is streamed twice per prefill.
+Reverted.
+
+**The vendor PC task-array chain: located, not reproducible without librknnrt (measured).**
+The vendor driver commits a PC job with a 40-byte `struct rknpu_task` array, writes
+`PC_DMA_BASE_ADDR`, and `TASK_NUMBER = task_number`; only the last task's interrupt mask is armed
+(`rknpu_job.c: rknpu_job_subcore_commit_pc`). Our fast path instead writes one regcmd and takes an
+IRQ per task. A chain implementation was built in the experimental module: descriptors filled from
+the job's tasks, one coherent page mapped into the file's IOMMU domain at a `drm_mm` IOVA,
+`TASK_CON = 0x7003`, last-task interrupt. Every arm tried (`enable_mask` 0, 1, 7; int_mask
+last-only and all) times out on all three cores, with `NPU fast job timed out` and
+`rk_iommu ... Disable paging request timed out`, and the cores then refuse new jobs until reload.
+The descriptor's flags/enable_mask/regcfg_amount units are written by librknnrt, which is not in
+the read-only archive, so the chain cannot be completed from this checkout. Reverted to `r7`.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
