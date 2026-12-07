@@ -227,14 +227,14 @@ class YaRNConfig:
 
 @functools.cache
 def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|tuple[str, ...]|None=None,
-                         yarn:YaRNConfig|None=None, factors:tuple[float,...]|None=None) -> Tensor:
+                         yarn:YaRNConfig|None=None, factors:tuple[float,...]|None=None, mscale:float=1.0) -> Tensor:
   freqs = 1.0 / (theta ** (Tensor.arange(0, dim, 2) / dim))
   if factors is not None:
     # Gemma-family per-frequency rope scaling: the checkpoint ships one factor per frequency pair.
     if len(factors) != dim//2 or any(not math.isfinite(v) or v <= 0 for v in factors):
       raise ValueError(f'Invalid RoPE frequency factors (got {len(factors)}, need {dim//2})')
     freqs = freqs / Tensor(factors)
-  concentration = 1.0
+  concentration = mscale
   if yarn is not None and yarn.factor > 1.0:
     concentration = 0.1 * math.log(yarn.factor) + 1.0 if yarn.mscale is None else 1.0
     d_half = dim // 2
@@ -679,6 +679,7 @@ class TransformerConfig:
   swa_rope_theta: float = 10000.0
   sliding_layers: tuple[bool, ...] = ()
   rope_factors: tuple[float, ...] | None = None
+  rope_mscale: float = 1.0
   ffn_activation: str = "silu"
   post_norm: bool = False
   sliding_window_pattern: int = 0
@@ -1413,7 +1414,8 @@ class MLATransformerBlock(FFNBlock):
     if not hasattr(self, "cache_k"):
       self.cache_k = Tensor.empty(x.shape[0], 1, self.config.max_context, self.config.kv_lora_rank + self.config.rope_dim, device=x.device)
       self.freqs_cis = precompute_freqs_cis(self.config.rope_dim, self.config.max_context, self.config.rope_theta,
-                                            device=x.device, yarn=self.config.yarn)
+                                            device=x.device, yarn=self.config.yarn, factors=self.config.rope_factors,
+                                            mscale=self.config.rope_mscale)
     if self.indexer: self.indexer._init_state(x)
 
 class CompressedAttentionBlock(FFNBlock):
@@ -1987,6 +1989,15 @@ class Transformer:
     # frequency table, which surfaced far away as `UOp verification failed on Ops.EXPAND` with a
     # zero extent. A zero rope dim is never meaningful, so fall back to the head dimension.
     rope_dim, log_mul = (kv.get(f'{arch}.rope.dimension_count', head_dim) or head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
+    # MiniCPM3 stores K and V fused per head: (n_heads, nope + v_head_dim, kv_lora_rank).
+    minicpm3_v_head_dim = 0
+    if arch == 'minicpm3' and 'blk.0.attn_kv_b.weight' in state_dict:
+      minicpm3_v_head_dim = state_dict['blk.0.attn_output.weight'].shape[1] // n_heads
+      nope = head_dim - rope_dim
+      for i in range(num_blocks):
+        fused = state_dict.pop(f'blk.{i}.attn_kv_b.weight').reshape(n_heads, nope + minicpm3_v_head_dim, -1)
+        state_dict[f'blk.{i}.attn_k_b.weight'] = fused[:, :nope].transpose(1, 2)
+        state_dict[f'blk.{i}.attn_v_b.weight'] = fused[:, nope:]
 
     # ChatGLM2/3: split q|k|v, reorder Q/K rows from adjacent-pair to half-split rotary. Runs after
     # `rope_dim` (needed for the partial rotary prefix) and before the yarn/RoPE-weight pass below,
@@ -2003,12 +2014,15 @@ class Transformer:
     # LongRoPE (MiniCPM4, MiniCPM3) multiplies each precomputed frequency by a per-pair factor that
     # ships as its own tensor, selected by context length. `longrope` is not `yarn`, so `yarn` above
     # stays None and this is the only RoPE scaling the block applies.
-    rope_factors = None
-    if kv.get(f'{arch}.rope.scaling.type') == 'longrope':
+    rope_factors, rope_mscale = None, 1.0
+    # MiniCPM3 ships the factors but no `rope.scaling.type`, so the key alone selects LongRoPE.
+    if kv.get(f'{arch}.rope.scaling.type') == 'longrope' or (arch == 'minicpm3' and 'rope_factors_short.weight' in state_dict):
       original = kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length'])
       factor_key = 'rope_factors_' + ('long' if max_context > original else 'short') + '.weight'
       if factor_key not in state_dict: raise ValueError(f'LongRoPE requires {factor_key}')
       rope_factors = tuple(float(v) for v in state_dict.pop(factor_key).tolist())  # consumed here, not a weight
+      # Concentration the reference applies when the requested context exceeds the original one.
+      if max_context > original: rope_mscale = math.sqrt(1.0 + math.log(max_context / original) / math.log(original))
 
     # Keep packed GGUF Q/K weights intact with interleaved RoPE when no norm/bias precedes RoPE; otherwise permute weights.
     # llama keeps the weight-permute + non-interleaved path. Upstream's packed interleaved path is
@@ -2032,13 +2046,13 @@ class Transformer:
       n_heads=n_heads, n_kv_heads=n_kv_heads, norm_eps=kv[f'{arch}.attention.layer_norm_rms_epsilon'],
       vocab_size=len(kv['tokenizer.ggml.tokens']),
       head_dim=head_dim,
-      rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn, rope_factors=rope_factors,
+      rope_theta=kv.get(f'{arch}.rope.freq_base', 10000.0), rope_dim=rope_dim, yarn=yarn, rope_factors=rope_factors, rope_mscale=rope_mscale,
       # MiniCPM4 carries all three; minicpm3's fallbacks are the same ones the reference uses, and every
       # other arch keeps 1.0, so InternLM2 and the 12 gate rows are unchanged.
       embedding_scale=kv.get(f'{arch}.embedding_scale', 12.0 if arch == 'minicpm3' else 1.0),
       residual_scale=kv.get(f'{arch}.residual_scale', 1.4/math.sqrt(num_blocks) if arch == 'minicpm3' else 1.0),
       logit_scale=kv.get(f'{arch}.logit_scale', kv[f'{arch}.embedding_length']/256 if arch == 'minicpm3' else 1.0),
-      v_head_dim=kv.get(f'{arch}.attention.value_length_mla', kv.get(f'{arch}.attention.value_length', head_dim)),
+      v_head_dim=minicpm3_v_head_dim if arch == 'minicpm3' else kv.get(f'{arch}.attention.value_length_mla', kv.get(f'{arch}.attention.value_length', head_dim)),
       max_context=max_context,
       # LFM2's block 0 is a short-convolution block: the first q/k norm lives on the first attention
       # block, so probing `blk.0` alone would report 0 and silently drop all q/k normalisation.
