@@ -2081,7 +2081,11 @@ class Transformer:
     # the permuted path.
     rope_interleave = arch == 'bailingmoe3' or (arch != 'llama' and not kda and 'blk.0.attn_q.bias' not in state_dict
                                                 and 'blk.0.attn_q_norm.weight' not in state_dict and kv_lora_rank > 0)
-    for name in (() if rope_interleave else state_dict):
+    # MiniCPM3 is the exception where the two decisions differ: its weights are already in the
+    # half-split layout (no permute, like the reference's `continue`), but its forward must rotate
+    # half-split rather than interleaved. The flag above drives both, so split them here.
+    forward_interleave, skip_permute = (rope_interleave and arch != 'minicpm3'), (rope_interleave or arch == 'minicpm3')
+    for name in (() if skip_permute else state_dict):
       if kda or '.indexer.' in name: continue
       if ('attn_q.weight' in name or 'attn_q_b.weight' in name) and (arch in ('llama', 'minicpm', 'internlm2') or kv_lora_rank):
         state_dict[name] = permute_rope(state_dict[name], n_heads, rope_dim)
@@ -2122,7 +2126,7 @@ class Transformer:
       shared_expert_gate=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0)}.ffn_gate_inp_shexp.weight" in state_dict,
       dense_hidden_dim=kv.get(f'{arch}.feed_forward_length', 0) if kv.get(f'{arch}.leading_dense_block_count', 0) else 0,
       routed_scaling_factor=kv.get(f'{arch}.expert_weights_scale', 1.0), attn_output_gate=arch in ('qwen35', 'qwen35moe', 'kimi-k3', 'qwen4exp'),
-      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=rope_interleave, mla_nope=mla_nope,
+      ssm=ssm, ssm_layers=ssm_layers, attn_head_gate=arch in ('bailingmoe3', 'spark2_5'), rope_interleave=forward_interleave, mla_nope=mla_nope,
       conv_kernel=conv_kernel, conv_layers=conv_layers,
       qkv_bias='blk.0.attn_q.bias' in state_dict,
       expert_bias=f"blk.{kv.get(f'{arch}.leading_dense_block_count', 0) + kv.get(f'{arch}.hash_layer_count', 0)}.exp_probs_b.bias" in state_dict,
