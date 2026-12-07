@@ -37,12 +37,13 @@ renderer = Path("tinygrad/renderer/rockchip.py")
 def source_ok(source, failures):
   if source["tracked_diff_sha256"] != digest: failures.append("source")
   # The row may predate later commits. Only imported paths matter: a change under
-  # tinygrad or extra/rockchip invalidates it, except the check_*.py gates that the
-  # benchmark never imports.
+  # tinygrad or extra/rockchip invalidates it, except host-setup and check scripts that
+  # the benchmark never imports.
   if source["head"] != head:
+    shells = ("extra/rockchip/check_", "extra/rockchip/pin_clocks_")
     changed = subprocess.check_output(
       ["git", "diff", "--name-only", source["head"], head, "--", "tinygrad", "extra/rockchip"], text=True).split()
-    if [p for p in changed if not p.startswith("extra/rockchip/check_")]: failures.append("source")
+    if [p for p in changed if not p.startswith(shells)]: failures.append("source")
   # Renderer is tracked in this tree; an untracked copy would shadow it.
   if str(renderer) in source["untracked_sha256"]: failures.append("renderer")
 
