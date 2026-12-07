@@ -397,6 +397,24 @@ is a 12x regression, the split is not implemented: switching the shared SCMI clo
 path is precisely the operation this board's notes record as hard-locking, and it would not reach
 parity even when it works. 600 MHz stays.
 
+**The prefill wait is 73% row-scaled, and that part is not the weight stream.** Holding the weights
+constant and varying only the row count isolates the two halves: prompt 8 and prompt 128 stream the
+same 477 MB. Fitting `wait(m) = W + C*m/128` to the measured 18.90 ms (m=8) and 60.0 ms (m=128)
+gives
+
+| part | time | rate |
+| ---- | ---: | ---: |
+| weight stream `W` | 16.2 ms | 29.5 GB/s, at the ~30 GB/s ceiling |
+| row-scaled `C` | 43.8 ms | 73% of the wait |
+
+So the stream is already optimal and `final3`'s "implied 41 GB/s" was an artifact of attributing the
+whole wait to the weights. The 44 ms row-scaled part is the real target, and it is **not the MAC
+array**: a 1.67x compute clock moves the whole wait by 1.0 ms. If it were MACs it would be running at
+2.92 TFLOP/s of the 3.7 TFLOP/s peak a 600 MHz 3-core part implies, i.e. 79% — yet it does not
+scale with that clock, so it is a fixed-rate data-path cost (CNA/CBUF feed and DPU output), and the
+only register that touches it, the CBUF bank count, corrupts the output (measured) or reboots the
+board at larger K (measured). That is a driver/silicon path, not another userspace knob.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
