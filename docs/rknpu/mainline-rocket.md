@@ -851,7 +851,8 @@ point. A kernel module runs with full kernel privilege: do not treat this port a
 obvious malicious behavior was seen in the scripts read (`apply-overlay.sh` backs up and merges
 the DTB; `build-module.sh` copies/patches/builds; `install-dkms.sh` was not run), but that is not
 a security guarantee. The in-tree mainline `rocket` is the reviewed path and is what this board
-runs. Any retry needs a serial console, a full source review, and a backup boot.
+runs. Any retry needs a serial console, a full source review, and a backup boot. Static
+review: [vendor-rknpu-audit.md](vendor-rknpu-audit.md).
 
 **12-row Q8_0 checkpoint set.** The reference gate's twelve Q8_0 models are being fetched in the
 background to `~/models` by `extra/rockchip/download_models.py`; this board has 9.3 GiB free
