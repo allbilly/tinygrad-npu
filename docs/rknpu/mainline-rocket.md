@@ -314,6 +314,15 @@ for the quantise/dequantise (eight, with the weighted slicing the experiment was
 was not reached before the regression showed up. Reverted; the shipped merge re-runs at TTFT
 119.54/119.61 (118.12-118.91 in its own 3+3) with decode 49.79 and identical ids.
 
+**Weighted eight-way quantise/dequantise: correct arity, but 2.6x slower (measured, reverted).**
+With the arity and the weighted partition changed together (big groups 20% of rows each, A55 groups
+5%), every worker is used — `worker_us` 15/16/15/5.6/5.6/5.8/5.8 and `dispatch_us` 21 us against
+7.4 ms for the arity-only attempt — but the dequantise goes **12.5 -> 33 ms** and TTFT to 143.4.
+The cause is structural: eight groups force the *scalar* dequantise body, because the vectorised
+32x32 tiled body requires 32-row-aligned slices and a 128-row prefill tile only splits into four of
+them. The scalar body is ~2.6x the tiled one, so the extra cores cannot pay for it. Four groups with
+the tiled body is the optimum for this tile height. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
