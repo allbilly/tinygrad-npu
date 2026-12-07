@@ -386,6 +386,17 @@ m=64 (banks `0x48`) is the real wall for this recipe. After the reboot the stock
 to be re-inserted, and the CPU `performance` governors plus the 5/6/7 IRQ affinity had to be re-applied
 — all of which are runtime state.
 
+**A per-phase clock split (1 GHz prefill / 600 MHz decode) is not viable.** Its ceiling was measured
+by running the whole 3+3 at 1 GHz, which is exactly what the prefill half would see: the kernel logs
+the rate applied and reading back, but the run landed at **TTFT 1434.38 ms and decode 2.55 tok/s
+with identical greedy ids** — the array computed the right answer roughly ten times slower, i.e. the
+NPU did not actually run at 1 GHz. Earlier 1 GHz runs gave 117-119 ms with a 9% decode regression;
+together that is two failure modes (silent ~10x slowdown, and the measured host regression) around a
+1-2 ms prefill gain. Since the best case (117 ms) is still +3.2% against 113.37 and the failure case
+is a 12x regression, the split is not implemented: switching the shared SCMI clock inside the submit
+path is precisely the operation this board's notes record as hard-locking, and it would not reach
+parity even when it works. 600 MHz stays.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
