@@ -199,8 +199,9 @@ Measured per token at 600 MHz, in this order:
 | + completion spin before sleeping (`r7`) | 121.28 | **49.6608** | **20.1** |
 | reference `final3` (vendor driver) | 113.37 | 49.2111 | 20.3 |
 
-Decode is at parity (49.66/49.41 median over two 3+3 runs vs 49.2111), TTFT is
-7% behind. Every run: identical greedy ids, `problems=[]`, DDR 2112 MHz
+Decode is at parity: 49.4131 and 49.5471 median over two independent 3+3 runs
+against 49.2111, i.e. 20.24 vs 20.32 ms/token. TTFT is 7% behind (121.6/122.1 vs
+113.4). Every run: identical greedy ids, `problems=[]`, DDR 2112 MHz
 (`scmi_clk_ddr`, same as the reference pinned), NPU 600 MHz, no kernel oops.
 
 What each part is, and where it lives:
@@ -219,10 +220,16 @@ it, so the userspace side is safe on the stock module. The inline path tracks no
 BOs and attaches no fences; it is valid only for a caller that already waited
 for the previous job, which the fused wrapper does on every call.
 
-Remaining TTFT gap: prefill issues 120 submits / 450 tasks, and the PC chain
-starts each extra task from its own completion IRQ (the vendor driver walks a
-task list). That is the `086` batched-submit direction, which does not apply to
-INT8 decode (CACC clears per kick) but would apply to prefill GEMMs.
+Remaining TTFT gap, and what it is not: prefill issues 120 submits / 450 tasks,
+and the stock path starts each extra task from its own completion IRQ, so the
+`086` task-chain mode looked like the cause. It was implemented
+(`TASK_NUMBER = task_count`, the PC follows each task's `PC_BASE_ADDRESS` link
+and raises one IRQ per job) and measured: identical greedy ids, no faults, no
+timeouts, TTFT 121.23 vs 121.59 and decode unchanged. The chain IRQs are
+therefore not the bottleneck and the mode is not shipped. Profiling one warm
+prefill instead gives NPU wait 60.5 ms, quantise 6.5, dequantise 12.6, submit
+1.1, and ~40 ms of tinygrad CPU kernels outside the fused calls; the gap is
+prefill throughput on both sides, not dispatch.
 
 **1 GHz is not worth it and is not stable.** At 1 GHz + 0.85 V the first trial
 ran TTFT 119.8 ms / 49.97 tok/s and the next two collapsed to 200 ms/token;
