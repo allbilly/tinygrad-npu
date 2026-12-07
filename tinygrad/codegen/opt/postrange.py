@@ -166,14 +166,21 @@ class Scheduler:
     if reduceop.arg[0] is Ops.ADD:
       mul = reduceop.src[0] if reduceop.src[0].op is not Ops.CAST else reduceop.src[0].src[0]
       if mul.op is not Ops.MUL: return None
-      in0, in1 = mul.src
       for tc in self.ren.tensor_cores if tc_select == -1 else [self.ren.tensor_cores[tc_select]]:
         if self.ren.target.device in ("CUDA", "NV") and tc.dtype_in == dtypes.float and not ALLOW_TF32: continue
+        # Integer MMA widens in hardware. The operands are either already narrow or cast up
+        # around the product; both describe the same signed multiply the core performs.
+        wide_product = dtypes.is_int(tc.dtype_in) and tc.dtype_out != tc.dtype_in
+        narrow = lambda x: x.src[0] if wide_product and x.op is Ops.CAST and x.dtype == tc.dtype_out else x
+        in0, in1 = (narrow(x) for x in mul.src)
         if tc.dtype_in == in0.dtype and tc.dtype_in == in1.dtype and tc.dtype_out == reduceop.dtype:
           # tensor cores have three ranges. X, Y, and REDUCE
           in0_ranges = sorted([u for u in in0.ranges if u not in in1.ranges], key=lambda x: x.arg, reverse=True)
           in1_ranges = sorted([u for u in in1.ranges if u not in in0.ranges], key=lambda x: x.arg, reverse=True)
           red_ranges = sorted(reduceop.src[1:], key=lambda x: x.arg, reverse=True)
+          # A core with an M extent of one still needs an M role when the graph contracts M away,
+          # as a single-row matmul does. Axis -1 is the warp; -2 is free for this placeholder.
+          if not in0_ranges and tc.dims[1] == 1: in0_ranges = [UOp.range(1, -2, AxisType.WEAK)]
           if DEBUG >= 3:
             print(f"TC({axis}): {[(x.axis_id,x.vmax+1) for x in in0_ranges]}",
                               f"{[(x.axis_id,x.vmax+1) for x in in1_ranges]} {[(x.axis_id,x.vmax+1) for x in red_ranges]}")
@@ -206,7 +213,8 @@ class Scheduler:
             reduceop = get_single_element([x for x in self.reduceops if axes[2] in x.src[1:]])
             gate, mul = (r0.src[0], r0.src[1]) if (r0:=reduceop.src[0]).op is Ops.WHERE else (None, r0)
             if mul.op is Ops.CAST: mul = mul.src[0]
-            ins = mul.src if gate is None else tuple(gate.where(x, UOp.const(0, x.dtype)) for x in mul.src)
+            ins = tuple(narrow(x) for x in mul.src)
+            if gate is not None: ins = tuple(gate.where(x, UOp.const(0, x.dtype)) for x in ins)
             srcs = [x.substitute({ne[a]: ne[b] for a,b in rl.items()}, walk=True) for x,rl in zip(ins, tc.relabel())]
 
             # get upcast axes for the tensor cores

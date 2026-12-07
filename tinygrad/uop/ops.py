@@ -1350,6 +1350,10 @@ class ProgramInfo:
   outs: tuple[int, ...] = ()
   ins: tuple[int, ...] = ()
   target: Target = Target()
+  # symbols the compiled object leaves undefined, as (ELF symbol, name in Device.sym). Names only,
+  # so the program and its cache key never carry an address. Last, so from_sink's positional
+  # construction keeps its order.
+  data_links: tuple[tuple[str, str], ...] = ()
 
   def launch_dims(self, call:UOp): return tuple(map(call.bind_symbols, self.global_size)), tuple(map(call.bind_symbols, self.local_size))
 

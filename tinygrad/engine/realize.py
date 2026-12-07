@@ -71,7 +71,14 @@ def get_runtime(device:str, ast:UOp, cache=True):
   if (runtime:=runtime_cache.get(key:=(ast.key, device))) is None:
     links = {call.body.src[0].arg.function_name:get_runtime(device, call.body, cache)
              for call in ast.src[1].src if call.op is Ops.CALL and call.body.op is Ops.PROGRAM}
-    runtime = Device[device].runtime(TinyELF.from_program(ast), links=links)
+    # The program's own links, plus any its SOURCE text declares. A transform at the compile boundary
+    # returns bytes, so it cannot set ProgramInfo; it records the text with its compiler instead.
+    # They ride on the ELF, so `runtime()` keeps its signature for every backend.
+    elf = TinyELF.from_program(ast)
+    src_links = getattr(Device[device].compiler, "source_links", {}).get(ast.src[2].arg, ()) \
+      if ast.src[2].op is Ops.SOURCE else ()
+    if src_links: elf = replace(elf, data_links=tuple(dict.fromkeys((*elf.data_links, *src_links))))
+    runtime = Device[device].runtime(elf, links=links)
     if cache: runtime_cache[key] = runtime
   return runtime
 

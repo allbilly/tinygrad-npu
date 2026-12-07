@@ -1,7 +1,7 @@
 from __future__ import annotations
 import platform, ctypes, struct, json
 from typing import Any
-from tinygrad.helpers import OSX, unwrap, data64_le, cpu_profile
+from tinygrad.helpers import OSX, PROFILE, unwrap, data64_le, cpu_profile, perf_counter_us
 from tinygrad.device import Compiled, Program, HostAllocator, BufferSpec
 from tinygrad.renderer import TinyELF
 from tinygrad.runtime.support.c import DLL
@@ -16,23 +16,38 @@ from tinygrad.runtime.autogen import libc
 class CPUProgram(Program['CPUDevice']):
   rt_lib, libm = DLL('rt', 'System' if OSX else 'gcc_s'), DLL('m', 'm')
 
-  def _load(self, lib, base=0): return lib if lib[:4] != libc.ELFMAG.encode() else jit_loader(lib, base=base, link_libs=list(DLL._loaded_.values()),
-                                                                                              link_syms={n:p.buf.buf for n,p in self.links.items()})
+  def _load(self, lib, base=0):
+    if lib[:4] != libc.ELFMAG.encode(): return lib
+    # `obj.data_links` names what this object leaves undefined; the device holds the addresses, so a
+    # symbol nothing registered is a load error here, not a call through a zero entry.
+    data_syms = {sym: self.dev.sym[name] for sym, name in self.data_links}
+    try:
+      return jit_loader(lib, base=base, link_libs=list(DLL._loaded_.values()),
+                        link_syms={**data_syms, **{n:p.buf.buf for n,p in self.links.items()}})
+    except RuntimeError as e:
+      raise RuntimeError(f"{self.name}: {e}") from e
 
   def __init__(self, dev:CPUDevice, obj:TinyELF, links:dict[str,CPUProgram]):
     self.dev, self.name, self.signature, self.profile_key, self.links = dev, obj.name, obj.signature, obj.profile_key, links
+    self.data_links = getattr(obj, "data_links", ())
     self.lvp = obj.target.renderer == "LVP"
     self.packer = struct.Struct(''.join(unwrap(dt.fmt) for _, dt in TinyELF.iter_sig(self.signature)))
+    self._kernargs = None
     if dev.remote is not None:
       link_ids = json.dumps({n:p.fxn for n,p in links.items()}).encode()
       self.fxn:Any = dev.remote.rpc(RemoteCmd.LOAD_PROG, len(obj.lib), len(link_ids), payload=obj.lib + link_ids)[0]
     else:
-      self.buf = dev.allocator.alloc(len(obj.lib), BufferSpec(nolru=True))
+      # The loaded image can be longer than the object: jit_loader appends call trampolines and
+      # in-image GOT slots. Size the allocation from a base-0 load, then load again at the real
+      # address (the same decisions are made; a few trampolines can disappear at a nonzero base).
+      size = max(len(obj.lib), len(self._load(obj.lib, 0)))
+      self.buf = dev.allocator.alloc(size, BufferSpec(nolru=True))
       loaded = self._load(obj.lib, self.buf.buf)
+      assert len(loaded) <= size, (len(loaded), size)
       unwrap(self.buf.host)[:len(loaded)] = loaded
 
       # RWX pages are unrepresentable on apple silicon (https://blog.svenpeter.dev/posts/m1_sprr_gxf/), so flip the written pages to R-X
-      libc.mprotect(ctypes.c_void_p(self.buf.buf), len(obj.lib), libc.PROT_READ | libc.PROT_EXEC)
+      libc.mprotect(ctypes.c_void_p(self.buf.buf), len(loaded), libc.PROT_READ | libc.PROT_EXEC)
 
       # __clear_cache isn't a normal libc function, but a compiler support routine found in libgcc_s for gcc and compiler-rt for clang.
       # libgcc_s comes as shared library but compiler-rt is only a bunch of static library archives which we can't directly load, but fortunately
@@ -48,14 +63,32 @@ class CPUProgram(Program['CPUDevice']):
   def __call__(self, *args:int, global_size:tuple[int,int,int]=(1,1,1), local_size:tuple[int,int,int]=(1,1,1),
                wait:bool=False, timeout:int|None=None) -> float|None:
     hdr = 12 if self.lvp else 0
-    kernargs = ctypes.create_string_buffer(hdr + len(args) * 8)
+    # Reuse the packed-args buffer instead of allocating one per launch. Every CPU kernel in this
+    # tree takes `void *args`, so each call was a `create_string_buffer` (malloc + zero) plus a
+    # struct pack: ~900 launches per decode token. The reference's CPUProgram takes typed ctypes
+    # arguments instead, and its tiny kernels cost 2-4x less per call than ours for that reason
+    # (E_8_4: 2.2 us vs 8.7 us for 8 elements) -- dispatch, not arithmetic. The buffer is per
+    # program and this device has a single owner, so reuse is safe.
+    if self._kernargs is None or len(self._kernargs) != hdr + len(args) * 8:
+      self._kernargs = ctypes.create_string_buffer(hdr + len(args) * 8)
+    kernargs = self._kernargs
     if self.lvp: struct.pack_into('<3I', kernargs, 0, *data64_le(ctypes.addressof(kernargs) + hdr), len(args) * 2)
     self.packer.pack_into(kernargs, hdr, *args)
     if (remote:=self.dev.remote) is not None:
       ret = (remote._rpc if wait else remote._post)(remote.sock, RemoteCmd.EXEC_PROG, self.fxn, len(kernargs), int(wait), payload=bytes(kernargs))
       return ret[0] / 1e9 if ret is not None else None
-    with cpu_profile(self.name, self.dev.device, profile_key=self.profile_key) as prof: self.fxn(kernargs)
-    return float(unwrap(prof.en) - prof.st) * 1e-6 if wait else None
+    # `cpu_profile` builds a ProfileRangeEvent and enters a generator context manager on every
+    # call, then throws the event away when PROFILE is off. At ~900 CPU launches per decode token
+    # that allocation is a large part of the per-call cost the reference does not pay: their
+    # 8-element kernel measures 2.2 us against our 12.4. Only profile when profiling is on.
+    if PROFILE:
+      with cpu_profile(self.name, self.dev.device, profile_key=self.profile_key) as prof: self.fxn(kernargs)
+      return float(unwrap(prof.en) - prof.st) * 1e-6 if wait else None
+    if wait:
+      t0 = perf_counter_us(); self.fxn(kernargs)
+      return float(perf_counter_us() - t0) * 1e-3
+    self.fxn(kernargs)
+    return None
 
 class CPUDevice(Compiled):
   renderers = [ClangRenderer, CPULLVMRenderer, LVPRenderer, X86Renderer, TCCRenderer]

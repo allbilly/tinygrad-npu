@@ -2,7 +2,9 @@ import unittest
 from tinygrad import Tensor, UOp, dtypes
 from tinygrad.codegen.opt import Opt, OptOps, KernelOptError
 from tinygrad.codegen.opt.postrange import Scheduler
+from tinygrad.renderer import Renderer
 from tinygrad.renderer.llvmir import AMDLLVMRenderer
+from tinygrad.renderer.tc import TensorCore
 from tinygrad.helpers import Target
 from tinygrad.uop.ops import AxisType, KernelInfo, Ops
 
@@ -84,6 +86,32 @@ class TestReductionAxes(unittest.TestCase):
     inp = Tensor([float(i) for i in range(32)], device="PYTHON").reshape(4, 8).contiguous().realize()
     out = Tensor.empty(4, device="PYTHON").custom_kernel(inp, fxn=kernel)[0]
     self.assertEqual(out.tolist(), [float(sum(range(i*8, (i+1)*8))) for i in range(4)])
+
+class TestIntegerTensorCores(unittest.TestCase):
+  # A signed INT8 core that widens to INT32, matching the hardware MMA contract.
+  class Renderer_(Renderer):
+    tensor_cores = [TensorCore(dtypes.int8, dtypes.int32, ((), ("k0", "k1")), ((), ("k0", "k1", "n0", "n1")), ((), ("n0", "n1")))]
+
+  def atoms(self, m, *, widen):
+    x, w = Tensor.empty(m, 32, dtype=dtypes.int8, device="CPU"), Tensor.empty(16, 32, dtype=dtypes.int8, device="CPU")
+    ast = (x.int()*w.int()).sum(-1, dtype=dtypes.int32) if widen else x.dot(w.T, dtype=dtypes.int32)
+    sched = Scheduler(ast.schedule_linear().src[0].src[0], self.Renderer_(Target("AMD")))
+    sched.apply_opt(Opt(OptOps.TC, 0, (0, 0, 1)))
+    return [u for u in sched.ast.toposort() if u.op is Ops.WMMA]
+
+  def test_narrow_product_uses_hardware_widening(self):
+    # tinygrad leaves an int8 product narrow and widens at the reduce. The core widens
+    # in hardware, so the operands it receives are the narrow buffers.
+    for widen in (False, True):
+      with self.subTest(widen=widen):
+        atom, = self.atoms(1, widen=widen)
+        self.assertEqual(atom.arg[:3], ((4, 1, 4), dtypes.int8, 1))
+        self.assertTrue(all(x.op is Ops.INDEX and x.dtype is dtypes.int8 for x in atom.src[:2]))
+
+  def test_decode_matmul_without_m_range(self):
+    # A single output row contracts M away; the atom still has an M extent of one.
+    atom, = self.atoms(1, widen=False)
+    self.assertEqual(atom.arg[0][1], 1)
 
 if __name__ == '__main__':
   unittest.main()

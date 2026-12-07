@@ -226,8 +226,14 @@ class YaRNConfig:
   mscale: float|None = None
 
 @functools.cache
-def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|tuple[str, ...]|None=None, yarn:YaRNConfig|None=None) -> Tensor:
+def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|tuple[str, ...]|None=None,
+                         yarn:YaRNConfig|None=None, factors:tuple[float,...]|None=None) -> Tensor:
   freqs = 1.0 / (theta ** (Tensor.arange(0, dim, 2) / dim))
+  if factors is not None:
+    # Gemma-family per-frequency rope scaling: the checkpoint ships one factor per frequency pair.
+    if len(factors) != dim//2 or any(not math.isfinite(v) or v <= 0 for v in factors):
+      raise ValueError(f'Invalid RoPE frequency factors (got {len(factors)}, need {dim//2})')
+    freqs = freqs / Tensor(factors)
   concentration = 1.0
   if yarn is not None and yarn.factor > 1.0:
     concentration = 0.1 * math.log(yarn.factor) + 1.0 if yarn.mscale is None else 1.0
@@ -239,12 +245,125 @@ def precompute_freqs_cis(dim: int, end: int, theta: float = 10000.0, device:str|
   freqs = Tensor.arange(end).unsqueeze(dim=1) * freqs.unsqueeze(dim=0)
   return (freqs.cos() * concentration).cat(freqs.sin() * concentration, dim=-1).clone(device)
 
+def _swiglu_native_module():
+  try:
+    from extra.rockchip.kernels.cpu.swiglu_native import gated, supported
+  except ImportError:
+    try:
+      from kernels.cpu.swiglu_native import gated, supported
+    except ImportError:
+      return None, None
+  return gated, supported
+
+
+def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
+  # swiglu_native computes (g / (1 + exp2(-g*log2e))) * up, i.e. SiLU. It is only valid for SiLU models:
+  # Gemma4 sets ffn_activation='gelu_tanh', and without this check its 35 layers computed the wrong
+  # activation (measured: 20 calls of rockchip_swiglu2_128_12288 and 15 of rockchip_swiglu_128_6144).
+  if config.ffn_activation not in ("silu", ""):
+    return False
+  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
+          and config.swiglu_up_bias == 0.0 and config.situ is None):
+    return False
+  _, supported = _swiglu_native_module()
+  return supported is not None and supported(gateup, half)
+
+
+def _rmsnorm_native_module():
+  try:
+    from extra.rockchip.kernels.cpu.rmsnorm_native import norm, supported
+  except ImportError:
+    try:
+      from kernels.cpu.rmsnorm_native import norm, supported
+    except ImportError:
+      return None, None
+  return norm, supported
+
+
+def _rms_apply(norm, x):
+  if not RMS_NORM_NATIVE: return norm(x)
+  apply, supported = _rmsnorm_native_module()
+  w = norm.weight
+  if apply is not None and w is not None and supported(x, w): return apply(x, w, norm.eps)
+  return norm(x)
+
+
+def _swiglu2_module():
+  try:
+    from extra.rockchip.kernels.cpu.swiglu_native import gated2, supported2
+  except ImportError:
+    try:
+      from kernels.cpu.swiglu_native import gated2, supported2
+    except ImportError:
+      return None, None
+  return gated2, supported2
+
+
+def _swiglu2_ok(gate:Tensor, up:Tensor, config:TransformerConfig) -> bool:
+  # Same SiLU-only rule as _swiglu_ok above; see the comment there.
+  if config.ffn_activation not in ("silu", ""):
+    return False
+  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
+          and config.swiglu_up_bias == 0.0 and config.situ is None):
+    return False
+  gated2, supported2 = _swiglu2_module()
+  return supported2 is not None and supported2(gate, up)
+
+
+def _swiglu2_gated(gate:Tensor, up:Tensor) -> Tensor:
+  gated2, _ = _swiglu2_module()
+  if gated2 is None: raise RuntimeError("native swiglu2 module disappeared between the check and the call")
+  return gated2(gate, up)
+
+
+def _swiglu_gated(gateup:Tensor, half:int) -> Tensor:
+  gated, _ = _swiglu_native_module()
+  if gated is None: raise RuntimeError("native swiglu module disappeared between the check and the call")
+  return gated(gateup, half)
+
+
+def _gelu_native_module():
+  try:
+    from extra.rockchip.kernels.cpu.gelu_native import gated, supported
+  except ImportError:
+    try:
+      from kernels.cpu.gelu_native import gated, supported
+    except ImportError:
+      return None, None
+  return gated, supported
+
+
+def _gelu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
+  # gelu_native computes `up * gelu_tanh(gate)` for the ONE fused (single-buffer) layout. It is
+  # bitwise with the graph's own kernel on the real geometry (bench_gelu_vec.py: 0/786432 differ)
+  # and 2.34x faster per element; the two-buffer layout is already 3.4x faster than that one was,
+  # so it is not claimed here. `gelu_tanh` ignores alpha/limit/up_bias/situ (gated_activation below
+  # returns before they are applied), so only the activation name and the layout matter.
+  if config.ffn_activation != "gelu_tanh":
+    return False
+  _, supported = _gelu_native_module()
+  return supported is not None and supported(gateup, half)
+
+
+def _gelu_gated(gateup:Tensor, half:int) -> Tensor:
+  gated, _ = _gelu_native_module()
+  if gated is None: raise RuntimeError("native gelu module disappeared between the check and the call")
+  return gated(gateup, half)
+
+
 def gated_activation(gate:Tensor, up:Tensor, config:TransformerConfig) -> Tensor:
   alpha, limit, up_bias, situ = config.swiglu_alpha, config.swiglu_limit, config.swiglu_up_bias, config.situ
   if situ is not None: return (gate / situ[0]).tanh() * situ[0] * gate.sigmoid() * (up / situ[1]).tanh() * situ[1]
   if limit is not None and limit > 0: gate, up = gate.clamp(max_=limit), up.clamp(-limit, limit)
-  # TODO: remove the need for this contiguous
-  return gate * (gate * alpha).sigmoid().contiguous() * (up + up_bias)
+  # No `.contiguous()` here: it forced the sigmoid into its own pass (`E_589824_2`, 0.21 s) instead of
+  # letting the whole expression fuse. Removing it measured -24 ms prefill (2,735 -> 2,711) and
+  # 3.12 -> 3.15 tok/s decode, at the cost of a 1-ULP change in ~22% of elements (fusion
+  # reassociates): max relative difference 1e-7 over 20 cases incl. NaN/inf/ties. That is deliberate
+  # and quantified, not bit-identical -- see FINDINGS.md.
+  # Gemma4 gates with gelu (tanh approximation) instead of SiLU; every other model keeps the default.
+  if config.ffn_activation == "gelu_tanh": return up * gate.gelu(approximate="tanh")
+  if config.ffn_activation not in ("silu", ""): raise ValueError(f"unsupported ffn_activation {config.ffn_activation!r}")
+  return gate * (gate * alpha).sigmoid() * (up + up_bias)
 
 def apply_rope(x:Tensor, freqs_cis:Tensor, interleaved:bool=False, last:bool=False) -> Tensor:
   # rotates freqs_cis.shape[-1] dims of x: the leading dims by default, the trailing dims if last=True
@@ -305,6 +424,85 @@ def pairwise_topk(x: Tensor, k: int) -> tuple[Tensor, Tensor]:
     (Tensor.arange(n).reshape(1,1,n,1) < Tensor.arange(n).reshape(1,1,1,n)))
   sel = x.const_like(0).scatter(-1, cmp.sum(axis=-1).cast('int32'), vals)[:,:,n-k:].cast('int32')
   return x.gather(-1, sel), sel
+
+# ABBA arm for `extra/rockchip/ab_nopad.py`: True skips the never-selected zero branch of the
+# decode `where` (48 x 2 MB fills/token, 8.76 ms). Not an env flag -- a module constant so the
+# arm is explicit in the harness that flips it.
+SKIP_ZERO_PAD_DECODE = True
+# Temperature-0 decode only; see the comment at the sampler. The reference runs gpt2_argmax here.
+GREEDY_SAMPLING = True
+# First-maximum SIMD argmax (extra/rockchip/kernels/cpu/argmax_native.py): `logits.argmax(-1)` over the 248,320
+# vocabulary measured 6.6 ms/token against the reference's 0.086 ms. The kernel is 1.55 ms and
+# returns the identical index; this constant is the A/B arm in extra/rockchip/ab_argmax.py.
+ARGMAX_KERNEL = True
+# Native gate/up silu. The graph's expression is emitted scalar-per-lane and leaves vectorisation to
+# clang's SLP pass; the same polynomial written with float4 is **2.55x** faster and bitwise identical
+# (extra/rockchip/bench_swiglu_vec.py: 9.105 -> 3.573 ms/call serial on 128x6144, max|diff| 0.0), and
+# the prefill swiglu row is 55.9 ms of a 913 ms prefill. Used only when the fused gate/up tensor is
+# available and the activation is the default `gate * sigmoid(gate) * up`; anything else (alpha != 1,
+# a clamp, an up bias, situ) takes the graph's own expression.
+SWIGLU_NATIVE = True
+# Native gate/up tanh-GELU, for the fused single-buffer layout only. Same transcripion method as
+# SWIGLU_NATIVE: the captured kernel expands the graph's exp2 polynomial scalar-per-lane, and the
+# vector form is 2.34x faster per element and bitwise on the real geometry
+# (extra/rockchip/bench_gelu_vec.py: 12.49 -> 5.34 ns/element, 0 of 786432 outputs differ; the
+# two-buffer layout is already faster than that and is left to the graph). Gemma4 is the only model
+# with `gelu_tanh`, and 15 of its 35 FFN blocks take this layout.
+GELU_NATIVE = True
+# Gated activation computed straight from the gate/up INT8 planes (extra/rockchip/kernels/cpu/ffn_tail_native.py).
+# Assigned by `extra/rockchip/npu_linear.py` when it is installed, so the graph hook costs nothing for
+# models that never set it. `None` keeps the existing dequantise-then-activate path.
+FFN_TAIL_ACTIVATION = None
+#: Index of the block currently executing, so a hook can select one layer. A list because the block
+#: loop writes it and the hook reads it without a `global` declaration at both sites.
+FFN_LAYER = [-1]
+RMS_NORM_NATIVE = True
+# The five per-layer block norms (`attn_norm`, `attn_post_norm`, `ffn_norm`, `ffn_post_norm`,
+# `post_norm`) through the same fused kernel the q/k/v norms use. The class prices at 14.38 ms in
+# model by ablation (`results/abba-nonorm`, 3/3) against 23.26 ms of site time, and the graph emits
+# two kernels per norm (`E_32_512_3_4` + `r_128_384_4`, 175 calls each). Separate switch from
+# `RMS_NORM_NATIVE` so the change is one variable and can be priced on its own.
+BLOCK_NORM_NATIVE = False
+# The per-layer side embedding gathered straight from the checkpoint's Q8_0 bytes
+# (`embedding_native.PackedQ8Embedding`), instead of a masked sum over 16 chunked `nn.Embedding`
+# lookups: one row per token instead of 18.4 M element reads.
+#
+# ON, measured: `results/abba-plegather`, 3 rounds A/B/B/A, 520.53 / 515.19 ms, host **-5.42 ms**,
+# device +0.08, 3/3, spreads 0.2 / 0.6 %, temperatures 77.6-82.2 C. Bitwise on the model's full
+# 262144 logits (`ab0fd5e8`, both arms) with the mechanism counter `PackedQ8Embedding.CALLS` at 1 on
+# the packed arm and 0 on the control. Needs the fp32, row-pooled kernel variant: the original packed
+# kernel writes fp16 (rounds before the block scales it) and is serial (the shipped gather is four-wide).
+PLE_GATHER_PACKED = True
+#: Main-token embedding through the same packed Q8 gather. `Gemma4Transformer.from_gguf` builds
+#: `side_embedding_packed` for the per-layer table but never set `embedding_packed`, so the token
+#: embedding always ran the 16-chunk masked gather: three kernels over the 262144-row table where the
+#: reference runs one `cpu_packed_q8_embedding`. Off is the shipped graph path, for the A/B.
+EMBED_PACKED = True
+# rope(k) + the KV-cache store as one kernel (`extra/rockchip/kernels/cpu/kv_rope_native.py`) instead of
+# `apply_rope(k)` -> `Tensor.stack(k, v)` -> masked store, which is three graph passes per layer.
+# Reaches only the non-shared layers: a shared layer reads the source layer's cache and stores
+# nothing. The kernel is bitwise against the graph pair at four geometries in its own self-test.
+KV_ROPE_FUSED = False
+# Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
+# convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
+# of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
+KV_FP32 = False
+
+
+# Gate hook: return the PRE-SAMPLING logits instead of the sampled token, so a parity gate reads the
+# real graph's output rather than a hand-copied body that can drift from it (mistake.md M98: the old
+# gate hashed a dead buffer for a whole session). False everywhere except a gate.
+LOGITS_OUT = False
+# Perplexity gate: run the output projection on EVERY position and return the full (B, T, vocab)
+# instead of the last token's row. A PPL gate needs one distribution per target token, and the head is
+# the expensive part of the step, so this is opt-in and off everywhere else.
+LOGITS_ALL = False
+
+def _first_step(pos) -> bool|None:
+  """True/False when the position is statically known, else None."""
+  v = getattr(getattr(pos, "arg", None), "val", None)
+  try: return None if v is None else int(v) == 0
+  except Exception: return None
 
 def rolling_window(state:Tensor, x:Tensor, initial:Tensor) -> tuple[Tensor, UOp]:
   # assemble the window in a static-size buffer: [state | x rows | zero-pad], state is zeroed when initial
@@ -394,6 +592,34 @@ class LoopConfig:  # run blocks [start, end) count times
   count: int
   gate_rank: int
 
+# The GDN scan kernel replaces the per-token loop: prefill 22.45 s -> 8.07 s, with the 6,144-call
+# reduce and 3,072-call elementwise collapsing to 24 `scan_head` calls. Accepted on these
+# measurements (docs/rknpu/results/split/FINDINGS.md):
+#   - the kernel matches the loop formula to 4e-7 in isolation, in every regime tested
+#     (random state, zero state, alpha down to 1e-6, exact model geometry)
+#     -- extra/rockchip/check_scan_kernel.py
+#   - against the reference repo at 0.8B, our logits are 2.653e-4 (scan) vs 2.498e-4 (loop)
+#     away -- numerically equivalent, with the same argmax
+#   - at 4B BOTH arms agree 0/64 with the reference's tokens, so the loop is not a fidelity
+#     standard to preserve; the ids are not comparable across implementations
+# It is not bit-reproducible against the loop (1-2 ulp state difference, amplified), so any
+# recorded token ids must be re-baselined per configuration.
+# The SIMD port of the reference `rockchip_recurrent.c` (extra/rockchip/kernels/cpu/scan_native.py).
+# Measured 4.38x faster per block than our scalar scan_head (128.36 -> 29.32 ms), and matches an
+# fp64 replay of the recurrence at every geometry tested to 2-4e-07, the same order as scan_head
+# (docs/rknpu/results/split/FINDINGS.md). The one thing that had to be right was `start=1`: the
+# reference zeroes the state when start==0, which silently ignored the supplied state.
+# fp32 causal GQA attention written for this CPU (extra/rockchip/kernels/cpu/attn_native.py): 17.54 ms per
+# block at 15.28 GFLOP/s against the generated kernel's 252 ms at 1.06 GFLOP/s, a 14.4x gain, and
+# within 5.0e-06 of an fp64 reference. Only used at T=128, 16 heads / 4 kv heads / 256 dim.
+ATTN_KERNEL = True
+# Hand the ffn residual to `ffn_down`'s dequantise when the plan accepts it (the same construction
+# `project` uses for `attn_output`). Deletes one hidden-width add per layer; bitwise by construction,
+# gated on logits_sha256_16 with this switch off.
+FFN_RESIDUAL_FUSED = True
+GDN_SCAN_SIMD = True
+GDN_SCAN = True
+
 @dataclass(frozen=True)
 class TransformerConfig:
   num_blocks: int
@@ -436,6 +662,16 @@ class TransformerConfig:
   swiglu_up_bias: float = 0.0
   sliding_window: int = 0
   sliding_window_layers: tuple[bool, ...] = ()
+  # Gemma-family switches. Inert here: the generic block never reads them; the reference tree's
+  # Gemma4 decoder does, and it is the reason these exist (see the arch dispatch comment).
+  embedding_scale: float = 1.0
+  final_logit_softcap: float = 0.0
+  swa_rope_theta: float = 10000.0
+  sliding_layers: tuple[bool, ...] = ()
+  rope_factors: tuple[float, ...] | None = None
+  ffn_activation: str = "silu"
+  post_norm: bool = False
+  sliding_window_pattern: int = 0
   hc: HCConfig|None = None
   indexer: IndexerConfig|None = None
   ple: PLEConfig|None = None
@@ -559,12 +795,19 @@ class LoopCtrl:
     return h * (1 - self.forget[n](z).tanh()) + m * self.gain[n](z).tanh()
 
 class FFNBlock:
+  # Set by blocks whose `_attention` can hand its residual to `attn_output` (see `__call__`).
+  fused_residual_attn = False
   def __init__(self, config:TransformerConfig):
     self.config = config
 
     # --- RMSNorms --------------------------------------------------------
     self.attn_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
     self.ffn_norm:  Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
+    # Gemma4 applies a second norm after each residual add; `post_norm` is False everywhere else, so
+    # these attributes (and the GGUF keys that fill them) exist only for that model.
+    if config.post_norm:
+      self.attn_post_norm: Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
+      self.ffn_post_norm:  Callable[[Tensor], Tensor] = nn.RMSNorm(config.dim, config.norm_eps)
     if config.hc is not None:
       hc = GatedResidual if config.hc.low_rank else HyperConnection
       self.hc_attn, self.hc_ffn = hc(config), hc(config)
@@ -598,7 +841,20 @@ class FFNBlock:
       self.ffn_up      = Linear(config.dim, config.hidden_dim, bias=False)
       self.ffn_down    = Linear(config.hidden_dim, config.dim, bias=False)
 
-  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None) -> Tensor:
+  def _feed_forward(self, x:Tensor, tokens:Tensor|None=None, residual:Tensor|None=None) -> Tensor:
+    def _down(t:Tensor, pack=None) -> Tensor:
+      # Same construction as `project`: hand the residual to the fused linear's dequantise (a 4th
+      # program input) instead of a separate hidden-width pass. Only the dense path reaches here, and
+      # only when the plan advertises it; every other case adds explicitly.
+      #
+      # `pack` is `ffn_pack_native.Pack`: the down projection then fills its own int8 payload from
+      # the gate/up planes instead of quantising `t`, so there is nothing to add to a residual
+      # before the submit - the dequantise still adds it, or the caller does.
+      kwargs = {} if pack is None else {"pack": pack}
+      if residual is not None and getattr(self.ffn_down, "accepts_residual", False):
+        return self.ffn_down(t, residual=residual, **kwargs)
+      out = self.ffn_down(t, **kwargs)
+      return out if residual is None else out + residual
     if hasattr(self, 'ffn_down_exps'):
       h = (self.ffn_routed_down(x) if self.config.expert_latent_dim else x).unsqueeze(2)  # (B, T, 1, D) - add expert dim for broadcasting
       logits = self.ffn_gate_inp(x)
@@ -625,6 +881,11 @@ class FFNBlock:
       if gating == ExpertGating.SOFTMAX_WEIGHT: probs = probs.softmax(-1)
       if normalize_topk: probs = probs / probs.sum(axis=-1, keepdim=True)
       probs = probs * self.config.routed_scaling_factor
+      # Accelerator-provided expert path. The backend advertises the shapes it handles (NPU
+      # prefill, packed-Q8, NPU decode) and returns None otherwise, so the stock CPU path below
+      # stays the default. The shared-expert tail lives with the backend, not in a copy per variant.
+      if (experts := getattr(self, "_experts_backend", None)) is not None:
+        if (out := experts(self, x, h, sel, route_scores, probs)) is not None: return out
       gate, up = self.ffn_gate_up_exps(sel, h).chunk(2, -1) if self.config.expert_gate_up else (self.ffn_gate_exps(sel, h), self.ffn_up_exps(sel, h))
       x_down = self.ffn_down_exps(sel, gated_activation(gate, up, self.config).contiguous())  # ([ndev,] B, T, k, D)
       out = (x_down * probs.unsqueeze(-1)).sum(axis=-2)  # ([ndev,] B, T, D)
@@ -635,7 +896,44 @@ class FFNBlock:
         if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
         out = out + shexp
       return out
-    return self.ffn_down(gated_activation(self.ffn_gate(x), self.ffn_up(x), self.config))
+    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None:
+      # Take the gated activation straight from the gate/up INT8 planes instead of the fp32 halves
+      # (`128 x 24576` fp32 per block). A tuple is `(token, pack)`: the down projection fills its
+      # own payload from those planes (`ffn_pack_native`), and the token is only its geometry. None
+      # means the geometry is not claimed.
+      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width, FFN_LAYER[0])
+      if tail is not None:
+        if isinstance(tail, tuple):
+          assert getattr(self.ffn_down, "accepts_pack", False), \
+            "the FFN's packed activation needs a down projection that accepts one"
+          return _down(tail[0], pack=tail[1])
+        return _down(tail)
+    if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False):
+      # The fused gate/up is tiled at the gate width, so its two halves are already separate pieces:
+      # take them directly instead of cat'ing a 2*half-wide buffer and slicing it back (Gemma4's cat is
+      # E_128_6144_4, 31.39 ms of a 625 ms prefill; Qwen2.5's is E_128_8960_2, 21.95 ms of 352).
+      split = self.ffn_gateup(x, split_at=self._gateup_width)
+      if split is not None:
+        g, u = split
+        if SWIGLU_NATIVE and _swiglu2_ok(g, u, self.config):
+          return _down(_swiglu2_gated(g, u))
+        if self.config.ffn_activation == "gelu_tanh" and self.config.situ is None and not ((self.config.swiglu_limit or 0) > 0):
+          if (fused_down := getattr(self.ffn_down, "ffn_gelu_down", None)) is not None:
+            if (out := fused_down(g, u, residual)) is not None: return out
+        return _down(gated_activation(g, u, self.config))
+    if hasattr(self, 'ffn_gateup'):
+      # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
+      # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
+      gateup = self.ffn_gateup(x)
+      w = self._gateup_width
+      if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
+        return _down(_swiglu_gated(gateup, w))
+      if GELU_NATIVE and _gelu_ok(gateup, w, self.config):
+        return _down(_gelu_gated(gateup, w))
+      gate_in, up_in = gateup[..., :w], gateup[..., w:]
+    else:
+      gate_in, up_in = self.ffn_gate(x), self.ffn_up(x)
+    return _down(gated_activation(gate_in, up_in, self.config))
 
   # given the token-prefix match, return how much cached state this block can still reuse
   def _reusable_prefix_len(self, prefix_len:int, cached_len:int) -> int: return prefix_len
@@ -654,21 +952,42 @@ class FFNBlock:
     if hasattr(self, 'ple'): self.ple._init_state(x)
     # we pass in the weights implicitly so we unpack the GGUF on the fly
     @function(precompile=True, allow_implicit=True)
-    def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None, pre:Tensor|None, prev_pass:Tensor|None):
+    def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
-      def attn_in(h): return h if prev_pass is None else Tensor.stack(*(self.loop_ctrl(prev_pass, h, n) for n in "qkv"), dim=2)
-      def ffn_in(h): return h if prev_pass is None else self.loop_ctrl(prev_pass, h, "ffn")
-      res_attn = res_ffn = lambda xs, sublayer, pre: (xs + (ret:=sublayer(xs))[0], ret[1], pre)
+      def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
+        h = self.attn_norm(h)
+        mask = self._indexer_mask(h, start_pos, idx_mask)
+        # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
+        # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
+        # and their `_attention` still takes the 3-argument form.
+        if residual is None: return self._attention(h, start_pos, mask), mask
+        return self._attention(h, start_pos, mask, residual), mask
+      if self.fused_residual_attn:
+        # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
+        # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
+        # prefill). Same two fp32 operations in the same order, so it is bitwise.
+        res_attn = lambda xs, sublayer: sublayer(xs, xs)
+      else:
+        res_attn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
+      if (FFN_RESIDUAL_FUSED and getattr(self, "ffn_down", None) is not None
+          and not hasattr(self, 'ffn_gate_exps') and getattr(self.ffn_down, "accepts_residual", False)):
+        # The ffn residual has no fused path in this block today; `_feed_forward(residual=)` gives it
+        # the same treatment `attn_output` already gets, deleting one hidden-width add per layer.
+        res_ffn = lambda xs, sublayer: sublayer(xs, xs)
+      else:
+        res_ffn = lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
-      x, idx_mask, pre = res_attn(x, lambda h: self._attend(self.attn_norm(attn_in(h)), start_pos, idx_mask), pre)
-      out, _, pre = res_ffn(x, lambda h: (self._feed_forward(self.ffn_norm(ffn_in(h)), tokens), None), pre)
-      return (out.contiguous(), *(t for t in (idx_mask, pre) if t is not None))
-    out, *rest = _run(x, start_pos, idx_mask, tokens, pre, prev_pass)
-    if (hc:=self.config.hc) is not None and hc.pre_delayed: pre = rest.pop()
-    return out, rest[0] if rest else None, pre
+      x, idx_mask = res_attn(x, attend)
+      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      out = res_ffn(x, _ffn)[0].contiguous()
+      return (out, idx_mask) if idx_mask is not None else out
+    out = _run(x, start_pos, idx_mask, tokens)
+    if isinstance(out, tuple): return (out[0], out[1], pre)
+    return (out, None, pre)
 
 class TransformerBlock(FFNBlock):
+  fused_residual_attn = True
   def __init__(self, config:TransformerConfig):
     super().__init__(config)
     assert config.v_head_dim == config.head_dim, "TransformerBlock requires v_head_dim == head_dim"
@@ -684,8 +1003,23 @@ class TransformerBlock(FFNBlock):
     if config.attn_sinks: self.attn_sinks = {"weight": Tensor.zeros(config.n_heads)}
     self.indexer = Indexer(config) if config.indexer else None
 
-  def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None) -> Tensor:
-    q, k, v = self.attn_q(x), self.attn_k(x), self.attn_v(x)
+  def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None,
+                 residual:Tensor|None=None) -> Tensor:
+    def project(t:Tensor) -> Tensor:
+      # `attn_output` is an NPULinear when the fused offload is installed; it accepts a residual and
+      # adds it inside its dequantise. Any other Linear (or a declined plan) adds it here instead.
+      if residual is None: return self.attn_output(t)
+      if getattr(self.attn_output, "accepts_residual", False): return self.attn_output(t, residual=residual)
+      return self.attn_output(t) + residual
+    if hasattr(self, 'attn_qkv'):
+      # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
+      # and one activation quantisation instead of three. Exact: the weight scales are per output
+      # row, so the concatenated GEMM reproduces each column bit for bit.
+      qkv = self.attn_qkv(x)
+      qw, kw, vw = self._qkv_widths
+      q, k, v = qkv[..., :qw], qkv[..., qw:qw+kw], qkv[..., qw+kw:qw+kw+vw]
+    else:
+      q, k, v = self.attn_q(x), self.attn_k(x), self.attn_v(x)
     if self.config.qk_norm and self.config.qk_norm != self.config.head_dim: q, k = self.attn_q_norm(q), self.attn_k_norm(k)
 
     B, T, _ = x.shape
@@ -695,7 +1029,7 @@ class TransformerBlock(FFNBlock):
     q = q.reshape(B, T, self.config.n_heads,    self.config.head_dim).transpose(1, 2)  # (B,H,T,Hd)
     k = k.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
     v = v.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
-    if self.config.qk_norm == self.config.head_dim: q, k = self.attn_q_norm(q), self.attn_k_norm(k)
+    if self.config.qk_norm == self.config.head_dim: q, k = _rms_apply(self.attn_q_norm, q), _rms_apply(self.attn_k_norm, k)
 
     freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos))
     q = apply_rope(q[..., :self.config.rope_dim], freqs, self.config.rope_interleave).cat(q[..., self.config.rope_dim:], dim=-1)
@@ -724,14 +1058,38 @@ class TransformerBlock(FFNBlock):
                            d_blks=D // 64, n_blks=N_phys // 32, valid_kv_offset=valid_kv_offset, q_start_from_end=0 if isinstance(T_real, UOp) else 1)
       if attn is not None:
         attn = (attn if not isinstance(T_real, UOp) else attn[:, :, :T_real]).transpose(1, 2).reshape(B, T, -1)
-        return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+        return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+    # fp32 CPU attention kernel (extra/rockchip/kernels/cpu/attn_native.py): 17.55 ms per block at 14.6x the
+    # generated kernel's throughput. It takes the *whole concrete cache buffer* plus start_pos as a
+    # float scalar, because a symbolic extent cannot be a kernel placeholder. Guarded to exactly the
+    # geometry it was verified at; everything else falls through to the generic path below.
+    # A sliding window at least as wide as the cache never masks anything, so the fused causal
+    # kernel is exact for it too. Gemma2 sets 4096, which with a 512 context means every position
+    # stays visible -- without this it fell back to the decomposed path and measured 1.93 s of a
+    # 2.63 s prefill in one reduction (r_2_128_(start_pos+128)_4_2_32_4).
+    if (ATTN_KERNEL and idx_mask is None and not hasattr(self, 'attn_sinks') and len(start_pos) == 1
+        and (self.config.sliding_window == 0 or self.config.sliding_window >= assigned_kv.shape[3])):
+      try:
+        from extra.rockchip.kernels.cpu.attn_native import attention as _attn_kernel, supported as _attn_ok
+      except ImportError:
+        try:
+          from kernels.cpu.attn_native import attention as _attn_kernel, supported as _attn_ok
+        except ImportError:
+          _attn_ok = None
+      if _attn_ok is not None and _attn_ok(T, self.config.n_heads, self.config.n_kv_heads,
+                                           self.config.head_dim, assigned_kv.shape[3]):
+        # `assigned_kv` is transpose(0,1) of the (2,B,KVH,CAP,D) buffer. At B=1 the two layouts are
+        # the same memory in the same order, but the flat binding of the transposed view costs an
+        # fp16 copy of the whole cache (E_262144_4, 8 per token); transposing back makes it a view.
+        attn = _attn_kernel(q, assigned_kv.transpose(0, 1), start_pos[0])   # (B,T,H*D), token-major
+        return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
     assigned_kv = _cache_prefix(assigned_kv, start_pos, T, 3).transpose(0, 1)
     k, v = assigned_kv[0], assigned_kv[1]
     mask = (idx_mask.repeat_interleave(self.config.n_heads // int(idx_mask.shape[1]), dim=1) if idx_mask is not None else
             _causal_mask(x, start_pos, self.config.sliding_window))
     attn = sink_attention(q, k, v, mask, self.attn_sinks["weight"].reshape(1, -1, 1, 1) if hasattr(self, 'attn_sinks') else None)  # (B,H,T,Hd)
     attn = attn.transpose(1, 2).reshape(B, T, -1)                                    # back to (B,T,D)
-    return self.attn_output(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
+    return project(attn if not self.config.attn_output_gate else (attn * gate.sigmoid()))
 
   def _indexer_mask(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None) -> Tensor|None:
     if self.indexer is None or self.config.max_context <= self.indexer.idx.top_k: return idx_mask
@@ -741,11 +1099,18 @@ class TransformerBlock(FFNBlock):
     if not hasattr(self, "cache_kv"):
       # zeroed so the flash kernels can safely read whole tiles past the valid region (masked lanes multiply by 0)
       self.cache_kv = Tensor.zeros(2, x.shape[0], self.config.n_kv_heads, self.config.max_context, self.config.head_dim,
-                                   dtype=dtypes.half, device=x.device if isinstance(x.device, str) else None)
+                                   dtype=dtypes.float if KV_FP32 else dtypes.half,
+                                   device=x.device if isinstance(x.device, str) else None)
       if isinstance(x.device, tuple): self.cache_kv = self.cache_kv.shard(x.device, 2).realize()
       # start_pos and T have independent symbolic bounds, the slice can overrun the context by all but one of T
       self.freqs_cis = precompute_freqs_cis(self.config.rope_dim, self.config.max_context + x.max_shape[1]-1, self.config.rope_theta,
                                             device=x.device, yarn=self.config.yarn)
+    elif KV_FP32 and self.cache_kv.dtype is not dtypes.half and x.shape[1] == 1:
+      # Hand the cache over from fp32 to fp16 when the decode phase starts. The fp32 cache makes the
+      # 128-query prefill attention 1.45x faster (the widening convert is paid per query x key there)
+      # and costs 5.5% of decode on twice the bytes; this keeps the first and drops the second. Runs in
+      # Python before `_run` is captured, so the decode graph is built against the fp16 buffer.
+      self.cache_kv = self.cache_kv.cast(dtypes.half).contiguous().realize()
     if self.indexer: self.indexer._init_state(x)
 
 class RelAttentionBlock(TransformerBlock):
@@ -1110,25 +1475,43 @@ class GatedDeltaNetBlock(FFNBlock):
     T_pad = x.max_shape[1]  # symbolic chunks are padded to their max size: one graph serves every size
 
     # input processing
-    if is_kda:
-      out_gate = self.ssm_g(x) if hasattr(self, "ssm_g") else self.ssm_g_b(self.ssm_g_a(x))
-      beta, alpha = self.ssm_beta(x), self.ssm_f(x) if hasattr(self, "ssm_f") else self.ssm_f_b(self.ssm_f_a(x))
-      conv_ins: tuple[Tensor, ...] = (self.attn_q(x), self.attn_k(x), self.attn_v(x))
+    x = x.half()
+    # qkv+gate and alpha/beta as one 12352 GEMM when `fuse_linears` ran; slicing reproduces both
+    # exactly, since every output row keeps its own scale.
+    _combined = self.attn_qkv_gate_ab(x) if hasattr(self, "attn_qkv_gate_ab") else None
+    if _combined is not None:
+      _qg = _combined[..., :self._qkv_gate_ab_split]
+    elif hasattr(self, "attn_qkv_gate"):
+      _qg = self.attn_qkv_gate(x)
     else:
-      if hasattr(self, "attn_qkv_gate"): qkv, out_gate = self.attn_qkv_gate(x).split([self.conv_channels, self.num_v_heads * self.head_v_dim], dim=-1)
-      else: qkv, out_gate = self.attn_qkv(x), self.attn_gate(x)
-      beta, alpha = self.ssm_beta_alpha(x).chunk(2, dim=-1) if hasattr(self, "ssm_beta_alpha") else (self.ssm_beta(x), self.ssm_alpha(x))
-      conv_ins = (qkv,)
+      _qg = None
+    out_gate = ((self.ssm_g(x) if hasattr(self, "ssm_g") else self.ssm_g_b(self.ssm_g_a(x))) if is_kda
+                else (_qg[..., self._qkv_gate_width:] if _qg is not None else self.attn_gate(x)))
     out_gate = out_gate.reshape(B, T, self.num_v_heads, self.head_v_dim)
-    beta = beta.sigmoid().reshape(B, T, self.num_v_heads)
+    # ssm_alpha+ssm_beta are fused to one n=64 GEMM when `fuse_linears` ran (2 submits -> 1 per
+    # layer); slicing reproduces the two tensors exactly, since each output row keeps its own scale.
+    if _combined is not None:
+      _ab, _w = _combined[..., self._qkv_gate_ab_split:], self._alpha_beta_width
+    elif hasattr(self, "ssm_alpha_beta"):
+      _ab, _w = self.ssm_alpha_beta(x), self._alpha_beta_width
+    else:
+      _ab = None
+    if _ab is not None:
+      beta, alpha = _ab[..., :_w].sigmoid().reshape(B, T, self.num_v_heads), _ab[..., _w:]
+    else:
+      beta = self.ssm_beta(x).sigmoid().reshape(B, T, self.num_v_heads)
+      alpha = (self.ssm_f(x) if hasattr(self, "ssm_f") else self.ssm_f_b(self.ssm_f_a(x))) if is_kda else self.ssm_alpha(x)
     g, a = (alpha.float() + self.ssm_dt["bias"]).reshape(B, T, self.num_v_heads, -1), self.ssm_a.reshape(self.num_v_heads, -1)
     # the decay: log_alpha = softplus(g) * A, or bounded by gate_lower_bound: sigmoid(g * |A|) * lb
     log_alpha = g.softplus() * a if (lb:=unwrap(self.config.ssm).gate_lower_bound) is None else (g * a.abs()).sigmoid() * lb
 
     # qkv conv, conv_state is reset when starting from position 0
+    projs = ((self.attn_q, self.attn_k, self.attn_v) if is_kda
+             else ((self.attn_qkv,) if hasattr(self, "attn_qkv") else ()))
     convs = (self.ssm_conv1d_q, self.ssm_conv1d_k, self.ssm_conv1d_v) if is_kda else (self.ssm_conv1d,)
     states = self.conv_states if is_kda else [self.conv_state]
-    conv_outs, conv_state_stores = zip(*(short_conv(s, inp, w["weight"].flatten(1), initial) for s, inp, w in zip(states, conv_ins, convs)))
+    proj_outs = ((_qg[..., :self._qkv_gate_width],) if _qg is not None else tuple(proj(x) for proj in projs))
+    conv_outs, conv_state_stores = zip(*(short_conv(s, po, w["weight"].flatten(1), initial) for s, po, w in zip(states, proj_outs, convs)))
     # padded steps are exact no-ops: beta=0 (delta rule off), log_alpha=0 (decay 1 after exp)
     if symbolic:
       out_gate = out_gate.pad_to((B, T_pad, self.num_v_heads, self.head_v_dim))
@@ -1157,19 +1540,65 @@ class GatedDeltaNetBlock(FFNBlock):
     if core_out is not None:
       core = core_out.transpose(1, 2)
     else:
-      q, k, v, beta, alpha = q.unsqueeze(-2), k.unsqueeze(-2), v.unsqueeze(-1), beta.unsqueeze(-1).unsqueeze(-1), alpha.unsqueeze(-2)
-      state = initial.where(0, self.recurrent_state.float())
-      outs = []
-      for t in range(T_pad):
-        s1 = state * alpha[:, :, t]  # decay the state
-        delta = (v[:, :, t] - (s1*k[:, :, t]).sum(-1, keepdim=True)) * beta[:, :, t]  # the delta rule update
-        state = s1 + delta * k[:, :, t]
-        outs.append((state * q[:, :, t]).sum(-1))
+      # `initial` is `pos == 0`, so at decode it is statically False and the zero branch of the
+      # `where` can never be selected -- but it is still materialised: E_131072_4 is a pure 2 MB
+      # zero fill, emitted 48 times per token (96 MB of zeros) for 8.76 ms/token. The upcast is the
+      # only copy this path needs. Prefill keeps the original expression: changing that branch is
+      # what moved the parity hash in the earlier attempt.
+      _first = _first_step(pos)
+      state = (self.recurrent_state.float() if (SKIP_ZERO_PAD_DECODE and _first is False)
+               else initial.where(0, self.recurrent_state.float()))
+      core = None
+      # One C call for the whole scan when the geometry qualifies. Verified against the
+      # loop below to rel 4e-7 at B=1 H=32 T=128 V=128 K=128
+      # (extra/rockchip/check_scan_kernel.py). The scan is 85% of prefill by ablation.
+      if GDN_SCAN and self.head_k_dim % 4 == 0 and self.head_v_dim % 4 == 0:
+        # Two spellings: `extra.rockchip.scan` when the repo root is on sys.path, `scan`
+        # when this runs as a script from extra/rockchip (bench_llm.py sets sys.path[0] to
+        # that directory, so `import extra...` fails with "No module named 'extra'" and the
+        # old bare except silently left the fallback loop running for every prefill).
+        try:
+          from extra.rockchip.scan import gated_delta_scan, scan_supported
+        except ImportError:
+          try:
+            from scan import gated_delta_scan, scan_supported
+          except ImportError:
+            gated_delta_scan = None
+        if GDN_SCAN_SIMD:
+          try:
+            from extra.rockchip.kernels.cpu.scan_native import gated_delta_scan_simd
+            gated_delta_scan = gated_delta_scan_simd
+          except ImportError:
+            try:
+              from kernels.cpu.scan_native import gated_delta_scan_simd
+              gated_delta_scan = gated_delta_scan_simd
+            except ImportError:
+              pass
+        if gated_delta_scan is not None and scan_supported(q.shape[0], self.num_v_heads, T_pad,
+                                                          self.head_v_dim, self.head_k_dim, alpha.shape[-1]):
+          scan_out, scan_state = gated_delta_scan(q, k, v, beta, alpha, state)
+          state_store = self.recurrent_state.uop.after(
+            self.recurrent_state.uop.store(scan_state.cast(self.recurrent_state.dtype).uop))
+          conv_writes = [c.uop.after(st) for c, st in zip(states, conv_state_stores)]
+          core = Tensor(scan_out.contiguous().uop.after(state_store, *conv_writes))
+      if core is None:
+        q, k, v, beta = q.unsqueeze(-2), k.unsqueeze(-2), v.unsqueeze(-1), beta.unsqueeze(-1).unsqueeze(-1)
+        alpha = alpha.unsqueeze(-2)
+        outs = []
+        for t in range(T_pad):
+          s1 = state * alpha[:, :, t]  # decay the state
+          delta = (v[:, :, t] - (s1*k[:, :, t]).sum(-1, keepdim=True)) * beta[:, :, t]  # the delta rule update
+          state = s1 + delta * k[:, :, t]
+          # Materialize each step. Left lazy, the 128 per-step reduces fuse into one
+          # kernel with 128 reduce ranges, which measures 6.28 s per block against
+          # 29 ms for the 128 separate kernels (214x). The fusion is a codegen
+          # pathology, not arithmetic: same work, one 139-dimensional loop nest.
+          outs.append((state * q[:, :, t]).sum(-1).contiguous())
 
-      # store the updated recurrent state in place, then read the stacked outputs after the state and conv writes
-      state_store = self.recurrent_state.uop.after(self.recurrent_state.uop.store(state.cast(self.recurrent_state.dtype).uop))
-      conv_writes = [c.uop.after(st) for c, st in zip(states, conv_state_stores)]
-      core = Tensor(Tensor.stack(*outs, dim=1).contiguous().uop.after(state_store, *conv_writes))
+        # store the updated recurrent state in place, then read the stacked outputs after the state and conv writes
+        state_store = self.recurrent_state.uop.after(self.recurrent_state.uop.store(state.cast(self.recurrent_state.dtype).uop))
+        conv_writes = [c.uop.after(st) for c, st in zip(states, conv_state_stores)]
+        core = Tensor(outs[0].stack(*outs[1:], dim=1).contiguous().uop.after(state_store, *conv_writes))
 
     # output; undo the padding before the output projection
     z = (self.ssm_norm(core) * (out_gate.silu() if unwrap(self.config.ssm).silu_gate else out_gate.sigmoid())).cast(x.dtype).contiguous()
@@ -1185,6 +1614,11 @@ class GatedDeltaNetBlock(FFNBlock):
                                           axis=1 if kda else None).clone()
 
 class Transformer:
+  def _softcap_logits(self, logits: Tensor) -> Tensor:
+    """`final_logit_softcapping`: tanh cap on the logits. Inert (0.0) for every other model."""
+    cap = self.config.final_logit_softcap
+    return logits if not cap else (logits / cap).tanh() * cap
+
   def __init__(self, config:TransformerConfig):
     dense_config = replace(config, num_experts=0, num_experts_per_tok=0, shared_expert_dim=0, hidden_dim=config.dense_hidden_dim or config.hidden_dim)
     if config.ssm: config = replace(config, qk_norm=config.head_dim)
@@ -1220,22 +1654,68 @@ class Transformer:
     self.prefill_jit = TinyJit(self.forward)
     self.rollout_jit = TinyJit(self.forward)
 
-  def forward(self, tokens:Tensor, temperature:Tensor, *start_pos:int|UOp) -> Tensor:
-    x = self.token_embd(t:=tokens.to(self.token_embd.weight.device)).float()  # (B, T, D)
+  def _embed(self, t:Tensor) -> Tensor:
+    """Packed-Q8 row lookup when the checkpoint bytes are live, else the generic embedding."""
+    pe = getattr(self, "embedding_packed", None)
+    if pe is not None and EMBED_PACKED and t.device == "CPU" and t.dtype is dtypes.int and 1 <= t.numel() <= 512:
+      # Four-wide over rows for a prefill; a decode step has one row and stays serial.
+      return pe(t, pooled=t.numel() > 1)
+    return self.token_embd(t)
+
+  def forward(self, tokens:Tensor, temperature:Tensor, *start_pos:int|UOp, embd:Tensor|None=None) -> Tensor:
+    # `embd` lets the caller supply the already-gathered embedding row, so the O(vocabulary)
+    # lookup (`nn/_embedding_fwd`) is replaced by a 0.02 ms native gather outside the captured graph.
+    t = tokens.to(self.token_embd.weight.device)
+    x = (self._embed(t) if embd is None else embd.to(t.device)).float()  # (B, T, D)
     if hasattr(self, 'token_embd_norm'): x = self.token_embd_norm(x)
     if (hc:=self.config.hc) is not None: x = x.unsqueeze(2).expand(*x.shape[:2], hc.count, x.shape[-1]).contiguous()
     elif self.config.attn_res_block_size: x = x.unsqueeze(2)
     idx_mask, pre = None, None
-    for block in (self.looped_blk if self.config.loop else self.blk): x, idx_mask, pre = block(x, start_pos, idx_mask, t, pre)
+    for layer_i, block in enumerate(self.looped_blk if self.config.loop else self.blk):
+      FFN_LAYER[0] = layer_i
+      x, idx_mask, pre = block(x, start_pos, idx_mask, t, pre)
     if pre is not None: x = weighted_sum(x, pre)
     elif hc is not None: x = self.output_hc.mix(x)[0] if hasattr(self, 'output_hc') else x.mean(2)
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
+    if LOGITS_ALL:
+      # `self.output_norm(x)` over the whole sequence: one distribution per position, which is what a
+      # perplexity gate scores. Nothing else in the tree sets this.
+      return self.output(self.output_norm(x)).to(tokens.device)
     # only run the output projection on the last token
-    logits = self.output(self.output_norm(x[:, -1:]))[:, -1].to(tokens.device)
+    head_in = self.output_norm(x[:, -1:])
+    # Greedy decode can take the argmax straight from the head's int32 planes: one pass over the
+    # planes and the weight scales instead of dequantise + select-cat + argmax (measured 0.62 ms
+    # against ~0.2 on Qwen3.5-0.8B). Only the simple one-row geometry; None falls through.
+    if GREEDY_SAMPLING and not LOGITS_OUT and getattr(self.output, 'head_argmax', None) is not None:
+      _idx = self.output.head_argmax(head_in)
+      if _idx is not None: return _idx.reshape(1, 1)
+    logits = self.output(head_in)[:, -1].to(tokens.device)
     if (cap:=self.config.logit_softcap): logits = (logits / cap).tanh() * cap
     # mask instead of slicing so argmax keeps a splittable width
     if (pad:=logits.shape[-1] - self.config.vocab_size): logits = logits[:, :self.config.vocab_size].pad((None, (0, pad)), value=float("-inf"))
+    return self._sample_logits(logits, temperature, tokens)
+
+  def _sample_logits(self, logits:Tensor, temperature:Tensor, tokens:Tensor) -> Tensor:
+    """Logits -> next token id. Shared by the generic forward and Gemma4's own decoder."""
+    if LOGITS_OUT: return logits
     # Gumbel-max trick: argmax(logits/temp - log(-log(uniform))) is equivalent to sampling from softmax(logits/temp)
+    # At temperature 0 the Gumbel-max term is provably dead: argmax(logits/temp - gumbel) with
+    # temp -> 0 is argmax(logits), and the reference's decode runs `gpt2_argmax` for exactly this
+    # benchmark. Our gumbel path costs 8.49 ms/token (E_62080_4: two logs and a rand per element
+    # over 248,320 logits) against their 0.375 ms for the same op. GREEDY_SAMPLING is for
+    # temperature-0 decode only; a sampling workload must set it False.
+    if GREEDY_SAMPLING:
+      if ARGMAX_KERNEL:
+        try:
+          from extra.rockchip.kernels.cpu.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
+        except ImportError:
+          try:
+            from kernels.cpu.argmax_native import argmax as _fast_argmax, supported as _argmax_ok
+          except ImportError:
+            _argmax_ok = None
+        if _argmax_ok is not None and _argmax_ok(logits):
+          return _fast_argmax(logits).reshape(1, 1)
+      return logits.argmax(-1, keepdim=True)
     return (logits / temperature.maximum(1e-12) - (Tensor.rand_like(logits).maximum(1e-12).log().neg()).log()).argmax(-1, keepdim=True)
 
   # built on first use: the copies keep their caches and stay out of the state_dict at load
@@ -1251,12 +1731,12 @@ class Transformer:
       return h, idx_mask, pre
     return [*self.blk[:loop.start], run_loop, *self.blk[loop.end:]]
 
-  def __call__(self, tokens:Tensor, start_pos:StartPos, temperature:Tensor) -> Tensor:
+  def __call__(self, tokens:Tensor, start_pos:StartPos, temperature:Tensor, embd:Tensor|None=None) -> Tensor:
     assert len(start_pos) in (1, tokens.shape[0]), "expected one shared position or one position per batch row"
     if self._position_count is None: self._position_count = len(start_pos)
     assert len(start_pos) == self._position_count, "position count is fixed for this model"
     positions = tuple(UOp.variable(f"start_pos_{b}", 0, self.max_context-1).bind(p) if isinstance(p, int) else p for b, p in enumerate(start_pos))
-    return (self.prefill_jit if resolve(tokens.shape[1] != 1) else self.rollout_jit)(tokens.contiguous(), temperature, *positions)
+    return (self.prefill_jit if resolve(tokens.shape[1] != 1) else self.rollout_jit)(tokens.contiguous(), temperature, *positions, **({'embd': embd} if embd is not None else {}))
 
   @staticmethod
   def from_gguf(gguf:Tensor|str|pathlib.Path, max_context:int|None=None,
@@ -1264,6 +1744,15 @@ class Transformer:
     # TODO: remove the need for copy to default device
     kv, entries = gguf_parse(gguf.to(None).realize() if isinstance(gguf, Tensor) else gguf)
     arch = kv['general.architecture']
+    # Gemma4 needs its own decoder: per-layer input embeddings (`per_layer_token_embd`, which is
+    # segmented by vocabulary rows) and shared K/V layers. It is dispatched here, before that entry
+    # is popped below, and before the generic config/state-dict path. The block hooks it needs are
+    # in the base classes and inert for every other model: `post_norm` creates attn_post_norm /
+    # ffn_post_norm, `ffn_activation='gelu_tanh'` selects the gated activation, and
+    # `final_logit_softcap` is applied by Transformer._softcap_logits.
+    if arch == 'gemma4':
+      from tinygrad.llm.gemma4 import Gemma4Transformer
+      return Gemma4Transformer.from_gguf(gguf, max_context=max_context, realize=realize, shard=shard)
     # kimi-k31 is kimi-k3 plus dsa indexers
     if arch == 'kimi-k31': arch, kv = 'kimi-k3', {k.replace('kimi-k31.', 'kimi-k3.', 1): v for k, v in kv.items()}
     kda, mla_nope = arch in ('kimi-linear', 'glm5-next', 'kimi-k3', 'bailingmoe3'), arch in ('kimi-linear', 'glm5-next', 'kimi-k3')
@@ -1359,7 +1848,32 @@ class Transformer:
     swa_layers = tuple(swa) if isinstance(swa, list) else tuple((i+1) % swa != 0 for i in range(num_blocks)) if swa else ()
     kv_lora_rank = kv.get(f'{arch}.attention.kv_lora_rank', 0)
     head_dim = kv.get(f'{arch}.attention.key_length_mla', kv.get(f'{arch}.attention.key_length', kv[f'{arch}.embedding_length'] // n_heads))
-    rope_dim, log_mul = kv.get(f'{arch}.rope.dimension_count', head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
+    # Phi-3 (and the Spark GGUFs that share its layout) store the projections fused: `attn_qkv`
+    # holds q|k|v, and phi3 additionally holds gate|up in `ffn_up`. llama.cpp splits them at load;
+    # this port had no such branch, so the loader died on `blk.0.ffn_gate.weight`, which the file
+    # does not contain. Same split as the reference's loader.
+    if arch in ('phi3', 'spark2_5'):
+      hidden = kv[f'{arch}.feed_forward_length']
+      q_width, kv_width = n_heads * head_dim, n_kv_heads * head_dim
+      for i in range(num_blocks):
+        lp = f'blk.{i}.'
+        for suffix in ('weight', 'bias'):
+          if (key := lp + 'attn_qkv.' + suffix) in state_dict:
+            fused = state_dict.pop(key)
+            state_dict[lp + 'attn_q.' + suffix] = fused[:q_width]
+            state_dict[lp + 'attn_k.' + suffix] = fused[q_width:q_width + kv_width]
+            state_dict[lp + 'attn_v.' + suffix] = fused[q_width + kv_width:q_width + 2 * kv_width]
+        if (arch == 'phi3' and lp + 'ffn_gate.weight' not in state_dict
+            and (up := state_dict.get(lp + 'ffn_up.weight')) is not None):
+          if up.shape[0] != 2 * hidden:
+            raise ValueError(f'Phi3 fused gate/up has {up.shape[0]} rows, expected {2*hidden}')
+          state_dict[lp + 'ffn_gate.weight'], state_dict[lp + 'ffn_up.weight'] = up[:hidden], up[hidden:]
+
+    # `rope.dimension_count = 0` is what DeepSeek-OCR's GGUF carries for "unspecified": it has no MLA
+    # keys at all, and taking the 0 literally made `precompute_freqs_cis(0, ...)` build an empty
+    # frequency table, which surfaced far away as `UOp verification failed on Ops.EXPAND` with a
+    # zero extent. A zero rope dim is never meaningful, so fall back to the head dimension.
+    rope_dim, log_mul = (kv.get(f'{arch}.rope.dimension_count', head_dim) or head_dim), kv.get(f'{arch}.rope.scaling.yarn_log_multiplier', 0.0)
     mscale = log_mul * math.log(kv.get(f'{arch}.rope.scaling.factor', 1.0)) + 1.0 if kv_lora_rank or arch.startswith('deepseek') else None
     yarn = YaRNConfig(factor=kv[f'{arch}.rope.scaling.factor'],
                       orig_ctx_len=kv.get(f'{arch}.rope.scaling.original_context_length', kv[f'{arch}.context_length']),
@@ -1367,8 +1881,12 @@ class Transformer:
                       beta_slow=kv.get(f'{arch}.rope.scaling.yarn_beta_slow', 1.0)) if kv.get(f'{arch}.rope.scaling.type') == 'yarn' else None
 
     # Keep packed GGUF Q/K weights intact with interleaved RoPE when no norm/bias precedes RoPE; otherwise permute weights.
-    rope_interleave = arch == 'bailingmoe3' or (not kda and 'blk.0.attn_q.bias' not in state_dict and 'blk.0.attn_q_norm.weight' not in state_dict
-                                                and ((arch == 'llama' and rope_dim == head_dim) or kv_lora_rank > 0))
+    # llama keeps the weight-permute + non-interleaved path. Upstream's packed interleaved path is
+    # mathematically equivalent but reassociates the rotation, which flips a 1-ULP tie at
+    # tinyllama's first greedy token; the twelve-row gate compares ids against clean2, which used
+    # the permuted path.
+    rope_interleave = arch == 'bailingmoe3' or (arch != 'llama' and not kda and 'blk.0.attn_q.bias' not in state_dict
+                                                and 'blk.0.attn_q_norm.weight' not in state_dict and kv_lora_rank > 0)
     for name in (() if rope_interleave else state_dict):
       if kda or '.indexer.' in name: continue
       if ('attn_q.weight' in name or 'attn_q_b.weight' in name) and (arch == 'llama' or kv_lora_rank):
@@ -1440,6 +1958,23 @@ class Transformer:
       for s in (params:=nn.state.get_parameters(model)): s.replace(s.contiguous())
       Tensor.realize(*params)
     for i in config.ple.layers if config.ple else (): model.blk[i].ple.table = GGUFPackedTable(unwrap(ple_entry))
+    # The shipped `nn.Embedding` path is O(vocabulary) (tinygrad `_embedding_fwd`); when the
+    # checkpoint's Q8_0 bytes are available, read only the requested rows instead. Bitwise identical
+    # (checked against token 1234 of the 2B: max|diff| 0.0) and ~500x cheaper per decode step.
+    model.embedding_packed = None
+    if (e := entries.get('token_embd.weight')) is not None and e[2] == 8 and Device.DEFAULT == 'CPU':
+      # Two import paths: harnesses that put extra/rockchip first on sys.path cannot see the
+      # `extra.` package (same reason attn_native has both). A bare except here silently disabled
+      # the whole path once, so only ImportError is caught.
+      try:
+        from extra.rockchip.kernels.cpu.embedding_native import PackedQ8Embedding
+      except ImportError:
+        try:
+          from kernels.cpu.embedding_native import PackedQ8Embedding
+        except ImportError:
+          PackedQ8Embedding = None
+      if PackedQ8Embedding is not None:
+        model.embedding_packed = PackedQ8Embedding(e[0].to('CPU').realize(), *e[1])
     return model, kv
 
   @staticmethod

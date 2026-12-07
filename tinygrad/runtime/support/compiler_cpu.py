@@ -17,9 +17,14 @@ class ClangCompiler(Compiler):
 
   def compile(self, src:str) -> bytes:
     """Compile C source to ELF object file (before linking)."""
-    # -fno-math-errno is required for __builtin_sqrt to become an instruction instead of a function call
+    # -fno-math-errno is required for __builtin_sqrt to become an instruction instead of a function call.
+    # -Werror=incompatible-pointer-types: a kernel that declares `const float *` over an fp16 buffer
+    # (or any other dtype mismatch) is a WARNING in C — it compiles and silently reinterprets bytes
+    # (mistake.md M99/M35/M34). Every kernel here is dtype-specialised, so there is no legitimate
+    # incompatible pointer conversion to keep.
     return subprocess.check_output([getenv("CC", 'clang'), '-c', '-x', 'c', '-O2', '-fPIC', '-ffreestanding', '-fno-math-errno', '-nostdlib',
-                                    '-fno-ident', f'--target={self.arch}-none-unknown-elf', *self.args, '-', '-o', '-'], input=src.encode('utf-8'))
+                                    '-fno-ident', '-Werror=incompatible-pointer-types',
+                                    f'--target={self.arch}-none-unknown-elf', *self.args, '-', '-o', '-'], input=src.encode('utf-8'))
 
   def disassemble(self, lib: bytes): cpu_objdump(lib)
 
