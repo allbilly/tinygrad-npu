@@ -45,7 +45,7 @@ geometry and the three buffer bindings.
 `rknpu-pre-wmma` for all supported task geometries in the ranges used by the 12 models:
 
 ```text
-204 geometries: compiler words identical to 940f33dcb, geometry preserved
+204 geometries: compiler words identical to rknpu-pre-wmma, geometry preserved
 ```
 
 Geometry validation still happens before lowering, so an unsupported shape raises the same
