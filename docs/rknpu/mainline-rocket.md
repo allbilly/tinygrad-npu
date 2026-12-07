@@ -813,6 +813,33 @@ recovered all three cores (probe log: core 0/1/2 at 600 MHz, smoke test 0.0000).
 triggered it is the PC task-array chain described above; the descriptor fields librknnrt writes
 are still the open question.
 
+**1 GHz cool run (r43): the steady-state trial reaches 114.91 ms.** With `rocket-parallel-r7.ko` at
+1 GHz (all three cores read back 1000000000 Hz) and `--cool-to 55`, one 3+3 measured:
+
+| qwen2-05b, 3+3 at 1 GHz | TTFT ms | decode tok/s | start temp |
+| ----------------------- | ------: | -----------: | ---------: |
+| trial 1 | 149.46 | 46.78 | 47.2 C |
+| trial 2 | 140.07 | 47.22 | 52.7 C |
+| trial 3 | **114.91** | **49.74** | 55.5 C |
+| `final3` | 113.37 | 49.2111 | - |
+
+Greedy ids are identical in all three trials and `problems=[]`. Trials 1-2 are 1 GHz settling
+transients (the clock/OPP ramp), not the steady state: the third trial is 2.7 ms better than the
+600 MHz best (117.64) and only **1.54 ms above final3**, with decode 0.53 tok/s above it. The
+device wait at 1 GHz is ~51.6 vs 56.5 at 600 MHz, so the remaining gap is host/steady-state, not
+the MAC clock. A longer 1 GHz stabilization is the remaining measurement to run on this tree; the
+vendor-driver port below is the alternative path.
+
+**Vendor-driver port found (web search).** The `rkllm` branch's `ops_rockchip.py` talks to the
+vendor `rknpu` driver (`/dev/dri/card1`, `DRM_IOCTL_RKNPU_SUBMIT`), not the mainline `rocket`
+accel device. The archive's vendor driver needs BSP-only `soc/rockchip/rockchip_iommu.h` and does
+not build on 6.18. GitHub has mainline ports, notably `antonioacg/rknpu-rk3588` (vendor rknpu
+0.9.8, DKMS, tested on Armbian 6.18.22 / Orange Pi 5 Pro, `/dev/dri/renderD129`) and
+`w568w/rknpu-module` (its base), plus `marfrit/rkopnu` (a mainline-rocket fork with the vendor
+ABI). The `rkllm` branch can be run against that ABI with `ROCKCHIP_DRM=/dev/dri/renderD129`; the
+port's DT overlay converts the mainline NPU nodes, so it is a boot-DTB/module switch, not a
+userspace-only change.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
