@@ -617,6 +617,13 @@ bit only on tasks that follow another on the same core makes that call **bitwise
 decode 49.84 -> 50.06 tok/s. The gain is small because only gate/up (2 tasks per core) and the head
 chain have a follow-on task to reuse for; single-task-per-core submits have none.
 
+**Six parts is zero-sum once reuse is legal (re-measured).** With the non-first DATA_REUSE rule
+shipped, the earlier qkv/o losses disappear - qkv 4.16 -> 4.31, o 3.78 -> 3.78, gate/up 25.51 ->
+25.73, down 18.48 -> 19.07, total 56.5 -> 57.3 ms - so six parts for every shape is neutral-to-worse
+and the gate stays at `n >= 4096`. The result is the clean statement of why the fill cannot be
+amortised by splitting: a split *adds* one task (one fill) per core and legal reuse *saves* one fill
+per core, so the two cancel exactly. The fill is conserved under splitting, not hidden.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
