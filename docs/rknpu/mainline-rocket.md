@@ -549,6 +549,20 @@ its three sources six column parts instead of three (18 tasks instead of 9, six 
 per-task fill twice and gets no CBUF-fit gain in return. The six-part rule therefore stays gated on
 `n >= 4096` (gate/up only), where the tiles are wide enough for the fit to dominate.
 
+**The `n >= 4096` gate is correct even with the fixed chain path (re-widened and measured).** The
+earlier qkv/o losses were re-measured after the `min(cores, parts)` fix by widening the six-part rule
+to every prefill shape:
+
+| shape | 3 parts | 6 parts |
+| ----- | ------: | ------: |
+| qkv 1152x896 | 4.18 | **5.36** |
+| o 896x896 | 3.60 | **4.98** |
+| gate/up 9728x896 | 27.2 | 27.04 |
+| prefill total | 58.0-58.7 | 61.2 |
+
+Narrow tiles pay the ~54 us per-task fill without the wide tile's CBUF-fit gain, so the gate stays at
+`n >= 4096` (gate/up only). No prefill shape in this model both benefits and is left out.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
