@@ -425,6 +425,23 @@ and writes ~500 KB of DPU output (17 us): **36 us of I/O against 240 us measured
 weight-DMA and DPU-write terms are therefore ~15% of a task; the rest is the CNA/CBUF feed and the
 compute, which is exactly the part the 1.67x clock did not move (1.0 ms of 60).
 
+**Per-shape attribution: no prefill shape is anomalous.** Per-shape wait divided by the task geometry
+each plan emits (per core, 600 MHz):
+
+| shape | us/task | MMAC/task | KB/task | TMAC/s | GB/s |
+| ----- | ------: | --------: | ------: | -----: | ---: |
+| qkv 1152x896 | 174.2 | 44.0 | 344 | 0.253 | 3.10 |
+| o 896x896 | 151.7 | 34.3 | 268 | 0.226 | 2.78 |
+| gate/up 9728x896 | 1190.8 | 371.8 | 2905 | 0.312 | 3.83 |
+| down 896x4096 | 263.2 | 78.4 | 1225 | 0.298 | 4.94 |
+| head 151936x896 | 660.0 | 6.5 | 6474 | 0.010 | 9.85 |
+
+The four compute shapes all sit at 37-51% of the 0.614 TMAC/s a 600 MHz core implies (0.226-0.312,
+a 1.35x spread), so there is no single shape running slow. The head is the only bandwidth-bound one
+and it is at the 29.5 GB/s aggregate ceiling (9.85 GB/s x 3), which is why it costs just 4.6 ms. A
+uniform fraction of peak that does not move with a 1.67x clock is a shared fixed-rate feed, not
+per-shape tuning.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
