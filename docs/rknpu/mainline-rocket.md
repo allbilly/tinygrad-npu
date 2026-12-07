@@ -239,6 +239,19 @@ the rate is applied. At that rate: **TTFT 119.00 ms on all three trials**
 host half of decode loses ~9%. The clock does not buy back the remaining TTFT
 either: 119.0 is still 5% off 113.37. Keep `rocket_npu_clk_hz=600000000`.
 
+**TTFT decomposes into a fixed part and a per-token part.** Same argv, only
+`--prompt` changed, two measured trials each: 64 tokens 67.74/67.39 ms, 128
+tokens 120.90/121.42 ms. Fitting those two points gives
+
+    TTFT(T) = 15.0 ms + 0.828 ms * T
+
+so the 128-token row is 15 ms of one-off work (the one-row vocabulary head reads
+136 MB, plus the last block and the first sample) and 106 ms that scales with the
+prompt. Doubling the prompt costs 1.79x, not 2x, so prefill attention is not a
+super-linear term at this length and there is no large fixed host stall left to
+find. The reference's 113.37 would be 7.6 ms less on one side or the other of
+that split.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
