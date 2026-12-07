@@ -702,6 +702,23 @@ three change the result, including the leader-only arm where the declaring task 
 rules out a placement rule of the bit-12 kind (whose fix was "never on the first task"): bit 13 does
 not mean "keep the weight tile resident" for this register program. Reverted.
 
+**Bit 13 characterised element-wise: the declaring task gets wrong weights.** On a single
+128x896x4864 merged call, diffed against the no-bit arm:
+
+| WREUSE_MODE | wrong rows | share | max abs diff |
+| ----------- | ---------- | ----: | -----------: |
+| 1 follow-on (bit on h1) | 64-127 (exactly h1) | 44.6% | 9.67 |
+| 2 leader (bit on h0) | 0-63 (exactly h0) | 50.0% | 16.9 |
+| 3 both | all 128 | 100% | 19.6 |
+
+The corruption is always **the task that carries the bit**, over all of its rows - not a stale tile or
+a scale-row shift. So bit 13 means "my weight tile is already resident, do not load it", and it is
+honoured unconditionally: in the down's chain h0 does load the tile, yet h1 with the bit still gets
+garbage, i.e. the weight tile is **not retained across tasks**. That is consistent with the bank field
+being shared between weight and data banks: each task's data-bank use evicts the weights. The 5.3 ms
+"win" was therefore the skipped load itself, not a real reuse. Bit 13 is unusable on this program;
+reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
