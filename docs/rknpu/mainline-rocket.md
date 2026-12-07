@@ -285,16 +285,23 @@ slice (477 MB over 120 submits), which is 132 us at our best measured 30 GB/s an
 the prefill. Skipping PREP_BO would recover 0.46 ms of 120. Their implied fixed part (~11.6 ms)
 would need ~41 GB/s, above anything measured on this NPU at 600 MHz or 1 GHz.
 
-**The prefill K-tile merge was built, measured and reverted: it needs an input-stride register.**
-The 3-source mixed-m plan (two 64-row `k=4096` halves + one 128-row `k=768` task, 9 tasks), the
-doubled payload scale header, the pooled+serial two-plane dequantise and the call-site helper were
-all implemented. It ran with 97 prefill submits instead of 120 and TTFT 118.98/119.21 ms (baseline
-120.29-120.89, decode 49.85 unchanged) — only ~1.6 ms, because the tile's own work stays and just
-the submit overhead goes. The greedy ids differed, and the cause is in the CNA program: the input
-row stride is baked as `k` (register `0x107c`), so the second tile's codes were read at stride 768
-instead of the payload's 4864. That is also why `k2` was decode-only — at m=1 there is one row and
-the stride is irrelevant. Doing this correctly needs an input-stride parameter threaded through
-`_int8_matmul_body`, with its own bitwise gate. Reverted; the tree is back at the committed state.
+**The prefill K-tile merge ships (bitwise, -1.7 ms).** K=4864 exceeds the 4096 wall, so the down
+projection used to submit twice: `k=4096` as two 64-row halves (the recipe refuses m>64 above
+k=2048) and `k=768` as one 128-row task. They are one 9-task mixed-m chain now, both tiles' codes in
+one payload row (stride 4864) with the CNA input stride (`0x107c`, now an `in_stride` argument of
+`_int8_matmul_body`) set to it. That register is why `k2` was decode-only: it was baked as `k`, so a
+merged plan read the second tile at 768 instead of 4864 and the ids differed. Planes concatenate as
+`[A half0][A half1][B]`; the pooled dequantise reads A as two `(n/4,64,4)` regions at `g*64*n` and
+B as one `(n/4,128,4)` region at `2*64*n`, summing `scales[t]` with `scales[128+t]`, and the payload
+header doubles for the second tile's scale row.
+
+| qwen2-05b, 3+3 | TTFT ms | decode tok/s |
+| -------------- | ------: | -----------: |
+| before the merge | 120.57 / 120.89 / 120.29 | 49.799 / 49.770 / 49.860 |
+| after the merge | **118.83 / 118.12 / 118.91** | **49.822 / 49.828 / 49.838** |
+| `final3` | 113.37 | 49.2111 |
+
+120 -> 97 prefill submits, greedy ids identical, `problems=[]`.
 
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
