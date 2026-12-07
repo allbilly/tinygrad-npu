@@ -303,6 +303,17 @@ header doubles for the second tile's scale row.
 
 120 -> 97 prefill submits, greedy ids identical, `problems=[]`.
 
+**The little-cluster split fails a second time, and now for a visible reason.** Widening the pool to
+eight groups (helpers 0-2 on cpus 4-6, 3-6 on cpus 0-3, each re-asserting its core on wake against
+`decode_measure.pin_big_cores`) makes every *four*-group dispatch slower, not faster:
+`dispatch_us` 7454, quantise 751 ms, dequantise 661 ms, TTFT 2867 ms, ids different. The pool stats
+show why the earlier attempt never had a chance either: `worker_us` is non-zero for workers 0-2 and
+**0.0 for 3-6**, because a four-group dispatch only ever asks groups 0-3 for work — the A55 helpers
+are woken and never used, while the caller waits on them. Using them needs a *different* group count
+for the quantise/dequantise (eight, with the weighted slicing the experiment was meant to add), which
+was not reached before the regression showed up. Reverted; the shipped merge re-runs at TTFT
+119.54/119.61 (118.12-118.91 in its own 3+3) with decode 49.79 and identical ids.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
