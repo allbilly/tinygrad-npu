@@ -2671,6 +2671,27 @@ class NPULinear:
         return out
 
 
+class _PaddedNPULinear(NPULinear):
+  """NPULinear for an output width that is not a multiple of 32 (MiniCPM3's 73448 head).
+
+  The plan's column tiles are 32 wide, so the width is padded with zero rows and the call slices
+  the padding off. The head is the only such linear in the tree; sub-tile widths stay on the host.
+  """
+
+  def __init__(self, linear):
+    self.logical = linear.weight.shape[0]
+    padded = round_up(self.logical, 32)
+    pad = nn.Linear(linear.in_features, padded, bias=linear.bias is not None)
+    pad.weight = linear.weight.pad(((0, padded - self.logical), (0, 0)))
+    if linear.bias is not None: pad.bias = linear.bias.pad(((0, padded - self.logical),))
+    super().__init__(pad)
+
+  def __call__(self, x, **kwargs):
+    out = super().__call__(x, **kwargs)
+    if isinstance(out, tuple): return tuple(o[..., :self.logical] for o in out)
+    return out[..., :self.logical]
+
+
 def _walk(obj, visit) -> int:
     """Call visit on every Linear reachable from `obj`; returns the count."""
     count = 0
@@ -2962,11 +2983,15 @@ def replace_linears(model) -> int:
     # "pack on" arm captured after preparation a no-op (M530).
     import tinygrad.llm.model as _model
     _model.FFN_TAIL_ACTIVATION = ffn_gateup_activation
-    # The INT8 plan pads the output width to a 32-wide tile, so a linear whose width is not a
-    # multiple of 32 (Gemma3n's 4-wide altup router, MiniCPM4's 40-wide projection) has no NPU
-    # output to reshape back. Leave those on the host; they are a few thousand multiply-adds.
-    return _walk(model, lambda linear: linear if isinstance(linear, NPULinear) or linear.weight.shape[0] % 32 != 0
-                 else NPULinear(linear))
+    # A width that is not a multiple of 32 (MiniCPM3's 73448-vocab head) gets zero-padded rows and a
+    # sliced output. Sub-tile linears (Gemma3n's 4-wide altup router, MiniCPM4's 40-wide projection)
+    # stay on the host: padding those would cost more than the multiply.
+    def swap(linear):
+      if isinstance(linear, NPULinear): return linear
+      cols = linear.weight.shape[0]
+      if cols < 32: return linear
+      return NPULinear(linear) if cols % 32 == 0 else _PaddedNPULinear(linear)
+    return _walk(model, swap)
 
 
 def materialize_norms(model) -> int:
