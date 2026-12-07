@@ -73,7 +73,12 @@ class RWKV7Block(FFNBlock):
     # GatedDeltaNetBlock, because the shift caches and matrix state are shared across the batch.
     assert len(start_pos) == 1, "independent positions are not supported for recurrent blocks"
     pos0 = start_pos[0]
-    @function(precompile=True,allow_implicit=True)
+    # `precompile=True` lowers this block through `lower_sink_to_linear`, where `create_schedule`
+    # sees two CALLs of one 2048-wide linear program writing a single ALLOC and raises "sibling
+    # AFTERs". The same graph through the ordinary realise path keeps the two outputs distinct
+    # (each `bind_on_realize` alloc gets its own buffer). Disabled until that lowering is fixed;
+    # this is what makes the NPU path run, measured 88.8 ms/token at 128/64/512.
+    @function(precompile=False,allow_implicit=True)
     def _run(x:Tensor, start_pos:int|UOp, v_first:Tensor) -> tuple[Tensor,Tensor]:
       B,T,C = x.shape
       heads,width,capacity = self.config.n_heads,self.config.head_dim,x.max_shape[1]
@@ -121,7 +126,8 @@ class RWKV7Block(FFNBlock):
         store = self.recurrent_state.uop.store(state.uop)
         core = outputs[0].stack(*outputs[1:],dim=1).contiguous()
         # Native projections must finish reading the old shift cache before its write.
-        core = Tensor(core.uop.after(store,shift_store))[:,:T].reshape(B*T,C)
+        core = Tensor(core.uop.after(self.recurrent_state.uop.after(store),
+                                     self.cache_attn_x.uop.after(shift_store)))[:,:T].reshape(B*T,C)
       attention = (self.time_mix_ln(core).reshape(B,T,heads,width)+correction).reshape(B,T,C)*gate
       x = x+self.time_mix_output(attention)
       h = self.attn_norm_2(x)
@@ -129,5 +135,5 @@ class RWKV7Block(FFNBlock):
       ffn_store = self.cache_ffn_x.uop.store(window[:,T:T+1].uop)
       h = h+(window[:,:T]-h)*self.channel_mix_lerp_k['weight']
       result = (x+self.channel_mix_value(self.channel_mix_key(h).relu().square())).contiguous()
-      return Tensor(result.uop.after(ffn_store)),v_first
+      return Tensor(result.uop.after(self.cache_ffn_x.uop.after(ffn_store))),v_first
     return _run(x,pos0,v_first)
