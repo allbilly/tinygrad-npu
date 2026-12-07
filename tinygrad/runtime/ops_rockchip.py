@@ -160,7 +160,7 @@ def _int8_supported_depth(k:int) -> bool:
 
 
 def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int,
-                      in_stride:int = 0) -> tuple[int, ...]:
+                      in_stride:int = 0, reuse:bool = False) -> tuple[int, ...]:
   """INT8 x INT8 -> INT32. `lhs` points at the activation payload, past its fp32 scale header.
 
   `n` is this program's output width; `stride` is the row stride of the output buffer, which
@@ -207,7 +207,8 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   values = {
     (D,0x4004):0xe,(C,0x100c):1<<29,(C,0x1010):16*min(m+1,capacity),(C,0x1014):9,
     (C,0x1020):(1<<16)|m,(C,0x1024):((k-1)<<16)|k,(C,0x1028):1,(C,0x102c):m,
-    (C,0x1030):k*n,(C,0x1034):k,(C,0x1038):0x1010000|n,(C,0x1040):banks,
+    (C,0x1030):k*n,(C,0x1034):k,(C,0x1038):0x1010000|n,
+    (C,0x1040):banks | (1 << 12) if (DATA_REUSE and reuse) else banks,
     (C,0x1044):ceildiv(k,64),(C,0x104c):11,
     **{(C,r):1<<16 for r in (0x1050,0x1054,0x1058,0x105c)},
     (C,0x1070):lhs,(C,0x1078):0xf000f,(C,0x107c):irs//16,(C,0x1084):(1<<16)|m,
@@ -227,6 +228,12 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
 # 68.736/68.749, every GEMM row within +-0.02 ms), so k=2048 keeps the formula and the reference's
 # 1.5% per-column advantage is NOT a CBUF difference.
 CBUF_BANKS_OVERRIDE: int | None = None
+#: CBUF data reuse (CNA_CBUF_CON0 bit 12): a task that FOLLOWS another on the same core reuses the
+#: resident input tile instead of refetching it. Only legal on non-first chain tasks - a first task
+#: has nothing resident, and the bit there makes the CNA skip its input load (measured: 100% of the
+#: elements wrong on a 128x9728x896 call). With that rule the single-shape output is bitwise
+#: identical and the model's greedy ids are unchanged.
+DATA_REUSE = True
 ALLOC_LOG: list[tuple[int, int]] | None = None   # set by a diagnostic to trace device allocations
 PLAN_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
 TASK_ALLOC: "Callable[[RockchipDevice, int], RockchipBuffer] | None" = None
@@ -377,7 +384,11 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   """
   if not parallel and cores == 3 and parts is None: cores = _decode_parts_count(m,n,k)
   parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
-  bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
+  # Only a task that follows another on the SAME core may reuse: the first task of every core's
+  # chain has nothing resident, and a bit there makes the CNA skip its input load (100% wrong).
+  _ppc = len(parts) // cores
+  bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n,
+                                   reuse=(i % _ppc != 0)) for i,(offset,n) in enumerate(parts))
   # Parts are not cores: a plan with more parts than cores chains several tasks per core.
   cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,min(cores,len(parts)))
   if TASK_LOG is not None: TASK_LOG.append((m, n, k, tasks, tuple(parts)))
