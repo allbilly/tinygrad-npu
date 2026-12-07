@@ -2713,7 +2713,17 @@ def _walk(obj, visit) -> int:
                         count += 1
                     elif hasattr(item, "__dict__"):
                         walk(item)
-            elif hasattr(value, "__dict__") and not isinstance(value, (Tensor, dict, str, int, float)):
+            elif isinstance(value, dict):
+                # ShortConvBlock keeps its in/out projections in a dict; skipping dicts left 20
+                # GEMMs on the CPU, streaming 168 MB of fp32 weights per token (LFM2.5).
+                for key, item in list(value.items()):
+                    if isinstance(item, (nn.Linear, NPULinear)):
+                        new = visit(item)
+                        if new is not item: value[key] = new
+                        count += 1
+                    elif hasattr(item, "__dict__") and not isinstance(item, (Tensor, str, int, float)):
+                        walk(item)
+            elif hasattr(value, "__dict__") and not isinstance(value, (Tensor, str, int, float)):
                 walk(value)
 
     walk(obj)
