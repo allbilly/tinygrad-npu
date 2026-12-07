@@ -170,6 +170,65 @@ the NPU at 1 GHz; this kernel exposes no NPU devfreq, so the boot clock is the
 main remaining lever, together with the per-job kernel wait. Both need
 root/kernel work; the userspace fused-submit port is complete.
 
+### Decode parity: three-core parallel submit (2026-12-07)
+
+The qwen2-05b decode gap was **not** clock, DDR or the host. A per-submit trace
+(`drm_sched_job_queue`/`run`/`done` plus the NPU IRQs) showed:
+
+- one submit ran the vendor's three column slices **on one core**, serially,
+  each task started by its own completion IRQ. The vendor driver runs them on
+  three cores; `drm_rocket_job` puts all tasks of a job on one core.
+- every submit paid **20.5 us** of `queue -> run`, because drm-sched starts jobs
+  from an unbound workqueue that lands on the A55 cores. 97 sequential submits
+  per token make that 2 ms.
+- the `down` projection (m=1, k=4096) ran at 16.9 GB/s against 27 GB/s for the
+  rest: its three 320/320/256-wide column parts missed the `n>=512` test, so it
+  kept the CBUF formula's four weight banks (0x48) instead of eleven (0xb1).
+
+Measured per token at 600 MHz, in this order:
+
+| change | TTFT ms | decode tok/s | ms/token |
+| ------ | ------: | -----------: | -------: |
+| fused submit, one core (baseline) | 201.65 | 16.9519 | 59.0 |
+| three cores, one job per lane | 130.19 | 37.0748 | 27.0 |
+| + IRQs on CPUs 5/6/7 | 127.22 | 40.3323 | 24.8 |
+| + CPU `performance` governor | 126.57 | 37.6030 | 26.6 |
+| + inline submit (`r4`, no scheduler wake) | 124.59 | 42.4869 | 23.5 |
+| + inline wait, no BO/fence per submit (`r5`) | 123.51 | 45.0866 | 22.2 |
+| + CBUF 0xb1 for k=4096 (`r6`) | 123.00 | 47.0456 | 21.3 |
+| + completion spin before sleeping (`r7`) | 121.28 | **49.6608** | **20.1** |
+| reference `final3` (vendor driver) | 113.37 | 49.2111 | 20.3 |
+
+Decode is at parity (49.66/49.41 median over two 3+3 runs vs 49.2111), TTFT is
+7% behind. Every run: identical greedy ids, `problems=[]`, DDR 2112 MHz
+(`scmi_clk_ddr`, same as the reference pinned), NPU 600 MHz, no kernel oops.
+
+What each part is, and where it lives:
+
+| part | file | why |
+| ---- | ---- | --- |
+| three lanes, one scheduler entity per core | `docs/rknpu/patches/0002-rocket-parallel-submit.patch` | `drm_rocket_job` runs all tasks on one core; the vendor's column slices are independent |
+| inline submit + core wait | same patch, `ROCKET_FAST_SUBMIT`/`ROCKET_FAST_WAIT` | removes the 20 us workqueue wake per submit |
+| spin-then-sleep completion | `extra/rockchip/rocket_shim.c` | the wake costs more than the usually-short remaining wait |
+| one task per decode projection | `tinygrad/runtime/ops_rockchip.py` (`_decode_parts_count`) | a one-row slice with three column parts paid three launches for one row |
+| CBUF 0xb1 for every m=1 k=4096 | `tinygrad/runtime/ops_rockchip.py` | the Qwen2-0.5B down parts are narrower than the old `n>=512` gate |
+
+The driver is a private ABI: `rocket_shim.c` probes `ROCKET_FAST_SUBMIT` and
+falls back to `ROCKET_SUBMIT`/`ROCKET_PARALLEL` when the loaded module predates
+it, so the userspace side is safe on the stock module. The inline path tracks no
+BOs and attaches no fences; it is valid only for a caller that already waited
+for the previous job, which the fused wrapper does on every call.
+
+Remaining TTFT gap: prefill issues 120 submits / 450 tasks, and the PC chain
+starts each extra task from its own completion IRQ (the vendor driver walks a
+task list). That is the `086` batched-submit direction, which does not apply to
+INT8 decode (CACC clears per kick) but would apply to prefill GEMMs.
+
+**1 GHz is not worth it and is not stable.** At 1 GHz + 0.85 V the first trial
+ran TTFT 119.8 ms / 49.97 tok/s and the next two collapsed to 200 ms/token;
+`dmesg` shows no fault, the applied clock reads back 1000000000 Hz, and 600 MHz
+is reproducible. Keep `rocket_npu_clk_hz=600000000`.
+
 ### Crash record (2026-12-07)
 
 - The board rebooted during the follow-up probes. After reboot:
