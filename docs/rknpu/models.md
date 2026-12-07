@@ -28,8 +28,9 @@ submit.
 
 Qwen2-0.5B is already present at
 `~/models/qwen2-05b/qwen2-0_5b-instruct-q8_0.gguf` (507 MiB, sha256
-`834f4115ad5a836c9f17716b1577290fda96de3deb881ba45a4d5476fd202e96`), so the downloader skips it
-when the HF file name matches.
+`834f4115ad5a836c9f17716b1577290fda96de3deb881ba45a4d5476fd202e96`). The downloader skips the
+`qwen2-05b` model entirely; the local lower-case file is the reference checkpoint. The bartowski
+`Qwen2-0.5B-Instruct-Q8_0.gguf` is a different file (same byte size) and was removed.
 
 ## Running
 

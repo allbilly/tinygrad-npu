@@ -81,6 +81,11 @@ def main() -> None:
   os.makedirs(BASE, exist_ok=True)
   plan = []
   for name, repo in MODELS:
+    if name == "qwen2-05b":
+      local = os.path.join(BASE, "qwen2-05b", "qwen2-0_5b-instruct-q8_0.gguf")
+      state = f"[have] qwen2-05b (local reference {local})" if os.path.exists(local) else "[skip] qwen2-05b: local reference missing"
+      print(state, flush=True)
+      continue
     try:
       files = q8_files(repo)
     except Exception as exc:
