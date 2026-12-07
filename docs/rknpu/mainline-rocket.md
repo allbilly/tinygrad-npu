@@ -687,6 +687,21 @@ the right operand for them: it takes the down from 18.48 to **16.11 ms** (-2.37 
 So the fast-down configuration exists in this chain but is not yet legal; both bits need their own
 first-task/exact-operand rule, and the input bit's rule (non-first, same activation) does not transfer.
 
+**WEIGHT_REUSE (bit 13) bisect: every placement corrupts.** The placement of bit 13 on the down's
+two same-weight row halves was swept on the model with the ids gate (two prefills per arm):
+
+| WREUSE_MODE | prefill | down | ids |
+| ----------- | ------: | ---: | --- |
+| 0 none (control) | 57.0-57.2 | 18.97-19.25 | ok |
+| 1 follow-on only | 55.0-55.4 | 16.39-16.50 | wrong |
+| 2 leader only | 54.3-54.6 | 16.21-15.94 | wrong |
+| 3 both | **51.7-52.0** | **13.52-13.53** | wrong |
+
+All three placements are faster - "both" is worth 5.5 ms on the down and 5.3 ms of prefill - and all
+three change the result, including the leader-only arm where the declaring task reuses nothing. That
+rules out a placement rule of the bit-12 kind (whose fix was "never on the first task"): bit 13 does
+not mean "keep the weight tile resident" for this register program. Reverted.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
