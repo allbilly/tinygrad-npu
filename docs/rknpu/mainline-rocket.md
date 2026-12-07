@@ -747,6 +747,20 @@ legal DATA_REUSE: gate/up 25.47 ms, down 18.87, prefill total 56.7 against 25.51
 non-batched, first tokens identical. Removing the inter-task completion IRQ entirely changes nothing,
 so the 78.6 us/task the reuse recovers is the CBUF load itself, not the dispatch around it. Reverted.
 
+**Mesa supplies the missing bit-13 precondition: the WHOLE weight tile must be resident.** Fetching
+the cited `rkt_task.c` (absent locally) settles it. Mesa's CBUF is `CBUF_BANKS = 12`, `CBUF_BANK_SIZE =
+32768`, i.e. 384 KiB, and `rkt_split_tasks` enables `reuse_weights_cbuf` only when
+`weights_banks_required + 1 < CBUF_BANKS`; otherwise it explicitly sets it false. The requirement is
+the entire weight tile: `ceil(weight_bytes / 32768) + 1` banks. For our down part (298 x 4096 = 1.19
+MiB) that is 39 banks against a 12-bank buffer, so Mesa would set `reuse_weights_cbuf = false` and
+never emit bit 13 for this task at all. When it does apply, it submits every task of the operation to
+one core in one job and sets the bit for `task_num > 0` (`rkt_regcmd.c`), which is exactly the
+placement that was swept. The bit therefore asserts "the whole tile is resident"; at 1.19 MiB it
+cannot be, the CNA honours the assertion anyway, and the 5.3 ms was the skipped load. This also
+matches the reference note's own `+1%` (noise) for `nMt=2` on a tile small enough to fit. Same wall
+forbids m=128 at k=4096: the 128 x 4096 input is 512 KiB against 384 KiB of CBUF, which is why the
+down is two 64-row tasks.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
