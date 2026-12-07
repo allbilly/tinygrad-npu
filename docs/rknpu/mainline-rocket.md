@@ -830,15 +830,23 @@ device wait at 1 GHz is ~51.6 vs 56.5 at 600 MHz, so the remaining gap is host/s
 the MAC clock. A longer 1 GHz stabilization is the remaining measurement to run on this tree; the
 vendor-driver port below is the alternative path.
 
-**Vendor-driver port found (web search).** The `rkllm` branch's `ops_rockchip.py` talks to the
-vendor `rknpu` driver (`/dev/dri/card1`, `DRM_IOCTL_RKNPU_SUBMIT`), not the mainline `rocket`
-accel device. The archive's vendor driver needs BSP-only `soc/rockchip/rockchip_iommu.h` and does
-not build on 6.18. GitHub has mainline ports, notably `antonioacg/rknpu-rk3588` (vendor rknpu
-0.9.8, DKMS, tested on Armbian 6.18.22 / Orange Pi 5 Pro, `/dev/dri/renderD129`) and
-`w568w/rknpu-module` (its base), plus `marfrit/rkopnu` (a mainline-rocket fork with the vendor
-ABI). The `rkllm` branch can be run against that ABI with `ROCKCHIP_DRM=/dev/dri/renderD129`; the
-port's DT overlay converts the mainline NPU nodes, so it is a boot-DTB/module switch, not a
-userspace-only change.
+**Vendor-driver port attempted and reverted (the board crashed).** The `rkllm` branch's
+`ops_rockchip.py` talks to the vendor `rknpu` driver (`/dev/dri/card1`,
+`DRM_IOCTL_RKNPU_SUBMIT`), not the mainline `rocket` accel device. The archive's vendor driver
+needs BSP-only `soc/rockchip/rockchip_iommu.h` and does not build on 6.18. GitHub's
+`antonioacg/rknpu-rk3588` (vendor rknpu 0.9.8, DKMS, tested on Armbian 6.18.22 / Orange Pi 5 Pro)
+is a mainline port; its module built here (`rknpu.ko`), its offline boot-DTB overlay was applied,
+and the mainline `rocket` was blacklisted. The board then crashed and rebooted twice during the
+bring-up. The pristine DTB was restored from
+`/boot/dtb/rockchip/rk3588s-orangepi-5.dtb.mainline-bak`, the blacklist removed, and the stock
+mainline `rocket` is loaded again (`/dev/accel/accel0`). The vendor module is not installed, not
+auto-loaded, and the port is abandoned on this board without a serial-recovery setup. No further
+NPU submits are run at the user's instruction.
+
+**12-row Q8_0 checkpoint set.** The reference gate's twelve Q8_0 models are being fetched in the
+background to `~/models` by `extra/rockchip/download_models.py`; this board has 9.3 GiB free
+against roughly 25 GiB of Q8_0 files, so the script is size-aware, downloads smallest-first, and
+skips what does not fit. See [models.md](models.md). No NPU submit is involved.
 
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
