@@ -277,6 +277,14 @@ The other per-layer fusions are already on: `ATTN_KERNEL` is true and
 `attn_native.supported(128, 14, 2, 64, 512)` holds, so prefill attention already runs the native
 kernel, and `FFN_PACK_NATIVE` runs the gate/up pack in C.
 
+**The fixed prefill cost is the weight stream, not a dispatch floor.** Measured with the shim's
+own per-call timers at prompt 8 (120 submits, m=8): prefill wall 24.7 ms of which wait 18.90,
+PREP_BO 0.46 and FINI_BO 0.20. That is 157 us per submit, and the same submit at m=1 (decode) waits
+176 us, so the wait is not a wake or a per-submit floor: each submit streams its ~3.98 MB weight
+slice (477 MB over 120 submits), which is 132 us at our best measured 30 GB/s and 18.9 ms across
+the prefill. Skipping PREP_BO would recover 0.46 ms of 120. Their implied fixed part (~11.6 ms)
+would need ~41 GB/s, above anything measured on this NPU at 600 MHz or 1 GHz.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
