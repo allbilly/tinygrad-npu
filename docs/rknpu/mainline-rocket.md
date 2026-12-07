@@ -458,6 +458,22 @@ and it is at the 29.5 GB/s aggregate ceiling (9.85 GB/s x 3), which is why it co
 uniform fraction of peak that does not move with a 1.67x clock is a shared fixed-rate feed, not
 per-shape tuning.
 
+**DATA_REUSE confirms the per-task cost is the CBUF activation refill - and is unsafe globally.**
+Setting `CNA_CBUF_CON0` bit 12 (the notes' DATA_REUSE, an operand the checkout had never set) on every
+INT8 task gives:
+
+| | prefill wait | qkv | o | gate/up | down | head | TTFT | ids |
+| - | -----------: | --: | -: | ------: | ---: | ---: | ---: | --- |
+| baseline | 59.8 ms | 4.06 | 3.67 | 28.15 | 19.18 | 4.68 | 118 | ok |
+| DATA_REUSE | **52.2 ms** | 3.09 | 2.63 | 27.48 | **14.27** | 4.68 | **110** | **wrong** |
+
+The 7.6 ms saved is the skipped input-feature refetch, so the ~56 us per-task constant measured
+earlier **is** the CBUF activation fill (down, whose tasks differ in rows/K, loses 4.9 ms while
+producing wrong numbers). The bit is only valid where consecutive tasks on a core share the input -
+here the one-row head (7 column slices) and the decode gate/up chain - and single-task-per-core
+submits have nothing to reuse. Applied globally it corrupts, as the ids show. Not shipped; the
+sound gain is confined to the head (~0.3 ms) and needs per-plan gating.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
