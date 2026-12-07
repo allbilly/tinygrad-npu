@@ -543,6 +543,12 @@ cores: `Unbalanced Rockchip matrix task chains`), and the legal points are worse
 
 The shipped rule stays at six, worth -1.14 ms of TTFT (118.82 -> 117.68).
 
+**The merged down chain does not benefit from a column split (measured, reverted).** Giving each of
+its three sources six column parts instead of three (18 tasks instead of 9, six per core) makes the
+`down` wait **18.85 -> 25.23 ms** and the prefill total 58.0 -> 65.0: a deep k=4096 tile pays the
+per-task fill twice and gets no CBUF-fit gain in return. The six-part rule therefore stays gated on
+`n >= 4096` (gate/up only), where the tiles are wide enough for the fit to dominate.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
