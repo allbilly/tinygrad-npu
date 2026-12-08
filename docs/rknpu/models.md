@@ -382,7 +382,23 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
 
   The pack's 8.717449 is a second, separate anomaly: it exceeds every value in the row, so its scan
   also reads outside the row. But the structural defect is now named: **the pack must compute its
-  row maximum over `half`, not over `dep`**, while still writing codes only for its K window. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  row maximum over `half`, not over `dep`**, while still writing codes only for its K window.
+
+  **Wide form tried: 255.19 ms, still not bitwise, and the scan still does not reach the row max
+  (2026-12-08).** `loop_batch4` already implements the required form as `scan_depth` (documented as
+  "the row max is taken over the whole activation row ... so the scale is shared by every group"),
+  selected by `FFN_PACK_WIDE`, and the consumer side already builds the shared payload
+  (`payload_stride = pack.half`, `payload_offset = k_offset`). Setting `FFN_PACK_WIDE = True` gives
+  the fastest arm yet - **255.19 ms** (255.19 / 255.78 / 255.12), 47 ms under the target - but the
+  ids still differ (first token 220 vs 738). Reading the payloads back explains why: the pack's
+  scale for row 1 is **0.03764893**, i.e. `4.781414/127`, the `[0, 4096)` window maximum, while the
+  graph's is `7.670399/127 = 0.06039684`, the full-row maximum. So even with `scan_depth = half`
+  selected, the maximum the kernel computes still comes from the first 4096 columns - which is the
+  same anomaly as the earlier 8.717449, now in the other direction. The full-row scan is selected
+  but not effective, and that is the remaining defect.
+
+  Speed is no longer the problem: the wide form already lands at 255 ms with a bitwise gate plane
+  and a bitwise dequantise. The remaining work is confined to the pack's max scan. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
