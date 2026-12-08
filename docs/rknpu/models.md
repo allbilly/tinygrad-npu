@@ -299,7 +299,23 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   variant never reads; everything that reaches the GEMM - `k`, `k_offset`, `payload_stride`, the
   512-byte header, `m`, `m_rows`, and the lhs (`payload + header`) - is identical. All these plans
   also share one pooled payload, as measured earlier. So the consumer geometry is not the fault
-  either, and the pack line now has no untested mechanism left in this checkout. The remaining candidate is the plan's geometry when `pack` is present - it is built
+  either.
+
+  **Profiler diff: the schedule is exactly right (2026-12-08).** One prefill per arm through
+  `bench_prof.py` (thread_split installed, `replay_c` absent) with `VIZ=1`, aggregated by kernel:
+
+  | arm | kernels | `rockchip_swiglu2_128_8960` |
+  | --- | ---: | --- |
+  | pack layer 0 (`PACK_UPTO=1`) | 455 | **26 calls, 37.27 ms** |
+  | pack off (`PACK_UPTO=0`) | 455 | **27 calls, 38.17 ms** |
+
+  The only difference is exactly the one gated activation the pack replaces; every gate/up, down,
+  attention, norm and rope kernel is present with the same count, and the two `*_1_*` decode-shape
+  entries differ only in list order. So the pack integrates as designed at the schedule level, and
+  the remaining divergence is a value difference that neither the plan geometry nor the kernel
+  schedule explains. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
+  call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
   FFN input's width, while the graph path builds the same plan from the down's activation. That
   difference is the last thing between a bitwise pack and a wrong model.
