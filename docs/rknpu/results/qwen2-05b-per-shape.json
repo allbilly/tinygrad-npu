@@ -1,0 +1,402 @@
+{
+ "tree": "qwen2-05b Q8_0, 128 prompt, 1 token, 1 GHz pinned, MAX_CALLS_PER_SEG=1",
+ "probe": ".audit/probe_task_counts.py",
+ "note": "CALL_TRACE submit/task counters; prefill prefix cut at the first decode qkv",
+ "quantities_note": "submits and tasks are driver counters, not inferred; down is two K chunks",
+ "total": {
+  "calls": 370,
+  "submits": 120,
+  "tasks": 450,
+  "device_ms": 50.994
+ },
+ "per_name": {
+  "E": {
+   "calls": 25,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.040246028220281005
+  },
+  "E_14_128_32_2": {
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.7978109972318634
+  },
+  "E_224_4": {
+   "calls": 5,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.038209022022783756
+  },
+  "E_28672_4": {
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.3072349975118414
+  },
+  "E_2_128_32_2_2": {
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.5763280059909448
+  },
+  "E_32_224_4_4": {
+   "calls": 47,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.7913949850481004
+  },
+  "r_128_224_4": {
+   "calls": 48,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.4405239489860833
+  },
+  "r_224_4": {
+   "calls": 2,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.0049579975893720984
+  },
+  "rockchip_attn_128_512": {
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 17.102531011914834
+  },
+  "rockchip_linear_128_1152_896": {
+   "calls": 24,
+   "submits": 24,
+   "tasks": 72,
+   "device_ms": 3.7866590000000286,
+   "wall_ms": 6.351253017783165
+  },
+  "rockchip_linear_128_896_768": {
+   "calls": 23,
+   "submits": 23,
+   "tasks": 69,
+   "device_ms": 3.02804399999998,
+   "wall_ms": 5.3613489581039175
+  },
+  "rockchip_linear_128_896_896": {
+   "calls": 24,
+   "submits": 24,
+   "tasks": 72,
+   "device_ms": 3.3672509999999534,
+   "wall_ms": 5.461968990857713
+  },
+  "rockchip_linear_128_9728_896": {
+   "calls": 23,
+   "submits": 23,
+   "tasks": 69,
+   "device_ms": 21.59851500000002,
+   "wall_ms": 37.02135999628808
+  },
+  "rockchip_linear_1_151936_896": {
+   "calls": 1,
+   "submits": 1,
+   "tasks": 21,
+   "device_ms": 4.393318000000008,
+   "wall_ms": 4.424234008183703
+  },
+  "rockchip_linear_1_896_4096": {
+   "calls": 1,
+   "submits": 1,
+   "tasks": 6,
+   "device_ms": 0.17878899999999476,
+   "wall_ms": 0.19220600370317698
+  },
+  "rockchip_linear_1_9728_896": {
+   "calls": 1,
+   "submits": 1,
+   "tasks": 3,
+   "device_ms": 0.30128799999999956,
+   "wall_ms": 0.3152879944536835
+  },
+  "rockchip_linear_64_896_4096": {
+   "calls": 23,
+   "submits": 23,
+   "tasks": 138,
+   "device_ms": 14.340191000000019,
+   "wall_ms": 19.951493974076584
+  },
+  "rockchip_logits_argmax_7_151936": {
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.13328999921213835
+  },
+  "rockchip_q8_embed_128_896_p": {
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.04170800093561411
+  },
+  "rockchip_q8_embed_1_896": {
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.012250005966052413
+  },
+  "rockchip_swiglu_128_4864": {
+   "calls": 23,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 16.83157403022051
+  },
+  "rockchip_swiglu_1_4864": {
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.008458009688183665
+  }
+ },
+ "shapes": [
+  {
+   "shape": "gate/up 9728x896",
+   "names": [
+    "rockchip_linear_128_9728_896"
+   ],
+   "calls": 23,
+   "submits": 23,
+   "tasks": 69,
+   "device_ms": 21.59851500000002,
+   "wall_ms": 37.02135999628808
+  },
+  {
+   "shape": "down 896x4864",
+   "names": [
+    "rockchip_linear_64_896_4096",
+    "rockchip_linear_128_896_768"
+   ],
+   "calls": 46,
+   "submits": 46,
+   "tasks": 207,
+   "device_ms": 17.368235,
+   "wall_ms": 25.3128429321805
+  },
+  {
+   "shape": "qkv 1152x896",
+   "names": [
+    "rockchip_linear_128_1152_896"
+   ],
+   "calls": 24,
+   "submits": 24,
+   "tasks": 72,
+   "device_ms": 3.7866590000000286,
+   "wall_ms": 6.351253017783165
+  },
+  {
+   "shape": "o 896x896",
+   "names": [
+    "rockchip_linear_128_896_896"
+   ],
+   "calls": 24,
+   "submits": 24,
+   "tasks": 72,
+   "device_ms": 3.3672509999999534,
+   "wall_ms": 5.461968990857713
+  },
+  {
+   "shape": "head 151936x896",
+   "names": [
+    "rockchip_linear_1_151936_896"
+   ],
+   "calls": 1,
+   "submits": 1,
+   "tasks": 21,
+   "device_ms": 4.393318000000008,
+   "wall_ms": 4.424234008183703
+  },
+  {
+   "shape": "E",
+   "names": [
+    "E"
+   ],
+   "calls": 25,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.040246028220281005
+  },
+  {
+   "shape": "E_14_128_32_2",
+   "names": [
+    "E_14_128_32_2"
+   ],
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.7978109972318634
+  },
+  {
+   "shape": "E_224_4",
+   "names": [
+    "E_224_4"
+   ],
+   "calls": 5,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.038209022022783756
+  },
+  {
+   "shape": "E_28672_4",
+   "names": [
+    "E_28672_4"
+   ],
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.3072349975118414
+  },
+  {
+   "shape": "E_2_128_32_2_2",
+   "names": [
+    "E_2_128_32_2_2"
+   ],
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.5763280059909448
+  },
+  {
+   "shape": "E_32_224_4_4",
+   "names": [
+    "E_32_224_4_4"
+   ],
+   "calls": 47,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.7913949850481004
+  },
+  {
+   "shape": "r_128_224_4",
+   "names": [
+    "r_128_224_4"
+   ],
+   "calls": 48,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 1.4405239489860833
+  },
+  {
+   "shape": "r_224_4",
+   "names": [
+    "r_224_4"
+   ],
+   "calls": 2,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.0049579975893720984
+  },
+  {
+   "shape": "rockchip_attn_128_512",
+   "names": [
+    "rockchip_attn_128_512"
+   ],
+   "calls": 24,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 17.102531011914834
+  },
+  {
+   "shape": "rockchip_linear_1_896_4096",
+   "names": [
+    "rockchip_linear_1_896_4096"
+   ],
+   "calls": 1,
+   "submits": 1,
+   "tasks": 6,
+   "device_ms": 0.17878899999999476,
+   "wall_ms": 0.19220600370317698
+  },
+  {
+   "shape": "rockchip_linear_1_9728_896",
+   "names": [
+    "rockchip_linear_1_9728_896"
+   ],
+   "calls": 1,
+   "submits": 1,
+   "tasks": 3,
+   "device_ms": 0.30128799999999956,
+   "wall_ms": 0.3152879944536835
+  },
+  {
+   "shape": "rockchip_logits_argmax_7_151936",
+   "names": [
+    "rockchip_logits_argmax_7_151936"
+   ],
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.13328999921213835
+  },
+  {
+   "shape": "rockchip_q8_embed_128_896_p",
+   "names": [
+    "rockchip_q8_embed_128_896_p"
+   ],
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.04170800093561411
+  },
+  {
+   "shape": "rockchip_q8_embed_1_896",
+   "names": [
+    "rockchip_q8_embed_1_896"
+   ],
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.012250005966052413
+  },
+  {
+   "shape": "rockchip_swiglu_128_4864",
+   "names": [
+    "rockchip_swiglu_128_4864"
+   ],
+   "calls": 23,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 16.83157403022051
+  },
+  {
+   "shape": "rockchip_swiglu_1_4864",
+   "names": [
+    "rockchip_swiglu_1_4864"
+   ],
+   "calls": 1,
+   "submits": 0,
+   "tasks": 0,
+   "device_ms": 0.0,
+   "wall_ms": 0.008458009688183665
+  }
+ ]
+}
