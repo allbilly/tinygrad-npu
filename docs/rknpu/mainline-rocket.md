@@ -903,7 +903,15 @@ at start/end and measure device 50.1 ms on the same register program. Measure th
 during a job before drawing a clock conclusion. The controlled test is to keep the three NPU
 devices runtime-resumed (`power/control=on`) across the cool-to gap, or otherwise hold the
 clock/voltage vote, then re-run the same protocol; that separates the resume penalty from the
-true 1 GHz row.
+true 1 GHz row. Sample the actual SCMI clock during the run with:
+
+```bash
+sudo sh -c 'while :; do grep scmi_clk_npu /sys/kernel/debug/clk/clk_summary; sleep 0.1; done' \
+  > /tmp/npu_clk.log &
+```
+
+At idle on 2026-12-08 it read `scmi_clk_npu ... 200000000` while the module parameter said
+600 MHz: the parameter is the resume target, not the running rate.
 
 **Parity was reached on the cmac25 vendor stack (reported 2026-12-08).** A separate source tree
 (HEAD `81a9ded0f`, not this checkout and not on `origin`) measured qwen2-0.5B at 1 GHz / 120
