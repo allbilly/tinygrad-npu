@@ -220,6 +220,19 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   diverges. The remaining instrument is a dump inside the down's C function (`params[11]`/`[12]`),
   which is the one place not subject to pooling or capture ordering.
 
+  **In-call snapshot: the pack is bitwise, and the part width is 1504 (2026-12-08).** The down
+  plan's C now copies, on its first pack call and behind `params[11]`/`stats[15]`: eight scalars,
+  both int32 planes, the row scales, the weight scales, and the codes and scales it wrote. Rebuilding
+  the reference from that snapshot gives **codes equal, 0 of 524288 differing, scales bit-identical** -
+  but only once the part width is taken from the dump. It is **1504**, not 1536: `ceil(8960/6) = 1494`
+  rounded up to 32. Every earlier mismatch, including the two "invalid A/B" conclusions, came from
+  the harness assuming 1536. With the correct width the pack's first call (layer 0, K tile 0) is
+  exactly the reference.
+
+  The model still diverges, so what remains is downstream of a proven-correct first call: the other
+  two K tiles, or the down's consumption of the codes. The next snapshot is the same dump taken per
+  call (indexed, all three tiles) rather than first-call-only.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
