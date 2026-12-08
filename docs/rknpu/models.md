@@ -57,6 +57,60 @@ this board is the abandoned vendor `rknpu` port, not these model files.
 Running them on the NPU uses the stock mainline `rocket` driver and tinygrad (the same path as the
 Qwen2 runs), not the vendor driver. No NPU submit is made without explicit instruction.
 
+## Measured rows for the local six (2026-12-08, mainline rocket, 600 MHz)
+
+Host protocol of `run57`: policies 0/4/6 `performance`, cpuidle state1 off on CPU0–7, the three
+NPU domains runtime-resumed, the calling thread pinned to CPU7, and `sync; drop_caches` before each
+model. The five rows below used `--prompt 128 --gen 63 --context 512 --warmups 2 --runs 3
+--cool-to 58`; Qwen2-0.5B used the parity protocol (`--warmups 6 --cool-to 55`), so its row is not
+directly comparable to the others on thermal state.
+
+| model         | TTFT trials (ms)         | median | decode median | `final3` row (ms / tok/s) | ids | problems |
+| ------------- | ------------------------ | -----: | ------------: | ------------------------: | --: | -------- |
+| qwen2-05b     | 109.77 / 109.98 / 109.77 | 109.77 | 50.8704       | 113.37 / 49.2111          |  63 | `[]`     |
+| qwen25-15b    | 302.57 / 302.67 / 302.73 | 302.67 | 18.192        | 283.86 / 18.0346          |  63 | `[]`     |
+| qwen3-06b     | 155.58 / 155.89 / 155.29 | 155.58 | 41.722        | 153.83 / 40.9958          |  63 | `[]`     |
+| qwen35-08b    | 330.19 / 329.71 / 329.95 | 329.95 | 32.282        | 331.19 / 31.5233          |  63 | `[]`     |
+| qwen35-2b     | 431.20 / 431.06 / 430.80 | 431.06 | 14.770        | 449.04 / 14.7561          |  63 | `[]`     |
+| tinyllama     | 182.97 / 182.23 / 184.26 | 182.97 | 25.681        | 199.38 / 27.3184          |  63 | `[]`     |
+
+All measured starts were 57.3 °C except Qwen2-0.5B at 54.5 °C. Every row finished with the full 63
+decode ids and `problems=[]`; reports in `results/qwen-local6/<slug>/`.
+
+The `final3` column is this tree's earlier gate row, taken from a different tree state and a
+different thermal protocol (starts 59.2–65.6 °C), so the deltas are context, not a paired gate.
+Against that column: Qwen2-0.5B **-3.18 %**, Qwen3.5-2B **-4.00 %**, TinyLlama **-8.51 %**,
+Qwen3.5-0.8B **-0.37 %**, Qwen3-0.6B **+1.14 %**, Qwen2.5-1.5B **+7.38 %** on TTFT; every decode
+column is within **-0.82 % .. +2.41 %**.
+
+Two rows were re-run at the gate's own thermal protocol (`--warmups 1 --cool-to 66`, starts
+59.2–62.8 °C) to separate protocol from code:
+
+| model      | TTFT trials (ms)              | median | decode trials (tok/s)      | decode median | `final3` (ms / tok/s) |
+| ---------- | ----------------------------- | -----: | -------------------------- | ------------: | --------------------: |
+| qwen25-15b | 2569.46 / 304.80 / 304.55     | 304.80 | 18.158 / 18.147 / 18.173   | 18.158        | 283.86 / 18.0346      |
+| tinyllama  | 1765.96 / 182.37 / 182.41     | 182.41 | 26.939 / 27.097 / 27.095   | 27.095        | 199.38 / 27.3184      |
+
+The first trial in each of those runs carries 1.8–2.6 s of setup (`--warmups 1` is not enough to
+absorb it), so their medians rest on trials 2–3; both medians agree with the run57-protocol run.
+
+- **TinyLlama is on par**: decode **27.095 vs 27.3184 (-0.82 %)** and TTFT 8.5 % faster. The
+  25.681 in the table above was one slow first trial, not the row.
+- **Qwen2.5-1.5B is the one row that is not on par**: TTFT **304.80 vs 283.86 (+7.38 %)**,
+  reproduced under both protocols with trials agreeing to 0.25 ms, decode on par (+0.68 %). It is
+  also slower than `clean2`'s 295.90 in the same gate table, so it is a regression against both
+  arms and not a protocol artifact. Cause unknown; the host-kernel commits are bitwise and faster,
+  and the other five rows do not show it. Next test is a 1 GHz A/B (the 1 GHz rows were all taken
+  under the old `ondemand` harness, so that closed conclusion is due a re-check).
+- **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
+  delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
+
+The 63 ids are also a cross-state regression check: Qwen3-0.6B, Qwen3.5-0.8B and TinyLlama have
+earlier reports from a 675–1190 ms state, and all three produce the same 63 ids here. Qwen2.5-1.5B
+and Qwen3.5-2B have no earlier local report, so for them the evidence is `problems=[]`, stable
+trials and plausible decode only.
+
+
 ## Running
 
 ```bash
