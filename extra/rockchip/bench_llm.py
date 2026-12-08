@@ -272,6 +272,14 @@ def main(*, replay_installed: bool = False) -> int:
           if sparse_blocks: print(f"sparse gelu: {sparse_blocks} blocks", flush=True)
         except ImportError:
           pass
+        # Gemma3n prefill: fuse the per-layer side chain (rms, scale, add) into one host kernel.
+        try:
+          from kernels.cpu import side_chain_native as _side_chain
+          if hasattr(model, 'per_layer_token_embd') and hasattr(model, 'per_layer_proj_norm'):
+            model.cpu_side_chain = _side_chain.chain
+            print("side chain: on", flush=True)
+        except ImportError:
+          pass
         npu_bytes = packed_weight_bytes(model)
     else:
         from tinygrad.nn.state import get_parameters

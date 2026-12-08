@@ -144,6 +144,15 @@ class Gemma3nTransformer(Gemma4Transformer):
   def _side_inputs(self,x:Tensor,ids:Tensor|None) -> Tensor|None:
     # Per-layer token ids can be -1 (no embedding) or >= the side vocabulary; both map to row 0.
     if ids is not None:ids = ((ids>=0)&(ids<self.side_vocab)).where(ids,0)
+    # Prefill: one host kernel for the rms+scale+add chain over the per-layer stream. Returns None
+    # outside the supported geometry, so decode and small batches keep the graph path.
+    hook = getattr(self,'cpu_side_chain',None)
+    if hook is not None and ids is not None and resolve(x.shape[1] != 1):
+      shape = (*x.shape[:-1],self.config.num_blocks,self.side_dim)
+      ident = self.per_layer_token_embd(ids).reshape(shape)
+      proj = self.per_layer_model_proj(x).reshape(shape)
+      out = hook(proj,ident,self.per_layer_proj_norm.weight,self.config.dim,self.config.norm_eps)
+      if out is not None: return out
     return super()._side_inputs(x,ids)
 
   @staticmethod
