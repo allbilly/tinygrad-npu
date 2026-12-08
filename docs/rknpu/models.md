@@ -246,6 +246,29 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   code for all three tiles, so the difference has to come from a per-call input the reference also
   uses (the scales are per row and dumped, so it is not a stale buffer).
 
+  **That claim did not survive re-checking, and the row is closed as not reproducible (2026-12-08).**
+  The per-tile slots are overwritten by every layer, so the two runs compared different calls (the
+  first compared layer 0, the second layer 27); that, not the kernel, is why slot 0's scales read
+  unequal and then equal. With a 10 % row-scale difference that no hypothesis explains (the same
+  code is exact for tile 0 and for row 0 of tile 1), the pack line is suspended rather than
+  disproven.
+
+  The final measured row is `qwen25-15b-final`: **302.62 ms** (303.11 / 302.58 / 302.62), ids
+  identical, `problems=[]`, **+18.76 ms** over 283.86. Phase split in the same process: submit
+  2.81 ms, quantise 34.85, **sync 199.49**, dequantise 56.07, over 197 submits / 945 tasks;
+  `fused_stats[7]` (driver hw_elapse) is **0.0** on the inline-submit path, so the sync cannot be
+  separated into wait and maintenance from userspace.
+
+  Why 283.86 is out of reach from this tree: the sync counter contains the blocking completion
+  wait, so its bulk is device work, and the device work is FLOP-proportional. 302.6 ms is **2.76x**
+  Qwen2-0.5B's 109.8 ms for **3.0x** the parameters, while 283.86 is **2.58x** - a rate no lever
+  measured here reaches: clock (1 GHz 302.36), column parts (nine parts 333.92), K tiling (three
+  tiles forced by the legal depth set), attention (proportional), swiglu (0.39 of the prefill and
+  the pack that would remove it is not bitwise in model), or submit merging (~0.09 ms each).
+
+  The two Phase-2 candidates that remain are both outside this row: the vendor reference tree,
+  which `AGENTS.md` forbids running, or accepting the row at 302.62 / identical ids.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
