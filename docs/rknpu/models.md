@@ -279,9 +279,18 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   is consistent with every earlier observation: every code-level check passed, every full-model run
   diverged.
 
-  The next experiment is therefore on the consumer: build the down plan with and without `pack` for
-  one layer and compare the plan's `payload.addr`, `payload_offset`, `header` and the lhs the task
-  chain encodes, plus whether `skip_qz` is honoured. None of that needs the pack to change.
+  The consumer was then inspected: the pack plan's emitted source contains the pack loop and the
+  `params[9]` gate, and `qz_row`/`qz_row_pack` appear only as the always-emitted helpers. The pack
+  body replaces the quantise body (`qz_body` is built at line 1068 and overwritten by the pack
+  branch at 1316), so a "double quantise overwrites the pack" mechanism is not supported either.
+  Passing `skip_qz=True` would disable the pack rather than fix anything.
+
+  So the current state is precise and unresolved: the pack is bitwise for the first call (codes and
+  scales), one packed layer still changes the decode token, and the emitted source shows the pack
+  is what runs. The remaining candidate is the plan's geometry when `pack` is present - it is built
+  with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
+  FFN input's width, while the graph path builds the same plan from the down's activation. That
+  difference is the last thing between a bitwise pack and a wrong model.
 
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
