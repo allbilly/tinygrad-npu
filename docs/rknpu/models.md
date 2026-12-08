@@ -114,11 +114,27 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   | fused gate/up (17920 wide) | +28 | above the 12288 column budget (3 cores x 4096) |
   | down (k=8960) | +56 | 3 K tiles (4096 + 4096 + 768), 3 submits per layer |
 
-  At ~0.86 ms per submit the 56 extra down submits are ~22 ms, which is the gap. The gate/up split
-  cannot be removed (17920 > 12288 even at four cores), so the only structural lever is a
-  three-plane K merge for the down. `K_TILE` cannot simply be raised: 4480 is refused by the
+  The submit count is not the gap after all. `run45` vs `run50` priced a submit at **~0.09 ms**
+  (23 extra submits = +2.0 ms with the device work unchanged), because 0.86 ms is the average of
+  `sync`, which contains the completion wait - device time that merging cannot remove. Collapsing
+  all 56 extra down submits is therefore **~5 ms**, not 22. The gate/up split cannot be removed at
+  all (17920 > 12288 even at four cores). `K_TILE` cannot simply be raised: 4480 is refused by the
   recipe (`Unsupported Rockchip INT8 matmul geometry (64, 512, 4480)`), and nine column parts on
   the gate/up measured 333.92 ms with 1092 tasks, both worse.
+
+  **Nothing left in this model is anomalous.** Measured ablations and normalisations:
+
+  | component | Qwen2.5-1.5B | Qwen2-0.5B | per-FLOP verdict |
+  | --- | ---: | ---: | --- |
+  | prefill attention | 25.0 ms | 16.0 ms | proportional: 0.58 vs 0.75 us per head per dim |
+  | sync (device + submit) | 168.7 ms | 56.5 ms | 2.98x for 2.9x the MACs |
+  | quantise | 14.6 ms | 5.7 ms | 2.6x for 2.2x the output elements |
+  | dequantise | 33.1 ms | 14.0 ms | 2.4x for 2.0x |
+
+  Qwen2.5-1.5B at 302.7 ms is 2.76x Qwen2-0.5B's 109.8 for 3.0x the parameters, i.e. already
+  better than FLOP-proportional. The documented `final3` row at 283.86 is 2.58x, which no lever
+  measured here reaches; it most likely came from a different tree state, and the reference tree
+  cannot be run to check (read-only archive).
 
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
