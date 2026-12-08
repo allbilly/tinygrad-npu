@@ -875,8 +875,9 @@ is not a warm-up transient: the 1 GHz clock/OPP/CPU path is unstable on this boa
 submit times were 12.0/10.2/1.3 ms, and r43's single 114.91 was a transient-settled outlier, not a
 mode. **1 GHz is closed.** The stable row remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs
 final3 113.37 the gap is ~4.27 ms, split roughly 2.5 ms device and 1.7 ms host by the r43/600
-decomposition. The only remaining safe lever is host-side work at 600 MHz; the device side beyond
-that is the vendor driver, which is unsafe/unaudited and crashed this board.
+decomposition. The host is not the gap (it is already ~1.7 ms better than `final3`'s); the
+remaining safe lever is device fill/tiling at 600 MHz, starting with gate/up, which is 4.2 of the
+6.4 ms. The vendor driver remains unsafe/unaudited and crashed this board.
 
 **Parity was reached on the cmac25 vendor stack (reported 2026-12-08).** A separate source tree
 (HEAD `81a9ded0f`, not this checkout and not on `origin`) measured qwen2-0.5B at 1 GHz / 120
