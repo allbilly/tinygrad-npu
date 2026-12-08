@@ -188,17 +188,23 @@ def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) 
   # (`out_dma + offset*m*4`) for a (n/4, m, 4) part of `width*m` int32, which is `offset*m` int32 -
   # `check_sdk_body.py` reads it exactly that way. A `*4` here (and in the dequantise, M522) makes
   # every column past the first part read past the plane buffer.
-  if blocked and separate and pw % 4 == 0:
-    # Each SDK part starts on a four-column boundary, so blocked column groups are contiguous.
-    offset = f"(long)(col / 4) * {rows} * 4 + (long)row * 4 + (col % 4)"
+  #
+  # A row-major part is a contiguous block of `rows * part_width`, so the row stride inside it is
+  # that part's own width: 8960 is `PREFILL_WIDE_PARTS = 6` parts, five 1504-wide and a 1440-wide
+  # tail at column 7520, and `row*pw` read row r of the tail 64 columns late.
+  if blocked:
+    body = (f"return base + (long)(col / {pw}) * {pw} * {rows} + "
+            f"(long)((col % {pw}) / 4) * {rows} * 4 + (long)row * 4 + (col % 4);")
   else:
-    inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
-             if blocked else f"(long)row * {pw} + (col % {pw})")
-    offset = f"(long)(col / {pw}) * {pw} * {rows} + {inner}"
+    # The last part can have a shorter row stride. Its first column is still part * pw.
+    width = half if separate else 2 * half
+    body = (f"const int start = col / {pw} * {pw};\n"
+            f"  const int stride = start + {pw} <= {width} ? {pw} : {width} - start;\n"
+            f"  return base + (long)start * {rows} + (long)row * stride + (col - start);")
   ucol = 0 if separate else half
   return f"""
 static inline const int *pk_plane(const int *base, int row, int col) {{
-  return base + {offset};
+  {body}
 }}
 #define PK_G(col) pk_dq4(pk_plane(gate, row, (col)), ga, gw + (col))
 #define PK_U(col) pk_dq4(pk_plane(up, row, (col) + {ucol}), ua, uw + (col) + {ucol})
