@@ -13,7 +13,8 @@ This checkout is the only worktree on main. Do not create extra worktrees or
 experiment subfolders; new code lives under `extra/rockchip/`.
 
 The reference archives are **read-only**: read them for evidence and design.
-Never write to them, never run their runners, never import their trees.
+Never write to them, never import their code into this tree, and never patch
+their runner. Running their runner as-is is allowed for reproduction.
 Results and logs belong in this checkout, under `docs/rknpu/results/`.
 
 ### Running
@@ -53,6 +54,10 @@ Results and logs belong in this checkout, under `docs/rknpu/results/`.
 - Report every trial and the median. The reference tree saw a 6-15x TTFT
   spread from trial order; in this tree the CPU trials were within 6%. Never
   pick a trial post hoc without a pre-registered stabilization rule.
+- **While a sweep is running, incoming requests are queued as todos.** Reply
+  status-only; no greps, file scans or Python until the sweep completes.
+  `cmac26` failed eight rows on host contention from archive reads during the
+  sweep; the gate is only valid on an idle machine.
 - `extra/rockchip/bench_llm.py` implements this and writes `report.json`.
 - revalidate timing with a 52 to 55 oC cold start, depends on idle room temperature
 
