@@ -29,7 +29,10 @@ def pin_big_cores() -> str | None:
     if len(chosen) < 2: return f"only {sorted(available)} available"
     os.sched_setaffinity(0, chosen)
     for task in pathlib.Path("/proc/self/task").iterdir():
-      try: os.sched_setaffinity(int(task.name), chosen)
+      try:
+        tid = int(task.name)
+        # Preserve narrower assignments inside the cluster, including the CPU pool's pinned helpers.
+        os.sched_setaffinity(tid, os.sched_getaffinity(tid).intersection(chosen) or chosen)
       except (OSError, ValueError): pass   # thread exited between listdir and the call
     return None
   except (AttributeError, OSError) as e:
