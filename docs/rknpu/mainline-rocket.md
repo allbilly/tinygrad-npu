@@ -859,6 +859,25 @@ background to `~/models` by `extra/rockchip/download_models.py`; this board has 
 against roughly 25 GiB of Q8_0 files, so the script is size-aware, downloads smallest-first, and
 skips what does not fit. See [models.md](models.md). No NPU submit is involved.
 
+**Controlled 1 GHz re-test (r44): the 114.91 was not reproducible, and 1 GHz is closed.** Six
+warm-ups, three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three cores read
+back 1000000000 Hz):
+
+| r44, 1 GHz | TTFT ms | decode tok/s | start temp |
+| ---------- | ------: | -----------: | ---------: |
+| trial 1 | 152.05 | 47.52 | 49.9 C |
+| trial 2 | 149.43 | 47.14 | 48.1 C |
+| trial 3 | 140.96 | 34.77 | 53.6 C |
+| median | 149.43 | 47.14 | - |
+
+Ids are identical and `problems=[]`. The first trial started at 49.9 C and was still 152 ms, so this
+is not a warm-up transient: the 1 GHz clock/OPP/CPU path is unstable on this board, the prefill
+submit times were 12.0/10.2/1.3 ms, and r43's single 114.91 was a transient-settled outlier, not a
+mode. **1 GHz is closed.** The stable row remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs
+final3 113.37 the gap is ~4.27 ms, split roughly 2.5 ms device and 1.7 ms host by the r43/600
+decomposition. The only remaining safe lever is host-side work at 600 MHz; the device side beyond
+that is the vendor driver, which is unsafe/unaudited and crashed this board.
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
