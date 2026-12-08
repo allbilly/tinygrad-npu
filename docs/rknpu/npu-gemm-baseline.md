@@ -32,27 +32,9 @@ the table, is one of them.
 
 ## Models
 
-Order is the HuggingFace download ranking from the reference tree, PASS rows
-only. RKLLM columns are the published reference rates.
-
-|   # | model          | arch      | checkpoint                                                 | RKLLM prefill | RKLLM decode |
-| --: | -------------- | --------- | ---------------------------------------------------------- | ------------: | -----------: |
-|   1 | Qwen3.5 4B     | qwen35    | `checkpoints/Qwen3.5-4B/Qwen3.5-4B-Q8_0.gguf`              |         61.87 |         6.22 |
-|   2 | Qwen2.5 1.5B   | qwen2     | `qwen2.5-1.5b-instruct-q8_0.gguf`                          |        338.35 |        16.69 |
-|   3 | Qwen3.5 2B     | qwen35    | `checkpoints/Qwen3.5-2B/Qwen3.5-2B-Q8_0.gguf`              |        164.75 |        13.59 |
-|   4 | Qwen3.5 0.8B   | qwen35    | `checkpoints/Qwen3.5-0.8B/Qwen3.5-0.8B-Q8_0.gguf`          |        217.78 |        27.05 |
-|   5 | Qwen3-VL 2B    | qwen3vl   | `checkpoints/Qwen3-VL-2B/Qwen3VL-2B-Instruct-Q8_0.gguf`    |        333.66 |        14.98 |
-|   6 | Qwen3 0.6B     | qwen3     | `checkpoints/Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf`              |        642.93 |        32.91 |
-|   7 | Gemma2 2B      | gemma2    | `checkpoints/Gemma2-2B/gemma-2-2b-it-Q8_0.gguf`            |        213.90 |        10.37 |
-|   8 | TinyLLAMA 1.1B | llama     | `tinyllama-1.1b-chat-v1.0.Q8_0.gguf`                       |        524.74 |        24.43 |
-|   9 | TeleChat2 3B   | telechat2 | `checkpoints/TeleChat2-3B/TeleChat2-3B-f16.gguf`           |        206.96 |        10.18 |
-|  10 | Qwen2 0.5B     | qwen2     | `Qwen2-0.5B-Instruct-Q8_0.gguf`                            |        877.31 |        41.58 |
-|  11 | MiniCPM4 0.5B  | minicpm   | `checkpoints/MiniCPM4-0.5B/MiniCPM4-0.5B.Q8_0.gguf`        |        946.12 |        45.34 |
-|  12 | InternLM2 1.8B | internlm2 | `checkpoints/InternLM2-1.8B/internlm2-chat-1_8b.Q8_0.gguf` |        336.72 |        15.45 |
-
-Checkpoint root for this historical table: a model root containing `checkpoints/`.
-The current gate takes `CK=<downloads-root>` and uses the tinygrad download cache; see
-`README.md`, "Model files".
+The 12 `final3` checkpoints are the download-cache files listed in `README.md`, "Model files"; the
+old `checkpoints/` root is historical. The RKLLM columns in the results table are the published
+reference rates.
 
 ## Results
 
@@ -193,8 +175,8 @@ kernel work.
 ### Qwen3.5 prefill is gated by the CPU SSM scan, not by the linears
 
 > This section is historical. The current tree enables `GDN_SCAN` and `GDN_SCAN_SIMD` and runs
-> the scan as a kernel; the same rows now measure 457.5 / 333.4 ms TTFT. The ~2 tok/s numbers
-> below are from the pre-scan baseline and are not current.
+> the scan as a kernel; the two rows now measure 429.41 / 328.18 ms TTFT on the mainline tree
+> (`models.md`). The ~2 tok/s numbers below are from the pre-scan baseline and are not current.
 
 Both Qwen3.5 rows land at ~2 tok/s prefill regardless of size, while the
 same-size-class Qwen2.5 1.5B reaches 20.66 tok/s:

@@ -1,13 +1,8 @@
 # The minimal branch: 44 files, twelve rows
 
-> Historical: this records the `clean2` gate on the 44-file branch. The current branch and its
-> final twelve-row gate are in `style-cleanup.md`. The `clean2` rows here remain the performance
-> reference for every later comparison.
-
-> This records the `clean2` gate, which ran with `librkpool.so`. That shared library has since been
-> replaced by an in-process pool with no `.so`, no `dlopen`, and explicit state; see
-> `pool-nativo.md` for the mechanism and the pool5/pool6 gates. `clean2` remains the performance
-> reference, not the current implementation.
+> Historical: the `clean2` gate on the 44-file branch. It ran with `librkpool.so`, since replaced
+> by the in-process pool (`pool-nativo.md`); the 12-row gate is in `style-cleanup.md` and the current
+> six rows are in `../models.md`. The `clean2` rows remain the performance reference.
 
 `rkllm-clean` is branched from local `master` (`3eaa9e716`) and carries only what
 `extra/rockchip/pinned_12_regress.sh` loads. The experiment probes, the one-off A/B

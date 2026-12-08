@@ -4,9 +4,10 @@ Status: the pool, both NPU expert helpers and the ARM cache helpers are compiled
 programs. `extra/rockchip/rkpool.c`, `tinygrad/llm/kernels/rockchip_idle.{c,py}` and every
 `clang -shared` call on those paths are gone. Replay, the calibration probe and both host gates also run without building a shared library.
 
-## Current branch: rkllm-clean2
+## Baseline branch: rkllm-clean2 (vendor driver)
 
-`rkllm-clean2` is `origin/master` `e00991b5b` plus the backend port and the follow-ups:
+`rkllm-clean2` is `origin/master` `e00991b5b` plus the backend port and the follow-ups. It is the
+baseline branch, superseded by `rkllm-clean2-mainline` for the current rows:
 
 | Commit      | Change                                             |
 | ----------- | -------------------------------------------------- |

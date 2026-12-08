@@ -1,7 +1,8 @@
 # Model port provenance
 
 Who produced each of the nine newly supported models, from which reference tree, and where
-the result is verified.
+the result is verified. Paths are as of 2026-12-07; the reference and destination trees have
+since been folded into `/home/orangepi/tinygrad`.
 
 ## Source of the drafts
 
@@ -93,13 +94,12 @@ Those numbers are intermediate historical rows from the reference tree, not the 
 tok/s, Spark 9.10 versus 15.61). Cite `table.md` for the reference and treat the codex rows
 as history.
 
-## Measured parity: none yet
+## Parity status
 
-No NPU token rate or TTFT exists for any of the nine in this checkout. The parity screen
-(128 prompt / 64 generated / ctx 512) was cancelled by the board reboot during its first
-row, and the reboot cleared the clock pins, which blocks further NPU runs until a root
-`extra/rockchip/pin_clocks_rk3588.sh`. Until then the only comparable numbers are the
-reference rows in `~/oNPU/table.md`.
+The six local rows on the mainline rocket driver are in `../models.md`; the 12-model host baseline
+is `../npu-gemm-baseline.md`. The 2026-12-07 reboot note is history: the NPU has run continuously
+since, and the clock is now the `rocket_npu_clk_hz` module parameter. The reference rows in
+`~/oNPU/table.md` remain the vendor-side comparison.
 
 ## Coverage gaps
 

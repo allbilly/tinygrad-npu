@@ -2,8 +2,11 @@
 
 Counts are the HF API `downloads` field (last 30 days), read 2026-11-17.
 
-`native` = load + 4-token CPU forward in this checkout. Exact errors are in the
-reference archive's `analysis/upstream-support-20261117/results.jsonl`; the runner is its
+`native` is the upstream tree on 2026-11-17, *before* this checkout's ports: load + 4-token CPU
+forward then. A FAIL note is what was missing at that date, not current state; Gemma4, Phi3,
+DeepSeekOCR, Gemma3n, ChatGLM3, MiniCPM3, RWKV7 and Spark have since been ported (see
+`mainline-rocket.md`). Exact errors are in the reference archive's
+`analysis/upstream-support-20261117/results.jsonl`; the runner is its
 `scripts/bench/run_upstream_support_matrix.py`.
 
 FAIL notes give the root cause, the fix, and an estimated line count for load +
@@ -39,5 +42,6 @@ table is a selection, not a complete ranking. The counts were read from the HF A
 on 2026-11-17 and are not stored in `results.jsonl`, so they cannot be re-derived
 offline — treat them as a snapshot.
 
-The 12 PASS rows are covered in `npu-gemm-baseline.md`: 11 measured there and Qwen3.5 4B
-blocked on that tree. The current branch runs all 12; see `results/style-cleanup.md`.
+The 12 `final3` PASS checkpoints are covered in `npu-gemm-baseline.md`: 11 measured there and
+Qwen3.5 4B blocked on that tree. Six of the twelve are local and measured on mainline; see
+`models.md`.

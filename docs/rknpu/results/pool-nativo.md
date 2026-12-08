@@ -1,6 +1,6 @@
 # The dispatch pool without a shared library
 
-Status: P0 implemented on `rkllm-clean`. The pool is compiled, loaded, and linked like any other CPU
+Status: P0 implemented on `rkllm-clean2` (baseline branch; current is `rkllm-clean2-mainline`). The pool is compiled, loaded, and linked like any other CPU
 kernel. There is no `librkpool.so`, no `dlopen`, and no writable executable page. The C source lives
 in `thread_split.py` as `POOL_SOURCE`; `extra/rockchip/rkpool.c` no longer exists, and nothing else
 compiles or loads it. The load path is the shared `tinygrad/runtime/support/jit_program.py`, which
@@ -29,8 +29,10 @@ keeps the table address unconstrained: a direct `ADR` only reaches ±4 GiB, and 
 the table **6.6 GB** away from one of its kernel images (see below).
 
 
-| Kernel source | process-specific integer address | no address at all; cache key is process-independent |
-| Lifetimes | `.so` never freed | `rk_init` spawns, `rk_stop` joins; `uninstall()` clears `runtime_cache` |
+| aspect    | shared library                   | in-process pool                              |
+| --------- | -------------------------------- | -------------------------------------------- |
+| Address   | process-specific integer address | no address; cache key is process-independent |
+| Lifetimes | `.so` never freed                | `rk_init` spawns, `rk_stop` joins            |
 
 `elf_loader` now implements the two PIC data relocations clang emits for `extern` data:
 `R_AARCH64_ADR_GOT_PAGE` and `R_AARCH64_LD64_GOT_LO12_NC`. With no linker in the picture there is no
