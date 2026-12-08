@@ -313,7 +313,28 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   attention, norm and rope kernel is present with the same count, and the two `*_1_*` decode-shape
   entries differ only in list order. So the pack integrates as designed at the schedule level, and
   the remaining divergence is a value difference that neither the plan geometry nor the kernel
-  schedule explains. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  schedule explains.
+
+  **Same-x FFN A/B: everything matches except the codes (2026-12-08).** Block 0's whole FFN was run
+  twice in one process on the same realised `x` - baseline `ffn_gateup(split_at) -> gated2 ->
+  ffn_down`, pack `ffn_gateup_activation -> ffn_down(pack)` - and the intermediates read back from
+  the plans:
+
+  | quantity | result |
+  | --- | --- |
+  | gate plane (int32, 128 x 8960) | **bitwise identical**, max diff 0 |
+  | activation scales `gs` | **bitwise identical** |
+  | down payload codes | differ in 281959 of 524288, **row 0 equal, rows 1+ differ** |
+  | down payload scales | row 0 equal, rows 1+ differ |
+  | FFN output | row 0 bitwise, 195072 of 196608 elements garbage (max 1.5e8) |
+
+  So the GEMM inputs are identical and the corpus of the difference is the row-1-on failure in what
+  writes the payload. The pack's codes were earlier checked equal to an analytic reference built
+  from the same planes, which means it is the *baseline's* `gated2`-then-quantise that departs from
+  `max/127` of `silu(planes)` from row 1 on. The next probe is exactly that: compare
+  `gated2(g,u)` against `silu` of the dequantised planes element-wise, same harness, two lines - if
+  they differ, the baseline's activation (not the pack) is the odd one, and the pack can never be
+  bitwise against it. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
