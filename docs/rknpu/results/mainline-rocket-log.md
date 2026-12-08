@@ -149,7 +149,7 @@ for the previous job, which the fused wrapper does on every call.
 
 Remaining TTFT gap, and what it is not: prefill issues 97 submits / 519 tasks
 (the 120 / 450 figure is the cmac25 geometry; see
-[results/parity-2026-12-08-cmac25.md](results/parity-2026-12-08-cmac25.md)),
+[the parity record](parity-2026-12-08-cmac25.md)),
 and the stock path starts each extra task from its own completion IRQ, so the
 `086` task-chain mode looked like the cause. It was implemented
 (`TASK_NUMBER = task_count`, the PC follows each task's `PC_BASE_ADDRESS` link
@@ -781,12 +781,12 @@ obvious malicious behavior was seen in the scripts read (`apply-overlay.sh` back
 the DTB; `build-module.sh` copies/patches/builds; `install-dkms.sh` was not run), but that is not
 a security guarantee. The in-tree mainline `rocket` is the reviewed path and is what this board
 runs. Any retry needs a serial console, a full source review, and a backup boot. Static
-review: [vendor-rknpu-audit.md](vendor-rknpu-audit.md).
+review: [the vendor audit](../vendor-rknpu-audit.md).
 
 **12-row Q8_0 checkpoint set.** The reference gate's twelve Q8_0 models are being fetched in the
 background to `~/models` by `extra/rockchip/download_models.py`; this board has 9.3 GiB free
 against roughly 25 GiB of Q8_0 files, so the script is size-aware, downloads smallest-first, and
-skips what does not fit. See [models.md](models.md). No NPU submit is involved.
+skips what does not fit. See [models.md](../models.md). No NPU submit is involved.
 
 **Controlled 1 GHz re-test (run44): the 114.91 did not survive the cool-to protocol.** Six warm-ups,
 three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three cores read back
@@ -842,7 +842,7 @@ gate/up (21.29 vs 25.5 ms), one fifth in down (17.17 vs 18.5 ms), and 0.9 ms in 
 mainline host is already better than `final3`'s. Prefill is fill/tiling-bound, not clock-bound
 (400 MHz is worth 6.4 ms, 1.13x), so the mainline row at the stable 600 MHz configuration is
 still 117.64 ms unless the per-call fill/tiling matches the vendor's. Record with provenance:
-[results/parity-2026-12-08-cmac25.md](results/parity-2026-12-08-cmac25.md).
+[the parity record](parity-2026-12-08-cmac25.md).
 
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
