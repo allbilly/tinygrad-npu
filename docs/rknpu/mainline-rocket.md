@@ -229,7 +229,9 @@ it, so the userspace side is safe on the stock module. The inline path tracks no
 BOs and attaches no fences; it is valid only for a caller that already waited
 for the previous job, which the fused wrapper does on every call.
 
-Remaining TTFT gap, and what it is not: prefill issues 120 submits / 450 tasks,
+Remaining TTFT gap, and what it is not: prefill issues 97 submits / 519 tasks
+(the 120 / 450 figure is the cmac25 geometry; see
+[results/parity-2026-12-08-cmac25.md](results/parity-2026-12-08-cmac25.md)),
 and the stock path starts each extra task from its own completion IRQ, so the
 `086` task-chain mode looked like the cause. It was implemented
 (`TASK_NUMBER = task_count`, the PC follows each task's `PC_BASE_ADDRESS` link
