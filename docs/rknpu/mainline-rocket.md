@@ -878,6 +878,19 @@ final3 113.37 the gap is ~4.27 ms, split roughly 2.5 ms device and 1.7 ms host b
 decomposition. The only remaining safe lever is host-side work at 600 MHz; the device side beyond
 that is the vendor driver, which is unsafe/unaudited and crashed this board.
 
+**Parity was reached on the cmac25 vendor stack (reported 2026-12-08).** A separate source tree
+(HEAD `81a9ded0f`, not this checkout and not on `origin`) measured qwen2-0.5B at 1 GHz / 120
+prefill submits / 450 tasks at **TTFT 113.30 ms, decode 49.33 tok/s**, identical ids and
+`problems=[]`: 0.07 ms under `final3` and 0.12 tok/s above it, with the 12-row gate 12/12. The
+summed decomposition is device 50.1 + host 62.77 + outside 0.43 = 113.30. Against the mainline
+600 MHz row (56.5 + 61.1 + 0.04 = 117.64) the deficit is device **+6.4 ms**, offset by host
+**-1.7 ms** and outside **-0.4 ms**. The per-shape probe puts two thirds of the device gap in
+gate/up (21.29 vs 25.5 ms), one fifth in down (17.17 vs 18.5 ms), and 0.9 ms in qkv/o/head; the
+mainline host is already better than `final3`'s. Prefill is fill/tiling-bound, not clock-bound
+(400 MHz is worth 6.4 ms, 1.13x), so the mainline row at the stable 600 MHz configuration is
+still 117.64 ms unless the per-call fill/tiling matches the vendor's. Record with provenance:
+[results/parity-2026-12-08-cmac25.md](results/parity-2026-12-08-cmac25.md).
+
 **What the remaining TTFT is.** An IRQ-gap trace across a whole run gives, per
 core, p50 70 us and p99 1.24 ms between NPU completions, i.e. the prefill host
 work is spread over the submits, not stacked in one kernel. The warm-prefill
