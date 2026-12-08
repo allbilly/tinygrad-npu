@@ -57,38 +57,40 @@ this board is the abandoned vendor `rknpu` port, not these model files.
 Running them on the NPU uses the stock mainline `rocket` driver and tinygrad (the same path as the
 Qwen2 runs), not the vendor driver. No NPU submit is made without explicit instruction.
 
-## Measured rows for the local six (2026-12-08, mainline rocket, 600 MHz)
+## Measured rows for the local six (2026-12-08/09, mainline rocket, 600 MHz)
 
 Host protocol of `run57`: policies 0/4/6 `performance`, cpuidle state1 off on CPU0–7, the three
 NPU domains runtime-resumed, the calling thread pinned to CPU7, and `sync; drop_caches` before each
-model. The five rows below used `--prompt 128 --gen 63 --context 512 --warmups 2 --runs 3
---cool-to 58`; Qwen2-0.5B used the parity protocol (`--warmups 6 --cool-to 55`), so its row is not
-directly comparable to the others on thermal state.
+model. The rows used `--prompt 128 --gen 63 --context 512 --warmups 2 --runs 3 --cool-to 58`,
+except Qwen2-0.5B (`--warmups 6 --cool-to 55`, the parity protocol) and the Qwen2.5-1.5B row
+(`--cool-to 55`); those two start at 54.5 °C and are not directly comparable on thermal state.
 
 | model         | TTFT trials (ms)         | median | decode median | `final3` row (ms / tok/s) | ids | problems |
 | ------------- | ------------------------ | -----: | ------------: | ------------------------: | --: | -------- |
 | qwen2-05b     | 109.77 / 109.98 / 109.77 | 109.77 | 50.8704       | 113.37 / 49.2111          |  63 | `[]`     |
-| qwen25-15b    | 302.57 / 302.67 / 302.73 | 302.67 | 18.192        | 283.86 / 18.0346          |  63 | `[]`     |
-| qwen3-06b     | 155.58 / 155.89 / 155.29 | 155.58 | 41.722        | 153.83 / 40.9958          |  63 | `[]`     |
-| qwen35-08b    | 330.19 / 329.71 / 329.95 | 329.95 | 32.282        | 331.19 / 31.5233          |  63 | `[]`     |
-| qwen35-2b     | 431.20 / 431.06 / 430.80 | 431.06 | 14.770        | 449.04 / 14.7561          |  63 | `[]`     |
+| qwen25-15b    | 267.33 / 267.32 / 268.07 | 267.33 | 18.121        | 283.86 / 18.0346          |  63 | `[]`     |
+| qwen3-06b     | 150.84 / 150.59 / 151.70 | 150.84 | 41.491        | 153.83 / 40.9958          |  63 | `[]`     |
+| qwen35-08b    | 328.33 / 327.43 / 328.18 | 328.18 | 32.176        | 331.19 / 31.5233          |  63 | `[]`     |
+| qwen35-2b     | 429.41 / 429.04 / 429.55 | 429.41 | 14.720        | 449.04 / 14.7561          |  63 | `[]`     |
 | tinyllama     | 182.97 / 182.23 / 184.26 | 182.97 | 25.681        | 199.38 / 27.3184          |  63 | `[]`     |
 
-All six table rows started at 57.3 °C except Qwen2-0.5B at 54.5 °C. Every row finished with the
-full 63 decode ids and `problems=[]`; reports in `results/qwen-local6/<slug>/`.
+All six rows started at 57.3 °C except Qwen2-0.5B and Qwen2.5-1.5B at 54.5 °C. Every row finished
+with the full 63 decode ids and `problems=[]`; reports in `results/qwen-local6/<slug>/`. The four
+rows that changed on 2026-12-09 are the pack (1.5B) and the 3-part prefill split (0.6B, 0.8B, 2B);
+Qwen2-0.5B and TinyLlama keep the plans and numbers they had.
 
-The 2026-12-09 pack arm for Qwen2.5-1.5B, same protocol except `--cool-to 55` (starts 54.5 °C):
-TTFT **275.75 ms** (275.90 / 275.48 / 275.75), decode **18.176**, ids identical to the row above,
-`problems=[]` (`results/qwen-local6/qwen25-15b-pack-final`). That is **2.86 % under** the `final3`
-row and **8.89 % under** the table's 302.67 ms unpacked row.
+The Qwen2.5-1.5B row is the packed FFN plus the 3-part prefill split, at `--cool-to 55` (starts
+54.5 °C): TTFT **267.33 ms** (267.33 / 267.32 / 268.07), decode **18.121**, ids identical to the
+unpacked arm, `problems=[]` (`results/qwen-local6/qwen25-15b-wp3`). That is **5.82 % under** the
+`final3` row and **11.68 % under** the 302.67 ms unpacked row; the pack alone, before the split,
+was 275.75 ms.
 
 The `final3` column is this tree's earlier gate row, taken from a different tree state and a
 different thermal protocol (starts 59.2–65.6 °C), so the deltas are context, not a paired gate.
-Against that column, using the gate-protocol re-runs where they exist (TinyLlama 182.41,
-Qwen2.5-1.5B 304.80): Qwen2-0.5B **-3.18 %**, Qwen3.5-2B **-4.00 %**, TinyLlama **-8.51 %**,
-Qwen3.5-0.8B **-0.37 %**, Qwen3-0.6B **+1.14 %**, Qwen2.5-1.5B **-2.86 %** with the pack (its
-unpacked row was **+7.38 %**) on TTFT. Decode is **-0.82 % .. +2.41 %** for every row except the
-Qwen2-0.5B parity row, which is **+3.37 %**.
+Against that column, using the gate-protocol re-run for TinyLlama (182.41): Qwen2-0.5B
+**-3.18 %**, Qwen3.5-2B **-4.37 %**, TinyLlama **-8.51 %**, Qwen3.5-0.8B **-0.91 %**, Qwen3-0.6B
+**-1.94 %**, Qwen2.5-1.5B **-5.82 %** on TTFT. Decode is **-0.82 % .. +2.07 %** for every row
+except the Qwen2-0.5B parity row, which is **+3.37 %**.
 
 Two rows were re-run at the gate's own thermal protocol (`--warmups 1 --cool-to 66`, starts
 59.2–62.8 °C) to separate protocol from code:
@@ -105,9 +107,9 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   25.681 in the table above was one slow first trial, not the row.
 - **Qwen2.5-1.5B was the one row that was not on par, until the pack closed it (2026-12-09)**: the
   unpacked path measured TTFT **304.80 vs 283.86 (+7.38 %)** under this protocol and **302.62**
-  under run57, decode on par (+0.68 %), so it was a regression against both `final3` and `clean2`'s 295.90 ms,
-  and not a protocol artifact. The packed FFN path is now **275.75 ms with identical ids**, 2.86 %
-  under 283.86. The unpacked diagnosis below is kept because it is what priced the levers and
+  under run57, decode on par (+0.68 %), so it was a regression against both `final3` and
+  `clean2`'s 295.90 ms, and not a protocol artifact. The packed FFN plus the 3-part split is now
+  **267.33 ms with identical ids**, 5.82 % under 283.86. The unpacked diagnosis below is kept because it is what priced the levers and
   showed the gap was not the NPU clock.
 
   **Diagnosis (2026-12-08).** The NPU clock is not the cause: at 1 GHz the same model measures
@@ -143,8 +145,9 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   Qwen2.5-1.5B at 302.7 ms is 2.76x Qwen2-0.5B's 109.8 for 3.0x the parameters, i.e. already
   better than FLOP-proportional. The documented `final3` row at 283.86 is 2.58x, which no lever
   measured here reaches; it most likely came from a different tree state, and the reference tree
-  cannot be run to check (read-only archive). **Correction (2026-12-09):** the packed FFN reaches
-  275.75 ms, so the `final3` rate was reachable and the row is closed; see `Pack: current status`.
+  cannot be run to check (read-only archive). **Correction (2026-12-09):** the packed FFN plus
+  the 3-part split reaches 267.33 ms, so the `final3` rate was reachable and the row is closed; see
+  `Pack: current status`.
 
   **The 84 ms outside the fused counters, attributed.** A prefill traced with `VIZ=1` through
   `bench_llm.py` (no `replay_c`, so the profiler sees the kernels; the replayed build hides them
@@ -284,8 +287,9 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   the pack that would remove it is not bitwise in model), or submit merging (~0.09 ms each).
 
   **Correction (2026-12-09):** the reachable lever was the one this paragraph priced as "0.39 of
-  the prefill": removing the fp32 SwiGLU *and* the down quantise with the packed FFN measures
-  **275.75 ms**. The sync counter's device work is real; 283.86 did not require reducing it.
+  the prefill": removing the fp32 SwiGLU *and* the down quantise with the packed FFN, plus the
+  3-part prefill split, measures **267.33 ms**. The sync counter's device work is real; 283.86 did
+  not require reducing it.
 
   With the pack arm measured, Phase 2 has no remaining candidate inside this row: the vendor
   reference tree, which `AGENTS.md` forbids running, is no longer needed.
@@ -510,8 +514,9 @@ Rows at end of session: Qwen2.5-1.5B **302.62 ms / identical ids** against 283.8
 ## Pack: current status (2026-12-09)
 
 **Resolved.** The pack is claimed for Qwen2.5-1.5B and the row is on par: **275.75 ms / 18.176
-tok/s**, identical ids, `problems=[]` (`results/qwen-local6/qwen25-15b-pack-final`). The defect was
-the **row-major plane index for a short trailing part**, not a numerical ~1 ulp.
+tok/s** on its own, **267.33 ms / 18.121** with the 3-part prefill split, identical ids,
+`problems=[]`. The defect was the **row-major plane index for a short trailing part**, not a
+numerical ~1 ulp.
 
 An 8960-wide plane is `PREFILL_WIDE_PARTS = 6` parts - five 1504-wide and a **1440-wide tail at
 column 7520** - and every part stores its rows at its own width. Offset, in int32 elements, from
@@ -596,6 +601,6 @@ the tail-part index above.
 `0.04832220 / 0.06015198` (block 27). Treat the older numbers as history, not measurements of the
 current path.
 
-Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **275.75 ms /
-18.176 tok/s with identical ids** (pack, 2.86 % under 283.86; the unpacked arm was 302.62).
-Qwen3-0.6B **156.24 ms** (+2.41, the only row still marginal against 153.83).
+Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **267.33 ms /
+18.121 tok/s with identical ids** (pack plus the 3-part split, 5.82 % under 283.86). Qwen3-0.6B
+**150.84 ms / 41.49 tok/s** (1.94 % under 153.83, the last row to close).
