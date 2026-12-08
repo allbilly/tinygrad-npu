@@ -1685,13 +1685,13 @@ class _FusedInt8Plan:
           sdk = True
           col_parts = ()
         else:
-          # A 9728-wide gate/up tile splits better as six column parts per submit: measured over the
-          # 24 layers, the narrower tiles save 0.9 ms of prefill wait, more than the ~54 us per-task
-          # fill they add. Narrow prefill tiles (qkv 1152, o 896) are the opposite: +1.3 ms each.
+          # Three parts is one task per core and one round; only wider tiles pay for six. Tiles
+          # below 4096 keep the plain 3-core split (narrow qkv/o are faster that way).
           _pp = None
           if m > 1 and n >= 4096:
-            _w6 = (-(-n // PREFILL_WIDE_PARTS) + 31) // 32 * 32
-            _pp = tuple((i * _w6, min(_w6, n - i * _w6)) for i in range(PREFILL_WIDE_PARTS) if i * _w6 < n)
+            _np = 3 if n <= PREFILL_WIDE_3_MAX else PREFILL_WIDE_PARTS
+            _wp = (-(-n // _np) + 31) // 32 * 32
+            _pp = tuple((i * _wp, min(_wp, n - i * _wp)) for i in range(_np) if i * _wp < n)
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
               self.payload.dma + header + payload_offset, weight_dma + column_offset * k,
@@ -2094,6 +2094,12 @@ PREFILL_TILE_W = 12288
 # 0.9560x, 3/3 rounds, host -24.55 ms, device unchanged, logits bitwise. The remaining ~25 ms of
 # host penalty is not the load width and not the loop order; it is the blocked read itself.
 SDK_PREFILL = True
+#: A prefill tile at least 4096 columns wide is split into column parts. Three parts (one task per
+#: core, one round) is faster up to `PREFILL_WIDE_3_MAX`; six narrower parts win above it. Measured
+#: at 600 MHz over a 128-token prefill, 2 warm-ups + 3 runs: 3 parts is Qwen3-0.6B -4.74 ms
+#: (4096/6144), Qwen3.5-0.8B -1.77 (7168, 4096) and Qwen2.5-1.5B -8.42 (8960), while 3 parts is
+#: TinyLlama +11.36 (11264) and Qwen3.5-2B +9.95 (12288) slower. 8960 is the last measured win.
+PREFILL_WIDE_3_MAX = 8960
 PREFILL_WIDE_PARTS = 6
 CORES_OVERRIDE: dict[int, int] = {}
 # Harness knob for in-model core-count A/B, e.g. "4864:2,896:2". Empty keeps the shipped 3.
