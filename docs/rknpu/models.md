@@ -177,6 +177,19 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   remaining check is an in-call dump at write time, because pooled per-layer payloads make any
   post-hoc read ambiguous.
 
+  **The six addresses are not the fault - the planes are (2026-12-08).** `params[13..18]` are
+  written verbatim from the `Pack` fields (`ctypes.memmove(base + 13*8, pack.gate_plane_addr, ...)`
+  in `packed_matmul_int8_fused`), so a mismatch between what the C reads and what the Pack holds
+  cannot happen; that hypothesis is closed by inspection. What was measured instead, in one hook at
+  layer 0: dequantise the pack's own planes with every combination of {gate, up} plane x {ga, ua}
+  scale x {gw, uw} weight scale and compare against `linear(x, split_at=half)`, the call the
+  baseline FFN makes. **No combination matches** (best 9.94 absolute, all eight 9.9-20.1), so the
+  tail's gate/up plans are not producing the baseline's gate/up values at all. The pack's inputs are
+  wrong before the kernel runs, which is why every activation/order/addressing fix left the ids
+  unchanged. The next check is the two invocations: the tail's
+  `packed_matmul_int8_fused(dense, e[3], e[4], 8960, column_offset=0)` versus whatever
+  `NPULinear.__call__(split_at=8960)` builds (its entry, column offset and weight).
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
