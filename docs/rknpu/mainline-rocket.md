@@ -1313,3 +1313,12 @@ correctness/fit evidence until the clock situation is resolved
   reboot, and non-zero NPU counters; or a row is explicitly documented as
   infeasible under the 4 GiB/domain and 500 ms limits with the failing geometry.
 
+
+**Verified 600 MHz run (`run45`, 2026-12-08).** The three NPU platform devices were held
+runtime-resumed (`power/control=on`) and the actual SCMI clock was sampled at 20 Hz through a
+6+3/cool-to-55 run: `scmi_clk_npu` read **600000000 in 647/647 samples**, so the 200 MHz park was
+absent. The row is TTFT **119.19 / 119.25 / 135.89** (median **119.25**), decode **48.98 / 47.14 /
+48.39**, ids identical, `problems=[]`, prefill 97 submits / 519 tasks. The first two trials are
+119.19/119.25; the third is an outlier. Holding 600 MHz did **not** improve TTFT — `run31` remains
+the best stable row at **117.64** (3+3, no cool-to). This is direct evidence that the clock is not
+the 4.27 ms gap. Clock log: `results/rocket-qwen2-05b-parallel/r45-600-clock/npu_clk.log`.
