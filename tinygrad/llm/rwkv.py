@@ -73,12 +73,7 @@ class RWKV7Block(FFNBlock):
     # GatedDeltaNetBlock, because the shift caches and matrix state are shared across the batch.
     assert len(start_pos) == 1, "independent positions are not supported for recurrent blocks"
     pos0 = start_pos[0]
-    # `precompile=True` lowers this block through `lower_sink_to_linear`, where `create_schedule`
-    # sees two CALLs of one 2048-wide linear program writing a single ALLOC and raises "sibling
-    # AFTERs". The same graph through the ordinary realise path keeps the two outputs distinct
-    # (each `bind_on_realize` alloc gets its own buffer). Disabled until that lowering is fixed;
-    # this is what makes the NPU path run, measured 88.8 ms/token at 128/64/512.
-    @function(precompile=False,allow_implicit=True)
+    @function(precompile=True,allow_implicit=True)
     def _run(x:Tensor, start_pos:int|UOp, v_first:Tensor) -> tuple[Tensor,Tensor]:
       B,T,C = x.shape
       heads,width,capacity = self.config.n_heads,self.config.head_dim,x.max_shape[1]
