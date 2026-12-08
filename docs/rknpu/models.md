@@ -44,6 +44,19 @@ The script now skips a model whose size is unknown. The remaining models (Qwen3-
 Gemma2, Gemma4, Phi3, Qwen3.5-4B, DeepSeekOCR) need external storage; set `MODELS_DIR`
 there and rerun.
 
+## Local-first working set (verified 2026-12-08)
+
+All six local Q8_0 files parse and load with `Transformer.from_gguf` on the CPU; no NPU submit.
+The Qwen2-0.5B file matches the reference sha256
+`834f4115ad5a836c9f17716b1577290fda96de3deb881ba45a4d5476fd202e96`. The other five are from the
+named HF repos (`Qwen/...`, `unsloth/...`, `TheBloke/...`); the Qwen3.5 repos store files via Xet,
+so the HF LFS `oid` was not exposed for a direct sha256 comparison, but their sizes match and the
+GGUF loader accepts them. GGUF is a tensor container and is not executed; the unsafe code path on
+this board is the abandoned vendor `rknpu` port, not these model files.
+
+Running them on the NPU uses the stock mainline `rocket` driver and tinygrad (the same path as the
+Qwen2 runs), not the vendor driver. No NPU submit is made without explicit instruction.
+
 ## Running
 
 ```bash
