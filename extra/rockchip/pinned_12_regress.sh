@@ -85,7 +85,7 @@ sys.exit(0 if d["complete"] is True and d["trials_completed"] == len(d["ttft_ms"
 }
 
 run() { # name ckpt [extra args...]
-  local name=$1 ck=$2; shift 2
+  local name=$1 ck=$2 gen=${3:-63}; shift 3 2>/dev/null || shift 2
   local dir="$OUT/$PREFIX-$name"
   if complete_report "$dir"; then
     say "=== $name SKIP (3 trials)"; return
@@ -107,7 +107,7 @@ run() { # name ckpt [extra args...]
   # how far it got, because a buffering grep kept every line in memory until the process exited.
   DEV=CPU timeout 1800 .venv/bin/python -u extra/rockchip/bench_replay_c.py \
     --ckpt "$ck" --name "$PREFIX-$name" --out "$dir" --npu \
-    --prompt 128 --gen 63 --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" \
+    --prompt 128 --gen "$gen" --context 512 --warmups 3 --runs 3 --cool-to "$COOL_TO" "$@" \
     > "$OUT/$PREFIX-$name.log" 2>&1 || {
       say "ABORT $name: benchmark exited $?; see $OUT/$PREFIX-$name.log"; exit 3; }
   complete_report "$dir" || { say "ABORT $name: missing or incomplete $dir/report.json"; exit 3; }
@@ -122,6 +122,7 @@ run() { # name ckpt [extra args...]
 # A normal row, and first because it is the largest. It was opt-in while its staging cost 9.76 GiB
 # and the row died with exit 137 behind a full page cache. `prepare_linears` releases cached CPU
 # staging buffers between linears. RSS after packing is not the peak during the load.
+if [ "${SCREEN_ONLY:-0}" != 1 ]; then
 MIN_FREE_MB=9216 run qwen35-4b $CK/qwen35-4b/Qwen3.5-4B-Q8_0.gguf
 run qwen35-08b  $CK/qwen35-08b/Qwen3.5-0.8B-Q8_0.gguf
 run qwen35-2b   $CK/qwen35-2b/Qwen3.5-2B-Q8_0.gguf
@@ -152,5 +153,19 @@ else
     say "ABORT deepseekocr-3b: missing or incomplete report"; exit 3; }
   tail -3 "$OUT/$PREFIX-deepseekocr-3b.log" | tee -a "$LOG"
 fi
+fi
+
+# The 7 passed screen rows at the gate protocol (3+3, gen 64, the screen's 64-token ids).
+# The 1+1 screen reports are not reused: their TTFT is the JIT capture and their fixes are mixed.
+SB=/home/orangepi/vlm-bench/baseline-20261021/checkpoints
+run telechat2 "$SB/TeleChat2-3B/TeleChat2-3B-f16.gguf" 64
+run gemma3n   "$SB/Gemma3n-2B/google_gemma-3n-E2B-it-Q8_0.gguf" 64
+run spark25   "$SB/Spark-X2.5-1.7B/Spark-X2.5-1.7B-Q8_0.gguf" 64
+run lfm25     "$SB/LFM2.5-VL-450M/LFM2.5-VL-450M-Q8_0.gguf" 64
+run internlm2 "$SB/InternLM2-1.8B/internlm2-chat-1_8b.Q8_0.gguf" 64
+run minicpm3  "$SB/MiniCPM3-4B/MiniCPM3-4B.Q8_0.gguf" 64
+run rwkv7     "$SB/RWKV7-1.5B/RWKV7-Goose-World3-1.5B-HF.Q8_0.gguf" 64
+MIN_FREE_MB=9216 run chatglm3 "$SB/ChatGLM3-6B/chatglm3-6b.Q8_0.gguf" 64
+run minicpm4 "$SB/MiniCPM4-0.5B/MiniCPM4-0.5B.Q8_0.gguf" 64
 
 say "done $(date -u +%H:%M:%S)"

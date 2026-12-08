@@ -29,6 +29,15 @@ refs = dict(spec.split("=", 1) for spec in args.ref)
 rows = sorted(root.glob("final3-*/report.json"))
 assert len(rows) == 12
 models = {p.parent.name.removeprefix("final3-"): p for p in rows}
+# The 9 non-final3 rows have no final3 report: their references are the first 3+3/gen64 run
+# (cmac31 for the 7 screen rows, the fix runs for ChatGLM3/MiniCPM4). The old 1+1 screen
+# reports are not references (capture-inflated TTFT, mixed fixes).
+REFS = {name: root / f"cmac31-{name}" / "report.json"
+        for name in ("telechat2", "gemma3n", "spark25", "lfm25", "internlm2", "minicpm3", "rwkv7")}
+REFS["chatglm3"] = root / "chatglm3" / "report.json"
+REFS["minicpm4"] = root / "minicpm4" / "report.json"
+for name, p in REFS.items():
+  if p.exists(): models[name] = p
 diff = subprocess.check_output(["git", "diff", "--no-ext-diff", "--binary", "HEAD", "--", "tinygrad", "extra/rockchip"])
 digest = hashlib.sha256(diff).hexdigest()
 head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
