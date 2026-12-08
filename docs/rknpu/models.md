@@ -532,6 +532,21 @@ last part, while the per-part `pwid` form is the one the exact arms use.
   scales the pack reads - is shared by every layer and both halves. This is the leading candidate
   for the ~1 ulp that appears once several layers pack, and the next thing to give a per-layer slot.
 
+  **Both candidates are now closed (2026-12-09).** Threading `buffer_slot` into `_payload_buffer`'s
+  pool key - so a plan's activation payload is no longer shared with same-shape Linears - leaves the
+  8-layer arm unchanged: 294.24 ms, first token 738, still diverging first at **decode token 27**.
+  The dependency trace likewise confirms both gate and up producers are ordered before the down CALL
+  (`pack.deps` are CALL sources, two of them for `separate=True`), and that the pack body is what
+  runs (`params[9] == 0`, `PAYLOAD_REUSE` off). So the residual is a numerical ~1 ulp in the packed
+  rows, not ordering, not plane sharing and not payload sharing.
+
+  **Provenance note on the scale numbers.** The values `0.06039684`, `0.06864133`, `0.06971241` and
+  `0.08939131` in the sections above come from wide/aliased probes (pack shape `(128, 8960)`, stride
+  8960). No artifact supports `0.06864133`; the non-wide plan's scales are the bitwise-equal
+  `0.03719702 / 0.03764893` (block 0), `0.26625812 / 0.24034467` (block 1) and
+  `0.04832220 / 0.06015198` (block 27). Treat the older numbers as history, not measurements of the
+  current path.
+
 Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **302.62 ms with
 identical ids** (+18.76 over 283.86); the pack arms that beat the target (275-277 ms) still differ in
 ids, and the arms with exact ids (300-304 ms) do not beat it. Qwen3-0.6B **156.24 ms** (+2.41).
