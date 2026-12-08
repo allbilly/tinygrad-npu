@@ -598,7 +598,7 @@ def main(*, replay_installed: bool = False) -> int:
         t = float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
         while t > max_c:
             print(f"  cooling to {max_c:.0f}C (now {t:.1f}C)", flush=True)
-            time.sleep(5)
+            time.sleep(0.1)  # A 5 s wait overshot the 52–55 C start band by up to 4 C on RK3588.
             t = float(pathlib.Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
 
     trials: list[dict] = []
