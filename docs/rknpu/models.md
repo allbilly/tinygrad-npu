@@ -99,9 +99,27 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
 - **Qwen2.5-1.5B is the one row that is not on par**: TTFT **304.80 vs 283.86 (+7.38 %)**,
   reproduced under both protocols with trials agreeing to 0.25 ms, decode on par (+0.68 %). It is
   also slower than `clean2`'s 295.90 in the same gate table, so it is a regression against both
-  arms and not a protocol artifact. Cause unknown; the host-kernel commits are bitwise and faster,
-  and the other five rows do not show it. Next test is a 1 GHz A/B (the 1 GHz rows were all taken
-  under the old `ondemand` harness, so that closed conclusion is due a re-check).
+  arms and not a protocol artifact.
+
+  **Diagnosis (2026-12-08).** The NPU clock is not the cause: at 1 GHz the same model measures
+  **302.36** (301.89 / 302.36) against 304.80 at 600 MHz, and Qwen3-0.6B moves 155.58 → 155.18.
+  The prefill phase split (fused counters, 196 submits) is submit 1.95 / quantise 14.63 /
+  **sync 168.65** / dequantise 33.14 ms of 302.5; the sync counter wraps the submit's FINI, the
+  completion wait and PREP, so it carries the device time, not cache maintenance alone. The gap is
+  the number of submits. Qwen2-0.5B runs 97 submits for 24 layers; this model runs 196 for 28:
+
+  | source | submits | why |
+  | --- | ---: | --- |
+  | 113 fused linears | 113 | 4 per layer + head |
+  | fused gate/up (17920 wide) | +28 | above the 12288 column budget (3 cores x 4096) |
+  | down (k=8960) | +56 | 3 K tiles (4096 + 4096 + 768), 3 submits per layer |
+
+  At ~0.86 ms per submit the 56 extra down submits are ~22 ms, which is the gap. The gate/up split
+  cannot be removed (17920 > 12288 even at four cores), so the only structural lever is a
+  three-plane K merge for the down. `K_TILE` cannot simply be raised: 4480 is refused by the
+  recipe (`Unsupported Rockchip INT8 matmul geometry (64, 512, 4480)`), and nine column parts on
+  the gate/up measured 333.92 ms with 1092 tasks, both worse.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
