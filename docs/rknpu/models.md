@@ -334,7 +334,24 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   `max/127` of `silu(planes)` from row 1 on. The next probe is exactly that: compare
   `gated2(g,u)` against `silu` of the dequantised planes element-wise, same harness, two lines - if
   they differ, the baseline's activation (not the pack) is the odd one, and the pack can never be
-  bitwise against it. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  bitwise against it.
+
+  **Probe run (2026-12-08): row 0 matches, row 1 does not, and the surrounding comparisons are
+  unreliable.** `gated2(g,u)` was compared against `silu` of the dequantised tail planes in the same
+  process: row 0 agrees to the printed precision (`act[0,:3] = ref[0,:3] = [1.1029984, -0.2141334,
+  -0.05044941]`), row 1 differs by ~4x (`act[1,:3] = [0.0410, -0.0856, -0.0454]` against
+  `[0.0084, -0.0479, -0.0195]`). But the two supporting comparisons - baseline `g`/`u` against the
+  dequantised planes - both reported "differing rows 128", which cannot be right if row 0 of the
+  activation agrees, and the baseline's two halves share one plane (slot 0) while the tail's use
+  slots 0/8960, so the plan this probe read is not necessarily the plan each arm wrote. The row-0 /
+  row-1 split is therefore the only part of this probe I would trust, and it repeats the pattern
+  seen in every earlier A/B.
+
+  Where the session stands: the pack is bitwise on its own inputs, its schedule is the baseline's
+  minus the gated activation, and the same-x comparison says row 0 agrees and row 1 does not - with
+  every selection mechanism in the harness (plan key, pooled buffer, slot) capable of producing that
+  pattern on its own. I have not been able to build a probe that isolates row 1 without one of those
+  confounds, and I am not going to keep adding them. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
