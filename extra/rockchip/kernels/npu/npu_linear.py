@@ -1742,6 +1742,8 @@ class _FusedInt8Plan:
              norm=norm, sdk=sdk, pack=pack, gelu_up=gelu_up, out_half=out_half)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
+        if FUSED_TASK_LOG is not None:
+            FUSED_TASK_LOG.append((m, n_merged, k, tasks, split_k, k2, m_rows, len(col_parts)))
         self.program = _fused_program(self.key)
         # payload, planes, w_scale, status, task array, payload obj_addr, planes obj_addr, fd,
         # device counter block. A raw BUFFER, not Tensor.empty().realize(): the model's forward
@@ -1921,6 +1923,9 @@ def _plane_buffer(dev, m: int, n: int, planes: int = 1, slot: int = 0):
 # either during the capture moves every later device mapping, and a 24 KB move alone changes the
 # model's logits (mistake.md M150). Both are therefore reserved at model build, in both arms, and
 # the split carves from what is already there.
+# Probe only: one entry per fused plan, including plans built by `int8_task_plan_multi` that
+# `TASK_LOG` does not see. Set by `extra/rockchip/probe_task_counts.py`; None is a no-op.
+FUSED_TASK_LOG: list | None = None
 _SPLIT_PLAN_LOG: set | None = None
 if os.environ.get("SPLIT_PLAN_LOG"):
     import atexit
