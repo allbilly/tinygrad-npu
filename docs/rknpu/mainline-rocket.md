@@ -60,13 +60,29 @@ model setup began. The NPU ran 600 MHz and the board settings were restored
 after each run. Reports and logs:
 `results/rocket-qwen2-05b-parallel/{r56-600-little-perf,r57-600-confirm}`.
 
-**Caveat on the earlier geometry record.** `run45`–`run50` (the six-part /
-three-part / merged / split 2x2) were measured with policy0 on `ondemand`, i.e.
-inside the same bimodal state that made `run51`–`run55` unreadable. Those
-deltas were 1–3 ms against a ~25 ms instability, so the 2x2 rows should be
-re-tested under the `run57` protocol before they are treated as settled. The
-shipped six-part/merged plan is still the one that passes, so nothing shipped
-depends on the re-test.
+**The geometry re-test under the stable protocol says the six-part gate/up stays
+(2026-12-08, `run58`).** The largest penalty in the old 2×2 was the 3-part
+gate/up, so that cell was re-run first — one toggle, down left merged:
+
+| gate/up | down | submits / tasks | TTFT trials (ms)            | Median | vs shipped |
+| ------- | ---- | --------------: | --------------------------- | -----: | ---------: |
+| 6-part  | merged (shipped, `run57`) | 97 / 519 | 109.77 / 109.98 / 109.77 | **109.77** | - |
+| 3-part  | merged (`run58`)          | 97 / 450 | 111.69 / 111.64 / 111.58 | **111.64** | **+1.87 ms** |
+
+`run58` is 97 submits / 450 tasks exactly (`report.json` `npu_submits`), ids
+identical, `problems=[]`, all starts 54.5 °C. Its three trials span 0.11 ms, so
++1.87 ms is resolved: the 3-part split is genuinely slower, just **1.2 ms less
+slower** than the +3.1 ms the noisy 2×2 claimed. Shipped plan restored.
+
+The down split was not re-run. It is not bitwise (98.4 % of elements differ,
+`a955b382e`), it costs 46 submits instead of 23, and it was slower in every
+configuration measured. Since parity needs identical greedy ids rather than
+bitwise logits, it passed before, but there is no case for adopting it.
+
+`run45`–`run50` were still measured with policy0 on `ondemand`, i.e. inside the
+bimodal state that made `run51`–`run55` unreadable, so their 1–3 ms deltas were
+not evidence. Only the 3-part cell has been re-measured; the split-down cells
+remain formally unsettled and uninteresting. Nothing shipped depends on them.
 
 Branch: `rkllm-clean2-mainline` (from `rkllm-clean2`). The port is an
 uncommitted working-tree diff in:
