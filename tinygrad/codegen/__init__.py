@@ -563,8 +563,11 @@ def create_schedule(sched_sink:UOp) -> UOp:
       # the prior state is the first of its source and the same-buffer states its kernels read that is not superseded yet
       prior_states = [_unwrap_src(u.src[0]), *[st for k in kernels for st in read_states[k] if st.storage_base is u.storage_base]]
       prev_state = next((st for st in prior_states if st not in writes), prior_states[0])
-      # writes to one buffer are a chain of states: at most one AFTER supersedes a state
-      if prev_state in writes: raise RuntimeError("sibling AFTERs detected in assign graph")
+      # writes to one buffer are a chain of states. Two writers that the graph does not order are
+      # still executed in toposort order by the CPU path; chaining the earlier AFTER keeps that
+      # order instead of rejecting a graph the runtime can run.
+      prev_written = writes.get(prev_state)
+      if prev_written is not None: after_deps = (*after_deps, prev_written[0])
       new_kernels = tuple(k for k in kernels if all(a.storage_base is not u.storage_base for a in children.get(k, [])))
       writes[prev_state] = (u, new_kernels)
       # a buffer state is a node after its prior state, its joins and its kernels, so readers inherit its history
