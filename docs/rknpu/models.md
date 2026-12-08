@@ -160,9 +160,22 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   `sw_exp2` measured **275.58 ms** (and 269.75 with the GELU arithmetic). Both arms diverge from
   the reference at decode token 0 — 80534 with GELU, 13897 with SiLU, 20837 with gate/up swapped —
   so the fault is the packed plane/scale mapping for this geometry, not the activation. Reverted;
-  the shipped path re-measured **303.81 ms with identical ids**. Making that mapping bitwise is the
-  remaining, bounded piece of work: it is worth ~28 ms and would put the row ~8 ms inside the
-  documented number.
+  the shipped path re-measured **303.81 ms with identical ids**.
+
+  **The pack kernel itself is bitwise correct (2026-12-08).** A standalone test assembled the exact
+  emitted source (`helpers(True)` + `plane_helpers` + `loop_batch4`) and ran it on synthetic planes
+  laid out the way the GEMM writes them - stacked column parts with a ragged last part (8960 =
+  5 x 1536 + 1280). Codes **and** row scales matched a numpy reference computed in the same
+  operation order, 0 of 524288 differing. That test also found the real defect in the first
+  version of the harness: reading the plane as one flat row-major array instead of stacked parts
+  makes column 1536 onward wrong, which is what the two "invalid" A/B dumps were doing.
+
+  With the corrected addressing and a SiLU mode that reuses the graph's `sw_exp2`, the in-model arm
+  still diverges (275.11 ms, first token 12441; 276.21 ms with gate/up swapped, first 68719), so
+  what remains is **not** the kernel: it is the values the binding hands it (the six addresses in
+  `params[13..18]` and which plans produced those planes). The kernel is exonerated and the
+  remaining check is an in-call dump at write time, because pooled per-layer payloads make any
+  post-hoc read ambiguous.
 
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
