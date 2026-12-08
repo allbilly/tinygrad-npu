@@ -456,3 +456,27 @@ echo $! > $HOME/models/download.pid
 
 The full Q8_0 set needs external storage or a larger partition. The script's `[space]` lines name
 the models it skipped; attach a disk and set `MODELS_DIR` there, or rerun after freeing space.
+
+## Pack investigation: verified components and open defect (end of session, 2026-12-08)
+
+Verified, with instruments that survive re-checking:
+
+| item | result |
+| --- | --- |
+| standalone harness vs shipped kernel | **bitwise** on equal parts once the reference uses GELU-tanh |
+| SiLU mode vs SiLU reference | **codes bitwise** (0 diffs), scales 1 ulp |
+| emitted pack source | contains `ft_act4_silu`, no GELU constant, `silu=True` in `pack_geom` |
+| pack on the model path | **live**: zeroed codes move the first token 738 -> 5267 |
+| emitted scale derivation | `mx=max(mx,abs(v)); sc=m/127`, correct |
+| shipped `row*pw` addressing | **over-reads** the ragged last part (crashes unpadded, passes padded) |
+
+Open: the model's pack writes row scales 0.06971241 / 0.08939131 (implied maxima 8.85 / 11.35)
+while the block maximum is 7.670399 at col 5688, and those scales are bit-identical across
+GELU/SiLU, addressing fixes and scan-window changes. The same kernel with the same planes
+reproduces the scales bitwise in the standalone harness, so the difference is in how the model's
+plan invokes the kernel, not in the kernel's arithmetic. Every C-side probe built to localise it
+(constants dump, plan-object A/B, PKDBG triples, argmax) failed in its own instrumentation, and
+the black-box single-element probe cannot localise because the scan range is contiguous.
+
+Rows at end of session: Qwen2.5-1.5B **302.62 ms / identical ids** against 283.86; fastest pack arm
+255.19-276.33 ms with wrong ids; Qwen3-0.6B **156.24 ms** against 153.83.
