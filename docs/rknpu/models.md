@@ -74,14 +74,21 @@ directly comparable to the others on thermal state.
 | qwen35-2b     | 431.20 / 431.06 / 430.80 | 431.06 | 14.770        | 449.04 / 14.7561          |  63 | `[]`     |
 | tinyllama     | 182.97 / 182.23 / 184.26 | 182.97 | 25.681        | 199.38 / 27.3184          |  63 | `[]`     |
 
-All measured starts were 57.3 °C except Qwen2-0.5B at 54.5 °C. Every row finished with the full 63
-decode ids and `problems=[]`; reports in `results/qwen-local6/<slug>/`.
+All six table rows started at 57.3 °C except Qwen2-0.5B at 54.5 °C. Every row finished with the
+full 63 decode ids and `problems=[]`; reports in `results/qwen-local6/<slug>/`.
+
+The 2026-12-09 pack arm for Qwen2.5-1.5B, same protocol except `--cool-to 55` (starts 54.5 °C):
+TTFT **275.75 ms** (275.90 / 275.48 / 275.75), decode **18.176**, ids identical to the row above,
+`problems=[]` (`results/qwen-local6/qwen25-15b-pack-final`). That is **2.86 % under** the `final3`
+row and **8.89 % under** the table's 302.67 ms unpacked row.
 
 The `final3` column is this tree's earlier gate row, taken from a different tree state and a
 different thermal protocol (starts 59.2–65.6 °C), so the deltas are context, not a paired gate.
-Against that column: Qwen2-0.5B **-3.18 %**, Qwen3.5-2B **-4.00 %**, TinyLlama **-8.51 %**,
-Qwen3.5-0.8B **-0.37 %**, Qwen3-0.6B **+1.14 %**, Qwen2.5-1.5B **+7.38 %** on TTFT; every decode
-column is within **-0.82 % .. +2.41 %**.
+Against that column, using the gate-protocol re-runs where they exist (TinyLlama 182.41,
+Qwen2.5-1.5B 304.80): Qwen2-0.5B **-3.18 %**, Qwen3.5-2B **-4.00 %**, TinyLlama **-8.51 %**,
+Qwen3.5-0.8B **-0.37 %**, Qwen3-0.6B **+1.14 %**, Qwen2.5-1.5B **-2.86 %** with the pack (its
+unpacked row was **+7.38 %**) on TTFT. Decode is **-0.82 % .. +2.41 %** for every row except the
+Qwen2-0.5B parity row, which is **+3.37 %**.
 
 Two rows were re-run at the gate's own thermal protocol (`--warmups 1 --cool-to 66`, starts
 59.2–62.8 °C) to separate protocol from code:
@@ -96,10 +103,12 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
 
 - **TinyLlama is on par**: decode **27.095 vs 27.3184 (-0.82 %)** and TTFT 8.5 % faster. The
   25.681 in the table above was one slow first trial, not the row.
-- **Qwen2.5-1.5B is the one row that is not on par**: TTFT **304.80 vs 283.86 (+7.38 %)**,
-  reproduced under both protocols with trials agreeing to 0.25 ms, decode on par (+0.68 %). It is
-  also slower than `clean2`'s 295.90 in the same gate table, so it is a regression against both
-  arms and not a protocol artifact.
+- **Qwen2.5-1.5B was the one row that was not on par, until the pack closed it (2026-12-09)**: the
+  unpacked path measured TTFT **304.80 vs 283.86 (+7.38 %)** under this protocol and **302.62**
+  under run57, decode on par (+0.68 %), so it was a regression against both `final3` and `clean2`'s 295.90 ms,
+  and not a protocol artifact. The packed FFN path is now **275.75 ms with identical ids**, 2.86 %
+  under 283.86. The unpacked diagnosis below is kept because it is what priced the levers and
+  showed the gap was not the NPU clock.
 
   **Diagnosis (2026-12-08).** The NPU clock is not the cause: at 1 GHz the same model measures
   **302.36** (301.89 / 302.36) against 304.80 at 600 MHz, and Qwen3-0.6B moves 155.58 → 155.18.
@@ -134,7 +143,8 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   Qwen2.5-1.5B at 302.7 ms is 2.76x Qwen2-0.5B's 109.8 for 3.0x the parameters, i.e. already
   better than FLOP-proportional. The documented `final3` row at 283.86 is 2.58x, which no lever
   measured here reaches; it most likely came from a different tree state, and the reference tree
-  cannot be run to check (read-only archive).
+  cannot be run to check (read-only archive). **Correction (2026-12-09):** the packed FFN reaches
+  275.75 ms, so the `final3` rate was reachable and the row is closed; see `Pack: current status`.
 
   **The 84 ms outside the fused counters, attributed.** A prefill traced with `VIZ=1` through
   `bench_llm.py` (no `replay_c`, so the profiler sees the kernels; the replayed build hides them
@@ -154,13 +164,20 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   is to fuse it into the down projection's int8 payload (`ffn_pack_native`), which removes the fp32
   activation entirely.
 
-  **That path was implemented and is fast, but not bitwise.** Claiming the two 8960-wide prefill
-  halves (the fused gate/up is packed as two prefill tiles plus one 17920-wide decode tile, which
-  the tail's one-or-two-entry rule rejected) and adding a SiLU mode that reuses the graph's own
-  `sw_exp2` measured **275.58 ms** (and 269.75 with the GELU arithmetic). Both arms diverge from
-  the reference at decode token 0 — 80534 with GELU, 13897 with SiLU, 20837 with gate/up swapped —
-  so the fault is the packed plane/scale mapping for this geometry, not the activation. Reverted;
-  the shipped path re-measured **303.81 ms with identical ids**.
+  **First attempt (2026-12-08), reverted; resolved 2026-12-09 - see `Pack: current status` at the
+  end of this file.** The path was implemented and fast, but not bitwise *in that form*. Claiming
+  the two 8960-wide prefill halves (the fused gate/up is packed as two prefill tiles plus one
+  17920-wide decode tile, which the tail's one-or-two-entry rule rejected) and adding a SiLU mode
+  that reuses the graph's own `sw_exp2` measured **275.58 ms** (and 269.75 with the GELU
+  arithmetic). Both arms diverged from the reference at decode token 0 - 80534 with GELU, 13897
+  with SiLU, 20837 with gate/up swapped - so the fault was in the packed plane mapping for this
+  geometry, not the activation. The then-shipped path re-measured **303.81 ms with identical ids**.
+
+  **The 2026-12-08 narrative that follows is superseded, in place.** Its conclusions - that the
+  pack line was "suspended", that the emitted addressing was "correct", that the graph used a
+  full-row scale, and that the residual was a ~1 ulp - are all explained by the short tail-part
+  index recorded under `Pack: current status`. Read the rest as the order the evidence arrived,
+  not as current behaviour.
 
   **The pack kernel itself is bitwise correct (2026-12-08).** A standalone test assembled the exact
   emitted source (`helpers(True)` + `plane_helpers` + `loop_batch4`) and ran it on synthetic planes
@@ -266,10 +283,14 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   tiles forced by the legal depth set), attention (proportional), swiglu (0.39 of the prefill and
   the pack that would remove it is not bitwise in model), or submit merging (~0.09 ms each).
 
-  The two Phase-2 candidates that remain are both outside this row: the vendor reference tree,
-  which `AGENTS.md` forbids running, or accepting the row at 302.62 / identical ids.
+  **Correction (2026-12-09):** the reachable lever was the one this paragraph priced as "0.39 of
+  the prefill": removing the fp32 SwiGLU *and* the down quantise with the packed FFN measures
+  **275.75 ms**. The sync counter's device work is real; 283.86 did not require reducing it.
 
-  **The pack is bitwise and the down is not consuming it (2026-12-08).** Two deterministic checks
+  With the pack arm measured, Phase 2 has no remaining candidate inside this row: the vendor
+  reference tree, which `AGENTS.md` forbids running, is no longer needed.
+
+  **The pack is bitwise and the down is not consuming it (2026-12-08; retracted 2026-12-09).** Two deterministic checks
   settle the arithmetic: the first pack call (guard `stats[15]`, layer 0 K tile 0) reproduces
   **codes 0 of 524288 differing and scales bit-identical**, rebuilt from its own in-call dump. Then
   a layer-bounded ablation (`PACK_UPTO`) packs **only layer 0** and measures **298.29 ms with first
@@ -364,7 +385,7 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   follows from that. That is the first fully self-consistent explanation of the row-0/row-1 split:
   row 0's maximum happens to come from a column inside the window, row 1's does not.
 
-  **The scale window is the full activation row (2026-12-08).** Splitting the row-1 numbers from
+  **The scale window is the full activation row (2026-12-08; retracted 2026-12-09).** Splitting the row-1 numbers from
   the same dump:
 
   | max over | value | /127 |
@@ -400,7 +421,8 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   Speed is no longer the problem: the wide form already lands at 255 ms with a bitwise gate plane
   and a bitwise dequantise. The remaining work is confined to the pack's max scan.
 
-  **The emitted addressing is correct, and the pack still reads out-of-row values (2026-12-08).**
+  **The emitted addressing is correct, and the pack still reads out-of-row values (2026-12-08;
+  retracted 2026-12-09).**
   With the wide form and both fixes applied, the generated call sites are exactly right:
 
   ```c
@@ -487,66 +509,93 @@ Rows at end of session: Qwen2.5-1.5B **302.62 ms / identical ids** against 283.8
 
 ## Pack: current status (2026-12-09)
 
-The pack path is bitwise for a single layer and for up to four layers, and its error grows
-smoothly with the number of packed layers. That is the whole remaining picture.
+**Resolved.** The pack is claimed for Qwen2.5-1.5B and the row is on par: **275.75 ms / 18.176
+tok/s**, identical ids, `problems=[]` (`results/qwen-local6/qwen25-15b-pack-final`). The defect was
+the **row-major plane index for a short trailing part**, not a numerical ~1 ulp.
 
-**Per-layer count sweep** (non-wide pack, SiLU via the graph's own `sw2_exp2`, per-part row stride,
-per-layer plane slots; `--warmups 2 --cool-to 58`):
+An 8960-wide plane is `PREFILL_WIDE_PARTS = 6` parts - five 1504-wide and a **1440-wide tail at
+column 7520** - and every part stores its rows at its own width. Offset, in int32 elements, from
+the address the producer wrote at three `(row, column)` positions:
 
-| layers packed | TTFT ms | first token | ids vs baseline |
-| ---: | ---: | ---: | --- |
-| 1 | 300.27 | 738 | **identical** |
-| 2 | 304.22 | 738 | **identical** |
-| 4 | 301.31 | 738 | **identical** |
-| 8 | 298.81 | 738 | differ, first at decode **token 27** |
-| 16 | 289.15 | 738 | differ |
-| 28 | 275.96 | 11 | differ (shared slots: 275.66, first 50358) |
+| index form                             | (0, 7520) | (1, 7520) | (0, 8959) |
+| -------------------------------------- | --------: | --------: | --------: |
+| pre-fix: `row*pw + col%pw`             |         0 |       +64 |         0 |
+| intermediate: `row*pwid + col%pwid`    |      +320 |      +320 |     -1120 |
+| fix: `row*part_width + col-part_start` |         0 |         0 |         0 |
 
-So this is **not** a wiring break and **not** adjacent-layer interference: four packed layers are
-bitwise, and at eight the prefill still produces the right first token, with the sequence drifting
-only 27 decode steps later - a ~1 ulp accumulation. Note the rate: the exact arms are 300-304 ms,
-slower than both the target and the 302.62 ms shipped row; only arms packing most layers reach
-275 ms.
+In the tiles that contain the tail (K offset 4096 and 8192), row 0 was exact and every later row
+was not; tile 0 has no tail and is exact throughout. That is what the "row 0 is always exact"
+observation above was seeing. The fix is the part's own width as the row stride and
+`col - part_start` as the column, with no modulo.
+
+**Why the layer sweep looked like accumulation.** The error is bounded - the last 1440 of 8960
+columns, i.e. all 768 columns of the final down K tile plus 672 of the middle one - so up to four
+packed layers never flipped an argmax in the 64-token decode. Identical greedy ids were **not** a
+bitwise certificate, only "no decision boundary crossed yet". The decisive check is the payload:
+the down's int8 codes and scales, and its dequantised output, are byte-equal to the graph's for
+blocks 0 and 4 at all three K tiles (measured with the in-model payload probe, 0 of 12 buffers
+differ; the dumps stay out of the tree). `test_ffn_pack_plane.py` pins the index; it fails at
+(1, 7520) if the pre-fix form is restored and at (0, 7520) for the intermediate
+`col % part_width` form.
+
+**Per-layer count sweep**, measured with the old index (non-wide pack, SiLU via `sw2_exp2`,
+per-layer plane slots; `--warmups 2 --cool-to 58`). The "identical" cells mean no argmax flip, not
+equality:
+
+| layers packed | TTFT ms | first token | ids vs baseline    |
+| ------------: | ------: | ----------: | :----------------- |
+|             1 |  300.27 |         738 | identical          |
+|             2 |  304.22 |         738 | identical          |
+|             4 |  301.31 |         738 | identical          |
+|             5 |  298.63 |         738 | differ at token 57 |
+|             6 |  297.86 |         738 | differ at token 57 |
+|             7 |  298.04 |         738 | differ at token 57 |
+|             8 |  298.81 |         738 | differ at token 27 |
+|            16 |  289.15 |         738 | differ             |
+|            28 |  275.96 |          11 | differ             |
+
+The monotone-in-layers signature is what a bounded per-layer corruption looks like; it is also
+what accumulation looks like, so the sweep could not choose between them, and only the payload
+diff could.
 
 **Exact-plan verification** (each plan read from its own `plan_out` object, so no pooled-payload
 aliasing) shows the pack's quantisation equals the graph's bitwise in the **non-wide** form:
 
 | block | baseline scales (rows 0-1) | pack | payload | stride |
-| ---: | --- | --- | --- | --- |
-| 0 | 0.03719702 / 0.03764893 | same | same | 4096 |
-| 1 | 0.26625812 / 0.24034467 | same | same | 4096 |
-| 27 | 0.04832220 / 0.06015198 | same | same | 4096 |
+| ----: | -------------------------- | ---- | ------- | -----: |
+|     0 | 0.03719702 / 0.03764893    | same | same    |   4096 |
+|     1 | 0.26625812 / 0.24034467    | same | same    |   4096 |
+|    27 | 0.04832220 / 0.06015198    | same | same    |   4096 |
 
-Corrections this establishes: the graph quantises **per K tile** (0.0376 = 4.78/127, the 4096-window
-max), not over the full 8960-wide row; the **wide** form (8960-wide scan and payload) is the **wrong**
-direction (0.0923 against 0.0376); and the pre-fix `row*pw` plane addressing over-reads the ragged
-last part, while the per-part `pwid` form is the one the exact arms use.
+The 2026-12-08 full-row claim was wrong: the graph quantises **per K tile** (0.0376 = 4.78/127,
+the 4096-window max), not over the full 8960-wide row, so the **wide** form (8960-wide scan and
+payload) is the **wrong** direction - it takes a max over columns the graph quantises separately.
+What also does not stand is the earlier claim that the per-part `pwid` form was "the one the exact
+arms use": that form is the intermediate one in the table above, and it read the tail wrong from
+row 0.
 
-**Two code defects found while chasing this**, both in this session's uncommitted diff:
+**Two code defects found on the way, both closed.** `pack_geom` gained `silu` as a sixth element
+while two sites still read `key.pack[-1]` as *separate*. Qwen has
+`separate=True, silu=True` so it passed by luck; Gemma4's wide blocks (`separate=True,
+silu=False`) would raise `packed plan needs one dependency per gate/up submit`. Fixed to
+`key.pack[4]` (8e9fca982).
 
-- `pack_geom` gained `silu` as a sixth element, but two sites still read `key.pack[-1]` as
-  *separate* (`npu_linear.py:1558`, `:1824`). Qwen has `separate=True, silu=True` so it passed by
-  luck; Gemma4's wide blocks (`separate=True, silu=False`) would raise
-  `packed plan needs one dependency per gate/up submit`. Fixed to `key.pack[4]`.
-- `_payload_buffer` has **no slot**, so the gate/up activation payload - the `a_gate`/`a_up` row
-  scales the pack reads - is shared by every layer and both halves. This is the leading candidate
-  for the ~1 ulp that appears once several layers pack, and the next thing to give a per-layer slot.
+`_payload_buffer` had no slot, so the gate/up activation payload - the `a_gate`/`a_up` row scales
+the pack reads - was shared by every layer and both halves. Giving it a per-layer slot measured
+294.24 ms against 298.81 without it, with the same first token (738) and the same first divergent
+decode token (27), so it was not the defect.
+The dependency trace also confirms both gate and up producers are ordered before the down CALL
+(`pack.deps` are CALL sources, two for `separate=True`) and that the pack body runs
+(`params[9] == 0`, `PAYLOAD_REUSE` off). The residual was never a ~1 ulp in the packed rows; it was
+the tail-part index above.
 
-  **Both candidates are now closed (2026-12-09).** Threading `buffer_slot` into `_payload_buffer`'s
-  pool key - so a plan's activation payload is no longer shared with same-shape Linears - leaves the
-  8-layer arm unchanged: 294.24 ms, first token 738, still diverging first at **decode token 27**.
-  The dependency trace likewise confirms both gate and up producers are ordered before the down CALL
-  (`pack.deps` are CALL sources, two of them for `separate=True`), and that the pack body is what
-  runs (`params[9] == 0`, `PAYLOAD_REUSE` off). So the residual is a numerical ~1 ulp in the packed
-  rows, not ordering, not plane sharing and not payload sharing.
+**Provenance note on the scale numbers.** The values `0.06039684`, `0.06864133`, `0.06971241` and
+`0.08939131` in the sections above come from wide/aliased probes (pack shape `(128, 8960)`, stride
+8960). No artifact supports `0.06864133`; the non-wide plan's scales are the bitwise-equal
+`0.03719702 / 0.03764893` (block 0), `0.26625812 / 0.24034467` (block 1) and
+`0.04832220 / 0.06015198` (block 27). Treat the older numbers as history, not measurements of the
+current path.
 
-  **Provenance note on the scale numbers.** The values `0.06039684`, `0.06864133`, `0.06971241` and
-  `0.08939131` in the sections above come from wide/aliased probes (pack shape `(128, 8960)`, stride
-  8960). No artifact supports `0.06864133`; the non-wide plan's scales are the bitwise-equal
-  `0.03719702 / 0.03764893` (block 0), `0.26625812 / 0.24034467` (block 1) and
-  `0.04832220 / 0.06015198` (block 27). Treat the older numbers as history, not measurements of the
-  current path.
-
-Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **302.62 ms with
-identical ids** (+18.76 over 283.86); the pack arms that beat the target (275-277 ms) still differ in
-ids, and the arms with exact ids (300-304 ms) do not beat it. Qwen3-0.6B **156.24 ms** (+2.41).
+Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **275.75 ms /
+18.176 tok/s with identical ids** (pack, 2.86 % under 283.86; the unpacked arm was 302.62).
+Qwen3-0.6B **156.24 ms** (+2.41, the only row still marginal against 153.83).
