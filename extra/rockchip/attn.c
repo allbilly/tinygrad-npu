@@ -363,6 +363,36 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
 #endif
   {
 #if RK_F16PV
+#if RK_F16PV4
+    if (D_ == 64 && H_ == 16 && KVH_ == 2 && nh == 4) {
+      /* Four-head PV hoist for the one 16/2/64 geometry in the fleet (MiniCPM4-0.5B). One V load
+         per key per 16 lanes feeds all four heads; each head keeps its own accumulator and still
+         sums j ascending with the same p*v product, so it is bitwise against the per-head loop.
+         Measured 12.7 -> 12.0 us/call (pool dispatch wall, 5 rounds x 200 calls, pos=128); the
+         reads were L1-hot, which is why this is small - it removes 3 of 4 loads, not bandwidth. */
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+        H8 b0[4], b1[4];
+        for (int t = 0; t < 4; t++) { b0[t] = (H8){0,0,0,0,0,0,0,0}; b1[t] = (H8){0,0,0,0,0,0,0,0}; }
+        for (int j = 0; j <= last; j++) {
+          const __fp16 *vj = v + ((size_t)bh_kv * CAP + j) * D_ + d0;
+          const H8 v0 = *(const H8 *)(vj), v1 = *(const H8 *)(vj + 8);
+          for (int t = 0; t < 4; t++) {
+            const __fp16 p16 = (__fp16)sc[t][j];
+            const H8 pv = (H8){p16, p16, p16, p16, p16, p16, p16, p16};
+            b0[t] = b0[t] + pv * v0;
+            b1[t] = b1[t] + pv * v1;
+          }
+        }
+        for (int t = 0; t < 4; t++) {
+          float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_ + d0;
+          *(F4 *)(oi)      = (F4){b0[t][0], b0[t][1], b0[t][2], b0[t][3]};
+          *(F4 *)(oi + 4)  = (F4){b0[t][4], b0[t][5], b0[t][6], b0[t][7]};
+          *(F4 *)(oi + 8)  = (F4){b1[t][0], b1[t][1], b1[t][2], b1[t][3]};
+          *(F4 *)(oi + 12) = (F4){b1[t][4], b1[t][5], b1[t][6], b1[t][7]};
+        }
+      }
+    } else
+#endif
     if (D_ % 8 == 0 && nh <= 4) {   /* qwen2-05b's 3/4-head groups only; nh<=8 was a silent change to tinyllama */
       /* fp16 PV for the fp32-head geometries (qwen2-05b's 7:1 / dim-64 parts get nh=3 or 4): one H8 load and
          one half-precision FMA per key per 8 lanes, instead of four H4 loads, four widens and four fp32 FMAs per

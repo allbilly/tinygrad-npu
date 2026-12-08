@@ -103,6 +103,74 @@ def source_identity() -> dict:
 # ran fused and the <1% differences were noise.
 FUSE_LINEARS = True
 
+def install_minicpm4_host(model, arch: str) -> int:
+  """Fold MiniCPM4's two per-layer norms and its scaled stream adds into the NPU consumers.
+
+  Returns the number of blocks installed (0 = not eligible, graph path kept). All-or-nothing: if any
+  block's consumers are not single-tile NPULinears, nothing is installed. The norm path is the
+  landed `attn_q_a_norm` construction (`norm=` on the fused Linear's quantise); `norm_exact` picks
+  the division-form arithmetic that is bitwise with `rmsnorm_native`. The residual path sets
+  `res_scale` on `attn_output`/`ffn_down` so their dequantise emits the graph's own
+  `fma(y, rs, x)`. Requires `fuse_linears` and `replace_linears` to have run.
+  """
+  if arch != "minicpm":
+    return 0
+  import tinygrad.llm.model as _M
+  from kernels.npu.npu_linear import NPULinear as _NPULinear, K_TILE as _K_TILE, TILE as _LINEAR_TILE
+  def _norm_consumer(linear, width: int) -> bool:
+    if not isinstance(linear, _NPULinear) or (linear.columns, linear.depth) != (width, 1024):
+      return False
+    # One column tile and one K tile is exactly the norm branch's contract; the packer then has one
+    # entry for `(tile, 0)`. Geometry only, so this can be checked before `prepare`.
+    tile = _LINEAR_TILE if _LINEAR_TILE in linear.grids else linear.tile
+    return linear.columns <= tile and linear.depth <= _K_TILE
+  blocks = list(getattr(model, 'blk', []))
+  eligible = bool(blocks) and all(
+    type(b) is _M.TransformerBlock and isinstance(b, _M.FFNBlock)
+    and _norm_consumer(getattr(b, 'attn_qkv', None), 1280)
+    and _norm_consumer(getattr(b, 'ffn_gateup', None), 8192)
+    and isinstance(getattr(b, 'attn_output', None), _NPULinear)
+    and isinstance(getattr(b, 'ffn_down', None), _NPULinear)
+    and getattr(b.config, 'residual_scale', 1.0) != 1.0
+    for b in blocks)
+  if not eligible:
+    if blocks: print("minicpm4 host: consumers are not single-tile NPULinears; graph norms kept", flush=True)
+    return 0
+  for b in blocks:
+    # Realized here, outside the JIT capture: the quantise reads the weight's address from the plan,
+    # and a lazy cast would realize inside the capture (usage of device disallowed).
+    b._attn_norm_w16 = b.attn_norm.weight.half().contiguous().realize()
+    b._ffn_norm_w16 = b.ffn_norm.weight.half().contiguous().realize()
+    b.attn_norm_fused = b.ffn_norm_fused = True
+    b.attn_output.res_scale = b.ffn_down.res_scale = b.config.residual_scale
+    b.attn_output.fuses_residual_scale = b.ffn_down.fuses_residual_scale = True
+  print(f"minicpm4 host: {len(blocks)} blocks, attn_norm->qkv and ffn_norm->gateup, "
+        f"residual scale {blocks[0].config.residual_scale:.5f}", flush=True)
+  return len(blocks)
+
+
+def install_minicpm4_swiglu(model, arch: str) -> int:
+  """Install `swiglu_native` on every MiniCPM4 FFN block's fused gate/up output.
+
+  MiniCPM4's 8192-wide fused gate|up is already handled by the global path at half=4096
+  (`rockchip_swiglu_1_4096` at T=1, `rockchip_swiglu2_128_4096` at T=128). This per-block install
+  makes that contract explicit, so a later change to the global width allowlist cannot silently
+  move MiniCPM4's decode back to the graph. Returns the number of blocks installed.
+  """
+  if arch != "minicpm":
+    return 0
+  import tinygrad.llm.model as _M
+  from kernels.cpu import swiglu_native as _swiglu
+  installed = 0
+  for block in getattr(model, "blk", []):
+    if getattr(block, "ffn_gateup", None) is None or not _M._swiglu_config_ok(block.config):
+      continue
+    block.cpu_swiglu_fused = _swiglu.gated_any
+    block.cpu_swiglu = _swiglu.gated2
+    installed += 1
+  if installed: print(f"minicpm4 swiglu: {installed} blocks", flush=True)
+  return installed
+
 
 def main(*, replay_installed: bool = False) -> int:
     parser = argparse.ArgumentParser()
@@ -233,6 +301,20 @@ def main(*, replay_installed: bool = False) -> int:
     # Installed here so tinygrad/llm/model.py stays on upstream; the log records whether it applied.
     from last_token_ffn import install as install_last_token_ffn
     install_last_token_ffn(model)
+    # ChatGLM3: gate|up is one 27392-wide buffer (`split_at=13696` misses the 24384 tile boundary)
+    # and the graph then fuses the gated activation into one scalar-per-lane kernel (`E_3424_4`:
+    # 28 calls, 4.89 ms of a 201 ms token). The native single-buffer kernel transcribes the same
+    # exp2 polynomial and `(g/d)*u` order (`check_chatglm3_swiglu.py`: 0 differing values on the
+    # real block) and splits the lane loop across the pool at decode; the two-buffer hook covers
+    # the split and separate gate/up layouts. Installed per block, so no other model changes.
+    if kv.get("general.architecture") == "chatglm":
+      from kernels.cpu import swiglu_native as _swiglu
+      chatglm_blocks = 0
+      for block in getattr(model, "blk", []):
+        block.cpu_swiglu_fused = _swiglu.gated_any
+        block.cpu_swiglu = _swiglu.gated2
+        chatglm_blocks += 1
+      if chatglm_blocks: print(f"chatglm swiglu: {chatglm_blocks} blocks", flush=True)
     # Gemma3n AltUp: snapshot both FP16 projection tables once, after load and before any JIT
     # capture. The production recipe pins ONPU_STATIC_GEMM_ROWS=8; `configure` returns 0 for every
     # model without the two AltUp tables, so this is inert outside Gemma3n.
@@ -298,6 +380,8 @@ def main(*, replay_installed: bool = False) -> int:
           if qa_fused: print(f"qa norm fused: {qa_fused}", flush=True)
         except Exception as e:
           print(f"qa norm fusion skipped: {type(e).__name__}: {e}", flush=True)
+        install_minicpm4_host(model, kv.get("general.architecture"))
+        install_minicpm4_swiglu(model, kv.get("general.architecture"))
         # Gemma3n FFN: one host kernel for the threshold + tanh-GELU + gate*up on the fused buffer.
         # `gated` returns None outside the supported prefill geometry, so decode keeps the graph.
         try:

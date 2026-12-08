@@ -256,14 +256,19 @@ def _swiglu_native_module():
   return gated, supported
 
 
+def _swiglu_config_ok(config:TransformerConfig) -> bool:
+  """The native kernel computes (g / (1 + exp2(-g*log2e))) * up, i.e. plain SiLU.
+
+  Gemma4 sets ffn_activation='gelu_tanh', and without this check its 35 layers computed the wrong
+  activation (measured: 20 calls of rockchip_swiglu2_128_12288 and 15 of rockchip_swiglu_128_6144).
+  """
+  return (config.ffn_activation in ("silu", "")
+          and config.swiglu_alpha == 1.0 and config.swiglu_limit is None
+          and config.swiglu_up_bias == 0.0 and config.situ is None)
+
+
 def _swiglu_ok(gateup:Tensor, half:int, config:TransformerConfig) -> bool:
-  # swiglu_native computes (g / (1 + exp2(-g*log2e))) * up, i.e. SiLU. It is only valid for SiLU models:
-  # Gemma4 sets ffn_activation='gelu_tanh', and without this check its 35 layers computed the wrong
-  # activation (measured: 20 calls of rockchip_swiglu2_128_12288 and 15 of rockchip_swiglu_128_6144).
-  if config.ffn_activation not in ("silu", ""):
-    return False
-  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
-          and config.swiglu_up_bias == 0.0 and config.situ is None):
+  if not _swiglu_config_ok(config):
     return False
   _, supported = _swiglu_native_module()
   return supported is not None and supported(gateup, half)
@@ -300,11 +305,9 @@ def _swiglu2_module():
 
 
 def _swiglu2_ok(gate:Tensor, up:Tensor, config:TransformerConfig) -> bool:
-  # Same SiLU-only rule as _swiglu_ok above; see the comment there.
-  if config.ffn_activation not in ("silu", ""):
-    return False
-  if not (config.swiglu_alpha == 1.0 and config.swiglu_limit is None
-          and config.swiglu_up_bias == 0.0 and config.situ is None):
+  # Same SiLU-only rule as _swiglu_ok above; see the comment there. Still `rows >= THREADS`: the
+  # global path does not claim decode, which is installed per block by `bench_llm` where it is measured.
+  if not _swiglu_config_ok(config):
     return False
   gated2, supported2 = _swiglu2_module()
   return supported2 is not None and supported2(gate, up)
@@ -820,6 +823,8 @@ class LoopCtrl:
 class FFNBlock:
   # Set by blocks whose `_attention` can hand its residual to `attn_output` (see `__call__`).
   fused_residual_attn = False
+  # Optional per-block native gated activation, installed by `bench_llm` for ChatGLM3:
+  # `cpu_swiglu_fused(gateup, half)` for the single-buffer layout, `cpu_swiglu(gate, up)` for two.
   def __init__(self, config:TransformerConfig):
     self.config = config
 
@@ -919,7 +924,7 @@ class FFNBlock:
         if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
         out = out + shexp
       return out
-    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None:
+    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None and not getattr(self, 'ffn_norm_fused', False):
       # Take the gated activation straight from the gate/up INT8 planes instead of the fp32 halves
       # (`128 x 24576` fp32 per block). A tuple is `(token, pack)`: the down projection fills its
       # own payload from those planes (`ffn_pack_native`), and the token is only its geometry. None
@@ -931,13 +936,17 @@ class FFNBlock:
             "the FFN's packed activation needs a down projection that accepts one"
           return _down(tail[0], pack=tail[1])
         return _down(tail)
-    if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False):
+    if hasattr(self, 'ffn_gateup') and getattr(self.ffn_gateup, "accepts_split", False) and not getattr(self, 'ffn_norm_fused', False):
       # The fused gate/up is tiled at the gate width, so its two halves are already separate pieces:
       # take them directly instead of cat'ing a 2*half-wide buffer and slicing it back (Gemma4's cat is
       # E_128_6144_4, 31.39 ms of a 625 ms prefill; Qwen2.5's is E_128_8960_2, 21.95 ms of 352).
       split = self.ffn_gateup(x, split_at=self._gateup_width)
       if split is not None:
         g, u = split
+        # Per-block native gated activation (ChatGLM3, installed by `bench_llm`): the graph's own
+        # fusion emits one scalar-per-lane kernel over 13696 elements per layer, 4.89 ms/token.
+        if (native := getattr(self, "cpu_swiglu", None)) is not None and _swiglu_config_ok(self.config):
+          return _down(native(g, u))
         if SWIGLU_NATIVE and _swiglu2_ok(g, u, self.config):
           return _down(_swiglu2_gated(g, u))
         if self.config.ffn_activation == "gelu_tanh" and self.config.situ is None and not ((self.config.swiglu_limit or 0) > 0):
@@ -946,9 +955,15 @@ class FFNBlock:
         return _down(gated_activation(g, u, self.config))
     if hasattr(self, 'ffn_gateup'):
       # gate/up fused into one GEMM by npu_linear.fuse_linears: one activation quantisation and, at
-      # m==1, one NPU submit instead of two. Exact: weight scales are per output row.
-      gateup = self.ffn_gateup(x)
+      # m==1, one NPU submit instead of two. Exact: weight scales are per output row. The folded
+      # `ffn_norm` rides in this call's quantise (`norm=`), so no graph norm runs before it.
+      gateup = (self.ffn_gateup(x, norm=(self._ffn_norm_w16, self.ffn_norm.eps), norm_exact=True)
+                if getattr(self, 'ffn_norm_fused', False) else self.ffn_gateup(x))
       w = self._gateup_width
+      # Per-block native single-buffer SwiGLU (ChatGLM3: gate|up is one 27392-wide buffer and the
+      # graph's E_3424_4 reads both halves from it, so no copy is needed).
+      if (native := getattr(self, "cpu_swiglu_fused", None)) is not None and _swiglu_config_ok(self.config):
+        return _down(native(gateup, w))
       if SWIGLU_NATIVE and _swiglu_ok(gateup, w, self.config):
         return _down(_swiglu_gated(gateup, w))
       if GELU_NATIVE and _gelu_ok(gateup, w, self.config):
@@ -956,6 +971,8 @@ class FFNBlock:
       gate_in, up_in = gateup[..., :w], gateup[..., w:]
     else:
       gate_in, up_in = self.ffn_gate(x), self.ffn_up(x)
+    if (native := getattr(self, "cpu_swiglu", None)) is not None and _swiglu_config_ok(self.config):
+      return _down(native(gate_in, up_in))
     return _down(gated_activation(gate_in, up_in, self.config))
 
   # given the token-prefix match, return how much cached state this block can still reuse
@@ -978,7 +995,10 @@ class FFNBlock:
     def _run(x:Tensor, start_pos:StartPos, idx_mask:Tensor|None, tokens:Tensor|None):
       if hasattr(self, 'ple'): x = x + self.ple(x, start_pos)  # (B, T, hc, D)
       def attend(h:Tensor, residual:Tensor|None=None) -> tuple[Tensor, Tensor|None]:
-        h = self.attn_norm(h)
+        # The block norm can be folded into the fused qkv Linear's activation quantise
+        # (`norm=`), which deletes its reduce + apply pair. The install that sets the flag
+        # (`bench_llm`) is all-or-nothing per model, and `_attention` passes the weight.
+        h = h if getattr(self, 'attn_norm_fused', False) else self.attn_norm(h)
         mask = self._indexer_mask(h, start_pos, idx_mask)
         # `residual` is only meaningful for blocks that fuse it into `attn_output`'s dequantise
         # (`fused_residual_attn`); GDN/MLA/compressed blocks inherit `FFNBlock`, which leaves it False,
@@ -986,19 +1006,24 @@ class FFNBlock:
         if residual is None: return self._attention(h, start_pos, mask), mask
         return self._attention(h, start_pos, mask, residual), mask
       # MiniCPM4 weights both stream adds by `residual_scale` (reference model.py:288,291), which is
-      # `x + rs*sublayer(x)`. The fused branch hands the residual to the dequantise, which only adds
-      # it (`dequant + r`), so it can express the unscaled form alone. At rs != 1.0 use the explicit
-      # arms; scaling the stream instead of the sublayer output transposes the operands.
+      # `x + rs*sublayer(x)`. The fused branch hands the residual to the dequantise; with a scale it
+      # emits the graph's own `fma(y, rs, x)` instead of `y + x` (`NPULinear.res_scale`). At rs != 1.0
+      # a consumer without that support keeps the explicit arm: scaling the stream instead of the
+      # sublayer output transposes the operands.
       rs = self.config.residual_scale
-      if self.fused_residual_attn and rs == 1.0:
+      # The scaled fused add is emitted only by the single-row dequantise (the only geometry whose
+      # plan this install was checked on); prefill keeps the explicit `x + rs*y` kernel.
+      fuse_rs = (rs != 1.0 and isinstance(x.shape[1], int) and x.shape[1] == 1)
+      if self.fused_residual_attn and (rs == 1.0 or (fuse_rs and getattr(self.attn_output, 'fuses_residual_scale', False))):
         # The attention branch hands its residual to `attn_output`, whose fused C adds it in the
         # dequantise: that deletes the separate residual pass (`E_65536_4` is 4.9 ms of TinyLlama's
-        # prefill). Same two fp32 operations in the same order, so it is bitwise.
+        # prefill). Same fp32 operations in the same order, so it is bitwise.
         res_attn = lambda xs, sublayer: sublayer(xs, xs)
       else:
         res_attn = (lambda xs, sublayer: (xs + (ret:=sublayer(xs))[0], ret[1])) if rs == 1.0 else \
                    (lambda xs, sublayer: (xs + rs*(ret:=sublayer(xs))[0], ret[1]))
-      if (FFN_RESIDUAL_FUSED and rs == 1.0 and getattr(self, "ffn_down", None) is not None
+      if (FFN_RESIDUAL_FUSED and (rs == 1.0 or (fuse_rs and getattr(self.ffn_down, 'fuses_residual_scale', False)))
+          and getattr(self, "ffn_down", None) is not None
           and not hasattr(self, 'ffn_gate_exps') and getattr(self.ffn_down, "accepts_residual", False)):
         # The ffn residual has no fused path in this block today; `_feed_forward(residual=)` gives it
         # the same treatment `attn_output` already gets, deleting one hidden-width add per layer.
@@ -1009,7 +1034,11 @@ class FFNBlock:
       if self.config.hc is not None: res_attn, res_ffn = self.hc_attn, self.hc_ffn
       elif self.config.attn_res_block_size: res_attn, res_ffn = self.attn_res_score, self.ffn_res_score
       x, idx_mask = res_attn(x, attend)
-      def _ffn(h, r=None): return (self._feed_forward(self.ffn_norm(h), tokens, r), None)
+      def _ffn(h, r=None):
+        # Same fold as `attend`: the fused gate/up consumes the raw activation and normalises
+        # inside its quantise, so the graph's `ffn_norm` pair disappears.
+        h = h if getattr(self, 'ffn_norm_fused', False) else self.ffn_norm(h)
+        return (self._feed_forward(h, tokens, r), None)
       out = res_ffn(x, _ffn)[0].contiguous()
       return (out, idx_mask) if idx_mask is not None else out
     out = _run(x, start_pos, idx_mask, tokens)
@@ -1061,8 +1090,10 @@ class TransformerBlock(FFNBlock):
     elif hasattr(self, 'attn_qkv'):
       # q/k/v fused into one GEMM by extra/rockchip/npu_linear.py:fuse_linears -- one NPU submit
       # and one activation quantisation instead of three. Exact: the weight scales are per output
-      # row, so the concatenated GEMM reproduces each column bit for bit.
-      qkv = self.attn_qkv(x)
+      # row, so the concatenated GEMM reproduces each column bit for bit. When the block norm is
+      # folded, this consumer normalises inside its quantise (`norm=`) and the graph norm is gone.
+      qkv = (self.attn_qkv(x, norm=(self._attn_norm_w16, self.attn_norm.eps), norm_exact=True)
+             if getattr(self, 'attn_norm_fused', False) else self.attn_qkv(x))
       qw, kw, vw = self._qkv_widths
       q, k, v = qkv[..., :qw], qkv[..., qw:qw+kw], qkv[..., qw+kw:qw+kw+vw]
     else:

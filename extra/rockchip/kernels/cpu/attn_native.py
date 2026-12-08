@@ -108,6 +108,15 @@ PVFLASH = False
 PVHOISTD = False
 # fp16 PV for the fp32-head geometries (qwen2-05b 7:1 / dim 64). NUMERICS-CHANGING: gate with ppl_gate.
 F16PV = True
+# nh==4 D==64 PV hoisted across the four heads of one worker slice: one V load per key per 16 lanes
+# and four fp16 accumulators, instead of four passes over V. Bitwise against RK_F16PV (each head
+# still sums j ascending with the same p*v product). MEASURED in-model-geometry cost, dispatch wall
+# from the pool's own accounting, 5 rounds x 200 calls, same buffers, pos=128: 12.7 -> 12.0 us/call.
+# 16/2/64 is MiniCPM4-0.5B's only geometry, so the compile-time guard keeps every other model on the
+# shipped branch. Small (5%), but it is the one bitwise lever left in this kernel: fp16 QK measured
+# 18.2 us (slower), two keys per QK iteration 12.9 (flat), and the phase split is QK 4.9 / softmax
+# 2.6 / PV 4.5 of 12.5.
+F16PV4 = True
 # fp16 H8 QK for the 8:1 / dim-64 decode geometry (tinyllama). NUMERICS-CHANGING: ppl gate.
 F16D = False   # fp16 QK for 8:1/dim-64: SLOWER, 37.676/39.905 against 37.635/38.635 off (+1.27 ms at the same 69.3 C), ids identical
 # Attribution only: "qk"/"sm" stub that phase of the decode kernel. Results are garbage.
@@ -224,6 +233,7 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_F16PV", "1" if F16PV else "0")
   body = body.replace("RK_PVFLASH", "1" if PVFLASH else "0")
   body = body.replace("RK_F16D", "1" if F16D else "0")
+  body = body.replace("RK_F16PV4", "1" if F16PV4 else "0")
   body = body.replace("RK_SKIPQKD", "1" if ATTN_D_PHASE == "qk" else "0")
   body = body.replace("RK_SKIPSMD", "1" if ATTN_D_PHASE == "sm" else "0")
   body = body.replace("RK_QK44", "1" if QK44 else "0")

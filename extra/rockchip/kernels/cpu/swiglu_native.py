@@ -98,8 +98,9 @@ void {name}(void *args) {{
         # prefill kernel's 1.2 ns/element. Split the float4 lane loop instead: each helper owns a
         # disjoint slice of `half/4` and every element's arithmetic is untouched, so it is bitwise.
         nvec = max(1, half // 4)
-        loop = (f"  for (int j = {nvec} * group / {THREADS}; j < {nvec} * (group + 1) / {THREADS}; j++)\n"
-                f"    sw_row_range(0, {half}, out, in, j, j + 1);"
+        loop = (f"  for (int row = 0; row < {rows}; row++)\n"
+                f"    for (int j = {nvec} * group / {THREADS}; j < {nvec} * (group + 1) / {THREADS}; j++)\n"
+                f"      sw_row_range(row, {half}, out, in, j, j + 1);"
                 if rows < THREADS else
                 f"  for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)\n"
                 f"    sw_row(row, {half}, out, in);")
@@ -142,6 +143,13 @@ def _rows(x: Tensor, half: int) -> int | None:
     return n
 
 
+def _shape_ok(x: Tensor, half: int, min_rows: int) -> bool:
+    r = _rows(x, half)
+    return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
+            and isinstance(half, int) and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
+            and r is not None and min_rows <= r <= 512)
+
+
 def supported(x: Tensor, half: int) -> bool:
     """Contiguous fp32 gate/up on CPU whose last dim is 2*half; leading dims are rows.
 
@@ -149,7 +157,6 @@ def supported(x: Tensor, half: int) -> bool:
     so the row count is the product of the leading dims, exactly as the emitted elementwise kernel
     folds them.
     """
-    r = _rows(x, half)
     # Single-row eligibility is decided by width, because the emitted kernel this replaces is not the
     # same code at every width. Measured per call, 24 calls each, same expression, bitwise equal:
     #   half=3584 (0.8B): graph 42.1 us  -> native 16.5 us   (native 2.5x faster)
@@ -165,9 +172,23 @@ def supported(x: Tensor, half: int) -> bool:
     # The 6144 measurement below is a different width whose graph emission is 3x better per element, so
     # a single threshold cannot express this: names are added as they are measured.
     single_ok = half <= 4096 or half in (4864, 5632, 8960)
-    return (x.ndim >= 1 and x.dtype is dtypes.float and x.device == "CPU"
-            and half > 0 and half % 4 == 0 and x.shape[-1] == 2 * half
-            and r is not None and 1 <= r <= 512 and (r >= THREADS or single_ok))
+    return _shape_ok(x, half, 1 if single_ok else THREADS)
+
+
+#: Widths a per-block install has measured at 0 differing values. `supported`'s allowlist is the
+#: graph-vs-native speed measurement for the *global* path; this list is the explicit-install list,
+#: so a new geometry has to be added here with its own check (ChatGLM3 13696, MiniCPM4 4096).
+INSTALLED_HALVES = (4096, 13696)
+
+
+def supported_any(x: Tensor, half: int) -> bool:
+    """The single-buffer layout for a geometry the caller installs explicitly.
+
+    ChatGLM3: half=13696 at one row measured 0 differing and ~16 us/call against the graph's 174 us.
+    MiniCPM4: half=4096 (one 8192-wide gate|up buffer) is already the global path's kernel
+    (`rockchip_swiglu_1_4096`); the per-block install pins the same kernel for decode.
+    """
+    return half in INSTALLED_HALVES and _shape_ok(x, half, 1)
 
 
 _MATH2 = r"""
@@ -196,13 +217,25 @@ static void sw2_row(int row, int half, float *out, const float *gate, const floa
     dst[j] = (g / d) * u4[j];
   }
 }
+/* The decode arm: rows < THREADS cannot be split by row, so each helper owns a disjoint slice of the
+   float4 lane loop. Same `(g/d)*u` per lane, so still bitwise. */
+static inline void sw2_row_range(int row, int half, float *out, const float *gate, const float *up, int j0, int j1) {
+  const F4 *g4 = (const F4 *)(gate + (long)row * half);
+  const F4 *u4 = (const F4 *)(up + (long)row * half);
+  F4 *dst = (F4 *)(out + (long)row * half);
+  for (int j = j0; j < j1; j++) {
+    F4 g = g4[j];
+    F4 d = (F4)1.0f + sw2_exp2(g * (F4)-1.4426950216293335f);
+    dst[j] = (g / d) * u4[j];
+  }
+}
 """
 
 def _build2(rows: int, half: int) -> UOp:
   """gate and up in their own buffers, so the caller never has to cat them into one."""
   import thread_split
   name = f"rockchip_swiglu2_{rows}_{half}"
-  if not (thread_split.pool_ready() and rows >= THREADS):
+  if not thread_split.pool_ready():
     body = _MATH2 + f"""
 void {name}(void *args) {{
   float *out = *(float **)args;
@@ -210,7 +243,7 @@ void {name}(void *args) {{
   const float *up = *((const float **)args + 2);
   for (int row = 0; row < {rows}; row++) sw2_row(row, {half}, out, gate, up);
 }}"""
-  else:
+  elif rows >= THREADS:
     body = _MATH2 + thread_split.POOL_PRELUDE + f"""
 static void {name}_part(void **ctx, int unused, int group) {{
   (void)unused;
@@ -219,6 +252,28 @@ static void {name}_part(void **ctx, int unused, int group) {{
   const float *up = (const float *)ctx[2];
   for (int row = {rows} * group / {THREADS}; row < {rows} * (group + 1) / {THREADS}; row++)
     sw2_row(row, {half}, out, gate, up);
+}}
+void {name}(void *args) {{
+  void *ctx[3];
+  ctx[0] = *(void **)args;
+  ctx[1] = *((void **)args + 1);
+  ctx[2] = *((void **)args + 2);
+  if (RK_DISPATCH({name}_part, ctx, {THREADS}) != 0)
+    for (int g = 0; g < {THREADS}; g++) {name}_part(ctx, 0, g);
+}}"""
+  else:
+    # Decode: every row is one row. Split the lane loop instead of the row loop; the partition is
+    # disjoint in `j` and the arithmetic per lane is untouched, so the result stays bitwise.
+    nvec = max(1, half // 4)
+    body = _MATH2 + thread_split.POOL_PRELUDE + f"""
+static void {name}_part(void **ctx, int unused, int group) {{
+  (void)unused;
+  float *out = (float *)ctx[0];
+  const float *gate = (const float *)ctx[1];
+  const float *up = (const float *)ctx[2];
+  for (int row = 0; row < {rows}; row++)
+    for (int j = {nvec} * group / {THREADS}; j < {nvec} * (group + 1) / {THREADS}; j++)
+      sw2_row_range(row, {half}, out, gate, up, j, j + 1);
 }}
 void {name}(void *args) {{
   void *ctx[3];
@@ -250,17 +305,21 @@ def _program2(rows: int, half: int) -> UOp:
   return prog
 
 
-def supported2(gate: Tensor, up: Tensor) -> bool:
+def supported2(gate: Tensor, up: Tensor, min_rows: int = THREADS) -> bool:
   if gate.shape != up.shape or gate.dtype is not dtypes.float or gate.device != "CPU": return False
   half = gate.shape[-1]
   if not isinstance(half, int) or half <= 0 or half % 4: return False
   rows = _rows(gate, half)
-  return rows is not None and 1 <= rows <= 512 and rows >= THREADS
+  return rows is not None and 1 <= rows <= 512 and rows >= min_rows
 
 
 def gated2(gate: Tensor, up: Tensor) -> Tensor:
-  """silu(gate) * up with the two halves in their own buffers -- bitwise with `gated`."""
-  if not supported2(gate, up):
+  """silu(gate) * up with the two halves in their own buffers -- bitwise with `gated`.
+
+  `min_rows=1` here, unlike `supported2`'s default: the per-block install is what decides to take
+  this on decode, and the kernel's lane arm covers rows < THREADS.
+  """
+  if not supported2(gate, up, 1):
     raise ValueError(f"native swiglu2 needs two contiguous fp32 CPU tensors, got {gate.shape} {up.shape}")
   half, lead, rows = gate.shape[-1], gate.shape[:-1], _rows(gate, gate.shape[-1])
   out = Tensor.empty(rows * half, device="CPU", dtype=dtypes.float).custom_kernel(
@@ -269,13 +328,25 @@ def gated2(gate: Tensor, up: Tensor) -> Tensor:
   return out.reshape(*lead, half)
 
 
-def gated(gateup: Tensor, half: int) -> Tensor:
-    if not supported(gateup, half):
-        raise ValueError(f"native swiglu needs contiguous fp32 [..., {2*half}] on CPU, got "
-                         f"{gateup.shape} {gateup.dtype} {gateup.device}")
+def _gated(gateup: Tensor, half: int) -> Tensor:
     lead, rows = gateup.shape[:-1], _rows(gateup, half)
     if rows is None: raise ValueError("native swiglu needs concrete leading dims")
     x = gateup.contiguous().reshape(rows * 2 * half)
     out = Tensor.empty(rows * half, device="CPU", dtype=dtypes.float).custom_kernel(
         x, fxn=lambda o, i: _program(o, i, rows, half))[0]
     return out.reshape(*lead, half)
+
+
+def gated(gateup: Tensor, half: int) -> Tensor:
+    if not supported(gateup, half):
+        raise ValueError(f"native swiglu needs contiguous fp32 [..., {2*half}] on CPU, got "
+                         f"{gateup.shape} {gateup.dtype} {gateup.device}")
+    return _gated(gateup, half)
+
+
+def gated_any(gateup: Tensor, half: int) -> Tensor:
+    """`gated` for a caller that owns the width/row decision (see `supported_any`)."""
+    if not supported_any(gateup, half):
+        raise ValueError(f"native swiglu needs contiguous fp32 [..., {2*half}] on CPU, got "
+                         f"{gateup.shape} {gateup.dtype} {gateup.device}")
+    return _gated(gateup, half)
