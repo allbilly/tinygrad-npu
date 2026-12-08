@@ -347,11 +347,26 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   row-1 split is therefore the only part of this probe I would trust, and it repeats the pattern
   seen in every earlier A/B.
 
-  Where the session stands: the pack is bitwise on its own inputs, its schedule is the baseline's
-  minus the gated activation, and the same-x comparison says row 0 agrees and row 1 does not - with
-  every selection mechanism in the harness (plan key, pooled buffer, slot) capable of producing that
-  pattern on its own. I have not been able to build a probe that isolates row 1 without one of those
-  confounds, and I am not going to keep adding them. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  **Clean A/B: the pack's row-1 maximum is not in the row (2026-12-08).** With exact plans from
+  `plan_out`, distinct `buffer_slot` 0/half, and part-aware views, block 0 and the same `x`:
+
+  | quantity | result |
+  | --- | --- |
+  | gate plane vs baseline `g` | **bitwise** |
+  | up plane vs baseline `u` | **bitwise**, max diff 0 |
+  | activation vs `gated2` | max diff **4.8e-07** (ulps) |
+  | row-1 row maximum | **7.670399188995361 in both** |
+  | row-1 quantise scale | base **0.06039684** (= max/127), pack **0.06864133** |
+
+  The pack's scale implies a maximum of **8.7174**, which does not occur anywhere in that activation
+  row. So the pack's max scan reads a value outside the row's 4096-column window (or scales one
+  differently), and everything downstream - the codes, the scales from row 1 on, the FFN output -
+  follows from that. That is the first fully self-consistent explanation of the row-0/row-1 split:
+  row 0's maximum happens to come from a column inside the window, row 1's does not.
+
+  The next probe is therefore exact: dump the pack's argmax (row, col) for the broken row inside the
+  C, and compare it with the column of the true maximum. A `pk_plane` mapping that is right for
+  small columns and wrong past a part boundary would produce exactly this. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
