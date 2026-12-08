@@ -398,7 +398,28 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   but not effective, and that is the remaining defect.
 
   Speed is no longer the problem: the wide form already lands at 255 ms with a bitwise gate plane
-  and a bitwise dequantise. The remaining work is confined to the pack's max scan. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  and a bitwise dequantise. The remaining work is confined to the pack's max scan.
+
+  **The emitted addressing is correct, and the pack still reads out-of-row values (2026-12-08).**
+  With the wide form and both fixes applied, the generated call sites are exactly right:
+
+  ```c
+  const F4 g0 = pk_dq4(pk_plane(gate, r0 + 0, col), gs[r0 + 0], gw + col);
+  const F4 g1 = pk_dq4(pk_plane(gate, r0 + 1, col), gs[r0 + 1], gw + col);
+  ...
+  const int col = 0 + c;                       // k0 = 0, scan c < 8960
+  const int pwid = ((part + 1) * 1504 <= 8960 ? 1504 : 8960 - part * 1504);
+  return base + (long)part * 1504 * 128 + (long)row * pwid + (col % pwid);
+  ```
+
+  Per-lane rows, full-row scan, per-part stride, part bases at `offset*rows`. And yet the pack's
+  row-1 scale is 0.08939131 (implied max 11.35) against a row maximum of 7.670399. My offline view
+  of the same plane reproduces the baseline's `g` **bitwise**, so the plane's contents and layout
+  are not in doubt; the pack's reads of it are. That contradiction is not something I can resolve
+  by inspection - the emitted arithmetic is identical to the offline one.
+
+  Arms measured this turn: wide + partial scan 255.19 (first 220), + per-part stride 255.19 (220),
+  + pooled full scan 276.33 (first 824). All fail the ids gate; the correct-id row remains 302.62. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
