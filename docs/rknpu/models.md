@@ -190,6 +190,21 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   `packed_matmul_int8_fused(dense, e[3], e[4], 8960, column_offset=0)` versus whatever
   `NPULinear.__call__(split_at=8960)` builds (its entry, column offset and weight).
 
+  **Correction (2026-12-08, same day): the inputs are NOT wrong.** That hook comparison does not
+  survive a direct test. `packed_matmul_int8` (what the baseline's split path calls, npu_linear.py
+  line 2790) and `packed_matmul_int8_fused` (what the tail calls) produce **bitwise identical**
+  output for this geometry - `(128, 8960, 1536)`, max abs diff **0.0**, compared on the same
+  realised input with the same weight and scales. So the pack's planes are the model's planes, and
+  the 10-20 gap in the hook was the hook: reading `pack.gate_raw` inside the capture executes a
+  different plan set than the captured graph later runs. The scale-window question was also left
+  open: `depth_in = min(k, dense.shape[1] - k_offset)` gives each K tile its own 4096-wide max, and
+  the two tiles' payloads could not be compared because they may share one pooled buffer.
+
+  Net state: kernel proven, planes proven, binding verbatim - and the in-model arm still diverges.
+  The only instrumentation that can close this is a per-call dump taken inside the down's C
+  function (`params[11]`/`[12]`), because every post-capture read is either aliased or a different
+  plan set. That is where this row stands.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
