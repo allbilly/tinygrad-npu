@@ -42,14 +42,23 @@ typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));
 typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));
 /* The same exp2 the graph emits and the reference's kernel uses: same coefficients, same two-factor
    scaling, same clamp order. Only the types are different. */
+static inline F4 sw_poly(F4 s) {
+  return ((((((((((((0.00015359208919107914f*s)+0.0013392627006396651f)*s)+0.009618384763598442f)*s)
+      +0.055503472685813904f)*s)+0.24022644758224487f)*s)+0.6931471824645996f)*s)+1.0f);
+}
 static inline F4 sw_exp2(F4 x) {
+  /* Both power-of-two multiplies below are exact for these normal exponents.
+     Combine them, keeping the exceptional and subnormal ranges on the original path. */
+  I4 mag = __builtin_bit_cast(I4, x) & (I4)0x7fffffff;
+  if (__builtin_expect(__builtin_reduce_max(mag) < 0x42c80000, 1)) {
+    I4 q = __builtin_convertvector(x + (x < 0 ? (F4)-.5f : (F4).5f), I4);
+    return sw_poly(x - __builtin_convertvector(q, F4)) * __builtin_bit_cast(F4, (q+127)<<23);
+  }
   I4 nan = x != x;
   F4 safe = ((x == (F4)__builtin_inff()) | (x == (F4)-__builtin_inff()) | nan) ? (F4)0 : x;
   I4 q = __builtin_convertvector(safe + (safe < 0 ? (F4)-.5f : (F4).5f), I4), q1 = q >> 1;
   F4 s = safe - __builtin_convertvector(q, F4);
-  F4 y = ((((((((((((0.00015359208919107914f*s)+0.0013392627006396651f)*s)+0.009618384763598442f)*s)
-      +0.055503472685813904f)*s)+0.24022644758224487f)*s)+0.6931471824645996f)*s)+1.0f)
-      * __builtin_bit_cast(F4, (q1+127)<<23) * __builtin_bit_cast(F4, (q-q1+127)<<23);
+  F4 y = sw_poly(s) * __builtin_bit_cast(F4, (q1+127)<<23) * __builtin_bit_cast(F4, (q-q1+127)<<23);
   y = x >= 128 ? (F4)__builtin_inff() : y;
   y = x < -150 ? (F4)0 : y;
   return nan ? (F4)__builtin_nanf("") : y;
