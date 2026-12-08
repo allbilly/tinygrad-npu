@@ -233,6 +233,18 @@ def main(*, replay_installed: bool = False) -> int:
     # Installed here so tinygrad/llm/model.py stays on upstream; the log records whether it applied.
     from last_token_ffn import install as install_last_token_ffn
     install_last_token_ffn(model)
+    # Gemma3n AltUp: snapshot both FP16 projection tables once, after load and before any JIT
+    # capture. The production recipe pins ONPU_STATIC_GEMM_ROWS=8; `configure` returns 0 for every
+    # model without the two AltUp tables, so this is inert outside Gemma3n.
+    static_projections = 0
+    static_row_block = None
+    if getattr(model, "altup_proj", None) is not None and getattr(model, "altup_unembd_proj", None) is not None:
+      from kernels.cpu.static_gemm_native import configure as configure_static, STATIC_GEMM_ROW_BLOCK
+      static_projections = configure_static(model)
+      static_row_block = STATIC_GEMM_ROW_BLOCK
+      if static_projections:
+        print(f"static altup projections: {static_projections} "
+              f"(row block {static_row_block})", flush=True)
     # RWKV7: one C pass over the token axis replaces the generic per-token recurrence. It also
     # switches prefill from serial (one row at a time) to a chunk, which is what the NPU baseline
     # needs; the CPU reference keeps the serial path (the scan's per-call cost dominates decode
@@ -590,6 +602,8 @@ def main(*, replay_installed: bool = False) -> int:
             "device": f"{Device.DEFAULT}+ROCKCHIP" if args.npu else Device.DEFAULT,
             "npu": args.npu,
             "npu_linears": npu_linears,
+            "cpu_static_projections": static_projections,
+            "cpu_static_row_block": static_row_block if static_projections else None,
             "npu_weight_bytes": npu_bytes,
             "npu_weight_mib": round(npu_bytes / 2**20, 1),
             "argv": sys.argv,
