@@ -71,6 +71,9 @@ def main() -> int:
   _check(128, 8960, 1504, False, True)
   _check(128, 8960, 1504, True, True)
   _check(7, 8960, 1504, False, True)
+  # The same tile at three parts: 8960 = 2 x 3008 + the 2944 tail.
+  _check(128, 8960, 3008, False, True)
+  _check(128, 8960, 3008, True, True)
   # Uniform parts, and the one-plane geometry where gate and up share a 2*half buffer.
   _check(128, 8192, 4096, False, True)
   _check(128, 6144, 2048, False, False)
