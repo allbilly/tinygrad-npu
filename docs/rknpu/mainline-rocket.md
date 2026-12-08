@@ -859,9 +859,9 @@ background to `~/models` by `extra/rockchip/download_models.py`; this board has 
 against roughly 25 GiB of Q8_0 files, so the script is size-aware, downloads smallest-first, and
 skips what does not fit. See [models.md](models.md). No NPU submit is involved.
 
-**Controlled 1 GHz re-test (r44): the 114.91 was not reproducible, and 1 GHz is closed.** Six
-warm-ups, three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three cores read
-back 1000000000 Hz):
+**Controlled 1 GHz re-test (r44): the 114.91 did not survive the cool-to protocol.** Six warm-ups,
+three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three cores read back
+1000000000 Hz):
 
 | r44, 1 GHz | TTFT ms | decode tok/s | start temp |
 | ---------- | ------: | -----------: | ---------: |
@@ -870,15 +870,18 @@ back 1000000000 Hz):
 | trial 3 | 140.96 | 34.77 | 53.6 C |
 | median | 149.43 | 47.14 | - |
 
-Ids are identical and `problems=[]`. The first trial started at 49.9 C and was still 152 ms, so this
-is not a warm-up transient: the 1 GHz clock/OPP/CPU path is unstable on this board, the prefill
-submit times were 12.0/10.2/1.3 ms, and r43's single 114.91 was a transient-settled outlier, not a
-mode. **The 1 GHz parameter path is closed until the clock is verified in-run.** The stable row
-remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs final3 113.37 the net gap is 4.27 ms, which
-the cmac25 decomposition puts at device +6.4 ms offset by host -1.7 ms and outside -0.4 ms. The
-host is not the gap (it is already ~1.7 ms better than `final3`'s); the remaining safe lever is
-device fill/tiling at 600 MHz, starting with gate/up, which is 4.2 of the 6.4 ms. The vendor
-driver remains unsafe/unaudited and crashed this board.
+Ids are identical and `problems=[]`. The first measured trial started at 49.9 C, so the slowdown is
+not thermal. The log shows the fast state is real but does not survive the cooling gap: back-to-back
+warm-ups 5 and 6 are **115.74 and 116.48 ms**, and r43's third trial is **114.91 ms**, while every
+trial that follows a cool-to idle is 140-152 ms. The driver parks the shared NPU clock at 200 MHz
+on the last core's runtime-suspend (`rocket_autosuspend_ms` defaults to 1000), and a cool-to 55 gap
+is long enough to suspend; the next prefill pays the resume/ramp. That is a clock-hold/PM problem,
+not a proven 1 GHz silicon wall. **The 1 GHz parameter path is not a valid row until the clock is
+held and measured in-run.** The stable row remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs
+final3 113.37 the net gap is 4.27 ms, which the cmac25 decomposition puts at device +6.4 ms offset
+by host -1.7 ms and outside -0.4 ms. The host is not the gap (it is already ~1.7 ms better than
+`final3`'s); the remaining safe lever is device fill/tiling at 600 MHz, starting with gate/up, which
+is 4.2 of the 6.4 ms. The vendor driver remains unsafe/unaudited and crashed this board.
 
 **Clock caveat: the "1 GHz" runs were requests, not verified clocks.** r43/r44 set
 `rocket_npu_clk_hz=1000000000`; the mainline reports record `npu_cur_hz`, `npu_governor` and
@@ -886,7 +889,10 @@ driver remains unsafe/unaudited and crashed this board.
 readback is at probe. A 1 GHz request that did not produce 1 GHz-class prefill is not evidence
 that the silicon cannot do 1 GHz: the vendor cmac24/cmac25 rows record 1 GHz + `rknpu_ondemand`
 at start/end and measure device 50.1 ms on the same register program. Measure the core clock
-during a job before drawing a clock conclusion.
+during a job before drawing a clock conclusion. The controlled test is to keep the three NPU
+devices runtime-resumed (`power/control=on`) across the cool-to gap, or otherwise hold the
+clock/voltage vote, then re-run the same protocol; that separates the resume penalty from the
+true 1 GHz row.
 
 **Parity was reached on the cmac25 vendor stack (reported 2026-12-08).** A separate source tree
 (HEAD `81a9ded0f`, not this checkout and not on `origin`) measured qwen2-0.5B at 1 GHz / 120
