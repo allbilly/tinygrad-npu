@@ -62,6 +62,7 @@ comgr_*
 site/
 profile_stats
 *.log
+*.npz
 target
 .mypy_cache
 mutants
