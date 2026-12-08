@@ -480,3 +480,28 @@ the black-box single-element probe cannot localise because the scan range is con
 
 Rows at end of session: Qwen2.5-1.5B **302.62 ms / identical ids** against 283.86; fastest pack arm
 255.19-276.33 ms with wrong ids; Qwen3-0.6B **156.24 ms** against 153.83.
+
+## Pack, final state: bitwise per block, model still wrong (2026-12-09)
+
+Reading each plan from its own object (`plan_out`, so no pooled-buffer aliasing) shows the pack's
+quantisation is **bitwise identical to the graph's** in the non-wide form, for every layer checked:
+
+| block | baseline scales (rows 0-1) | pack scales | payload | stride |
+| ---: | --- | --- | --- | --- |
+| 0 | 0.03719702 / 0.03764893 | same | same | 4096 |
+| 1 | 0.26625812 / 0.24034467 | same | same | 4096 |
+| 27 | 0.04832220 / 0.06015198 | same | same | 4096 |
+
+Cross-layer sharing is therefore **not** the defect: all three blocks match. Two corrections to the
+earlier record: the graph quantises **per K tile** (0.0376 = 4.78/127, the 4096-window max), not over
+the full 8960-wide row - that earlier claim came from reading a geometry-selected payload; and the
+wide form (8960-wide scan and payload) is the **wrong** direction, giving 0.0923 against the graph's
+0.0376.
+
+So the pack's arithmetic and its per-layer bookkeeping are both exact, and the full model still
+produces different greedy ids (latest arms: 275.66 ms / first token 50358; 277.33 / 799; 274.47 /
+824). The remaining difference is therefore in the model's captured graph around the packed call,
+not in the pack's quantisation.
+
+Rows: Qwen2-0.5B **109.77 ms / 50.87** (parity, committed); Qwen2.5-1.5B **302.62 ms with identical
+ids** (+18.76 over 283.86) and a 275.66 ms arm with wrong ids; Qwen3-0.6B **156.24 ms** (+2.41).
