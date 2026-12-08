@@ -11,6 +11,15 @@ uncommitted working-tree diff in:
 - `tinygrad/runtime/autogen/rockchip.py`
 - `tinygrad/runtime/ops_rockchip.py`
 
+## Run labels
+
+`runNN` is a benchmark run serial, not a driver version and not a configuration.
+The historical result directories keep their original `rNN-...` names (for
+example `r31-reuse-legal` is `run31`); prose uses `runNN`. A run's clock and
+protocol are properties of that run, not of the label, so read the row, not the
+number. In particular, `run43` and `run44` requested 1 GHz; their reports do not
+contain an in-run NPU clock (see the clock caveat below).
+
 ## Why the whole mainline branch was not merged
 
 `rockchip-mainline-6.18` already drives the rocket UAPI, but its renderer is
@@ -511,7 +520,7 @@ raises `IndexError: tuple index out of range` while building the plan: the prefi
 dequantise only handle the part counts the recipe emits (three, or a single part), so the experiment
 that would separate "cost per task" from "cost per task height" needs that path implemented first.
 The row-split result therefore remains the only established one, and the shipped state is unchanged:
-`r25` re-runs at TTFT 119.47/119.20 with decode 49.75/49.82 and identical ids.
+`run25` re-runs at TTFT 119.47/119.20 with decode 49.75/49.82 and identical ids.
 
 **Six column parts, finally measured: extra tasks cost time in both directions.** The plan-path
 IndexError was `int8_task_plan` telling `_encode_task_chain` that the *part* count was the *core*
@@ -783,7 +792,7 @@ last-only and all) times out on all three cores, with `NPU fast job timed out` a
 The descriptor's flags/enable_mask/regcfg_amount units are written by librknnrt, which is not in
 the read-only archive, so the chain cannot be completed from this checkout. Reverted to `r7`.
 
-**Post-reboot confirmation (r42) and the chain-fault aftermath.** The PC task-array test wedged the
+**Post-reboot confirmation (run42) and the chain-fault aftermath.** The PC task-array test wedged the
 driver, so a reboot was required. After it, `/tmp` was restored from `~/opencode-backup` (clang-18
 and the driver build tree), `rocket-parallel-r7.ko` re-inserted at 600 MHz, all three cores probed,
 CPUs 4-7 set to `performance`, IRQs 85/86/87 pinned to CPUs 5/6/7, and `smoke_matmul` printed
@@ -791,18 +800,18 @@ CPUs 4-7 set to `performance`, IRQs 85/86/87 pinned to CPUs 5/6/7, and `smoke_ma
 
 | qwen2-05b, 3+3 | TTFT ms | decode tok/s | prefill replay ms |
 | -------------- | ------: | -----------: | ----------------: |
-| r42 trial 1 | 118.21 | 38.59 | 117.78 |
-| r42 trial 2 | 117.25 | 49.96 | 116.86 |
-| r42 trial 3 | 140.21 | 46.79 | 139.78 |
-| r42 median | 118.21 | 46.79 | 117.78 |
+| run42 trial 1 | 118.21 | 38.59 | 117.78 |
+| run42 trial 2 | 117.25 | 49.96 | 116.86 |
+| run42 trial 3 | 140.21 | 46.79 | 139.78 |
+| run42 median | 118.21 | 46.79 | 117.78 |
 | `final3` | 113.37 | 49.2111 | - |
 
 Greedy ids are identical in all three trials and `problems=[]`, so the shipped code is unchanged.
 The run was warm (56.4 -> 58.2 C, the third trial starting at 58.2) and has two clear outliers:
 trial 1 decode 38.59 tok/s with a normal 117.78 ms prefill, and trial 3 a 139.78 ms prefill
 replay with 140.21 ms TTFT. Neither is a code path change; both are logged here rather than
-averaged away. The valid cool-state confirmations remain r31 (117.64/118.58/116.58, decode
-50.06/50.07/50.10) and r36 (117.45/117.41, decode 49.92/49.94).
+averaged away. The valid cool-state confirmations remain run31 (117.64/118.58/116.58, decode
+50.06/50.07/50.10) and run36 (117.45/117.41, decode 49.92/49.94).
 
 **Chain-fault aftermath (for the crash analysis).** After the PC task-array timeout, the three
 cores refused new jobs. `rmmod rocket` then segfaulted and `insmod` returned `Device or resource
@@ -813,7 +822,7 @@ recovered all three cores (probe log: core 0/1/2 at 600 MHz, smoke test 0.0000).
 triggered it is the PC task-array chain described above; the descriptor fields librknnrt writes
 are still the open question.
 
-**1 GHz cool run (r43): the steady-state trial reaches 114.91 ms.** With `rocket-parallel-r7.ko` at
+**1 GHz cool run (run43): the steady-state trial reaches 114.91 ms.** With `rocket-parallel-r7.ko` at
 1 GHz (all three cores read back 1000000000 Hz) and `--cool-to 55`, one 3+3 measured:
 
 | qwen2-05b, 3+3 at 1 GHz | TTFT ms | decode tok/s | start temp |
@@ -859,11 +868,11 @@ background to `~/models` by `extra/rockchip/download_models.py`; this board has 
 against roughly 25 GiB of Q8_0 files, so the script is size-aware, downloads smallest-first, and
 skips what does not fit. See [models.md](models.md). No NPU submit is involved.
 
-**Controlled 1 GHz re-test (r44): the 114.91 did not survive the cool-to protocol.** Six warm-ups,
+**Controlled 1 GHz re-test (run44): the 114.91 did not survive the cool-to protocol.** Six warm-ups,
 three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three cores read back
 1000000000 Hz):
 
-| r44, 1 GHz | TTFT ms | decode tok/s | start temp |
+| run44, 1 GHz | TTFT ms | decode tok/s | start temp |
 | ---------- | ------: | -----------: | ---------: |
 | trial 1 | 152.05 | 47.52 | 49.9 C |
 | trial 2 | 149.43 | 47.14 | 48.1 C |
@@ -872,18 +881,18 @@ three measured trials, cool-to 55, `rocket-parallel-r7.ko` at 1 GHz (all three c
 
 Ids are identical and `problems=[]`. The first measured trial started at 49.9 C, so the slowdown is
 not thermal. The log shows the fast state is real but does not survive the cooling gap: back-to-back
-warm-ups 5 and 6 are **115.74 and 116.48 ms**, and r43's third trial is **114.91 ms**, while every
+warm-ups 5 and 6 are **115.74 and 116.48 ms**, and run43's third trial is **114.91 ms**, while every
 trial that follows a cool-to idle is 140-152 ms. The driver parks the shared NPU clock at 200 MHz
 on the last core's runtime-suspend (`rocket_autosuspend_ms` defaults to 1000), and a cool-to 55 gap
 is long enough to suspend; the next prefill pays the resume/ramp. That is a clock-hold/PM problem,
 not a proven 1 GHz silicon wall. **The 1 GHz parameter path is not a valid row until the clock is
-held and measured in-run.** The stable row remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs
+held and measured in-run.** The stable row remains 600 MHz run31 at **117.64 ms / ~50 tok/s**; vs
 final3 113.37 the net gap is 4.27 ms, which the cmac25 decomposition puts at device +6.4 ms offset
 by host -1.7 ms and outside -0.4 ms. The host is not the gap (it is already ~1.7 ms better than
 `final3`'s); the remaining safe lever is device fill/tiling at 600 MHz, starting with gate/up, which
 is 4.2 of the 6.4 ms. The vendor driver remains unsafe/unaudited and crashed this board.
 
-**Clock caveat: the "1 GHz" runs were requests, not verified clocks.** r43/r44 set
+**Clock caveat: the "1 GHz" runs were requests, not verified clocks.** run43/run44 set
 `rocket_npu_clk_hz=1000000000`; the mainline reports record `npu_cur_hz`, `npu_governor` and
 `npu_clock_drift_hz` as `None` (the mainline kernel has no NPU devfreq node), and the only
 readback is at probe. A 1 GHz request that did not produce 1 GHz-class prefill is not evidence
