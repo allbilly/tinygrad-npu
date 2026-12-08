@@ -205,6 +205,21 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   function (`params[11]`/`[12]`), because every post-capture read is either aliased or a different
   plan set. That is where this row stands.
 
+  **Pooling, measured (2026-12-08).** The buffer pools are the reason every post-hoc read failed,
+  and the numbers are worth recording: across 84 down plans (28 layers x 3 K tiles) there are
+  **2 payload addresses and 1 output-plane address**; across 56 gate/up plans there is **1 plane**
+  in the baseline, because the model's split path uses `buffer_slot=0` for both halves and relies
+  on submit/dequantise ordering. The pack arm does request separate slots (`0` and `8960`) and gets
+  **2 distinct planes**, so its premise holds; the shared activation payload is harmless because
+  both halves quantise the same rows to the same scales. Down-plan geometry is also consistent:
+  `k_offset` 0/4096/8192 with `payload_stride=k`, `payload_offset=0`, `plane_offset=0`, header 512 B,
+  and `m_rows=128` for the 4096 tiles (the plan's own `m` is 64, so the dequantise's
+  `scales[g*64+row]` fits the 128-float header).
+
+  So the planes, slots, addresses and geometry are all verified, and the in-model arm still
+  diverges. The remaining instrument is a dump inside the down's C function (`params[11]`/`[12]`),
+  which is the one place not subject to pooling or capture ordering.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
