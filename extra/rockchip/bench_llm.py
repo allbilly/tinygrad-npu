@@ -261,6 +261,31 @@ def main(*, replay_installed: bool = False) -> int:
         print(f"fused {fused} groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)", flush=True)
         npu_linears = replace_linears(model)
         prepare_linears(model)
+        # MLA blocks: fold attn_q_a_norm into attn_q_b's activation quantise, removing one host
+        # kernel and one pass over q_a per layer. MiniCPM3: 62 blocks, decode 5.516/5.529 ->
+        # 5.577/5.578 tok/s, host 49.3/48.5 -> 47.2 ms, NPU unchanged, greedy ids identical.
+        # The f16 norm weight is realized here: the kernel writes its buffer address into the plan,
+        # and a lazy cast would realize inside the JIT capture (usage of device disallowed).
+        try:
+          import tinygrad.llm.model as _M
+          from kernels.npu.npu_linear import NPULinear as _NPULinear, K_TILE as _K_TILE
+          qa_fused = 0
+          for block in getattr(model, 'blk', []):
+            qb = getattr(block, 'attn_q_b', None)
+            nw = getattr(getattr(block, 'attn_q_a_norm', None), 'weight', None)
+            if not (isinstance(block, _M.MLATransformerBlock) and isinstance(qb, _NPULinear) and nw is not None):
+              continue
+            # The norm branch needs one column tile, one K tile and one packed entry per grid;
+            # anything else falls back to the graph norm instead of aborting inside capture.
+            if qb.depth > _K_TILE or qb.columns > qb.tile or nw.shape[-1] != qb.depth:
+              continue
+            if not all(sum(1 for e in qb.packed if e[0] == g and e[1] == 0) == 1 for g in qb.grids):
+              continue
+            block._q_a_norm_w16 = nw.half().contiguous().realize()
+            block.q_a_norm_fused = True; qa_fused += 1
+          if qa_fused: print(f"qa norm fused: {qa_fused}", flush=True)
+        except Exception as e:
+          print(f"qa norm fusion skipped: {type(e).__name__}: {e}", flush=True)
         # Gemma3n FFN: one host kernel for the threshold + tanh-GELU + gate*up on the fused buffer.
         # `gated` returns None outside the supported prefill geometry, so decode keeps the graph.
         try:

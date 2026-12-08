@@ -1387,7 +1387,16 @@ class MLATransformerBlock(FFNBlock):
   def _attention(self, x:Tensor, start_pos:StartPos, idx_mask:Tensor|None=None) -> Tensor:
     B, T, _ = x.shape
     q_nope_head_dim = self.config.head_dim - self.config.rope_dim
-    q_proj = self.attn_q_b(self.attn_q_a_norm(self.attn_q_a(x))) if self.config.q_lora_rank > 0 else self.attn_q(x)
+    if self.config.q_lora_rank > 0:
+      q_a = self.attn_q_a(x)
+      # Norm folded into q_b's activation quantise for MLA blocks (bench install, guarded). The
+      # f16 weight is realized there: this path writes its buffer address into the plan, so a lazy
+      # cast would realize inside the JIT capture. MiniCPM3: 62 blocks, decode 5.516/5.529 ->
+      # 5.577/5.578 tok/s, host 49.3/48.5 -> 47.2 ms, NPU unchanged, greedy ids identical.
+      q_proj = (self.attn_q_b(q_a, norm=(self._q_a_norm_w16, self.attn_q_a_norm.eps))
+                if getattr(self, 'q_a_norm_fused', False) else self.attn_q_b(self.attn_q_a_norm(q_a)))
+    else:
+      q_proj = self.attn_q(x)
     q = q_proj.reshape(B, T, self.config.n_heads, self.config.head_dim).transpose(1, 2)
     q_nope, q_rope = q[..., :q_nope_head_dim], q[..., q_nope_head_dim:]
     freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos)) if not self.config.mla_nope else None
