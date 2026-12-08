@@ -285,9 +285,21 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   branch at 1316), so a "double quantise overwrites the pack" mechanism is not supported either.
   Passing `skip_qz=True` would disable the pack rather than fix anything.
 
-  So the current state is precise and unresolved: the pack is bitwise for the first call (codes and
-  scales), one packed layer still changes the decode token, and the emitted source shows the pack
-  is what runs. The remaining candidate is the plan's geometry when `pack` is present - it is built
+  **Plan diff, measured (2026-12-08).** For the down shape (n=1536, k=4096, m=64, m_rows=128):
+
+  | field | pack plan (k_off 0) | pack plan (k_off 4096) | graph plan |
+  | --- | ---: | ---: | ---: |
+  | depth_in | 1536 | 0 | 4096 |
+  | row_stride | 1536 | 1536 | 8960 |
+  | payload_stride | 4096 | 4096 | 4096 |
+  | header | 512 | 512 | 512 |
+  | m / m_rows | 64 / 128 | 64 / 128 | 64 / 128 |
+
+  The two fields that differ are the *input placeholder's* (`depth_in`, `row_stride`), which the pack
+  variant never reads; everything that reaches the GEMM - `k`, `k_offset`, `payload_stride`, the
+  512-byte header, `m`, `m_rows`, and the lhs (`payload + header`) - is identical. All these plans
+  also share one pooled payload, as measured earlier. So the consumer geometry is not the fault
+  either, and the pack line now has no untested mechanism left in this checkout. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
   FFN input's width, while the graph path builds the same plan from the down's activation. That
   difference is the last thing between a bitwise pack and a wrong model.
