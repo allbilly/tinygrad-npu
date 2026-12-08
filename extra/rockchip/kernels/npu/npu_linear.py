@@ -672,17 +672,19 @@ static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float
                         int r, int rows) {
   float largest = 0.0f;
 #if defined(__aarch64__)
-  /* Same max scan as `qz_row`, including its NaN handling: the scalar compare ignores a NaN,
-     `vmaxq_f32` would propagate it and a NaN scale zeroes every code. */
-  float32x4_t vmax = vdupq_n_f32(0.0f);
-  const float32x4_t zero = vdupq_n_f32(0.0f);
+  /* Absolute IEEE float bits order by magnitude as unsigned integers. NaNs sort above
+     infinity, so an exceptional row can fall back to the NaN-ignoring scalar scan. */
+  uint32x4_t vmax = vdupq_n_u32(0), vmax1 = vmax, vmax2 = vmax, vmax3 = vmax;
   int i = 0;
-  for (; i + 4 <= depth; i += 4) {
-    float32x4_t a = vabsq_f32(vld1q_f32(xr + i));
-    a = vbslq_f32(vmvnq_u32(vceqq_f32(a, a)), zero, a);
-    vmax = vmaxq_f32(vmax, a);
+  for (; i + 16 <= depth; i += 16) {
+    vmax = vmaxq_u32(vmax, vreinterpretq_u32_f32(vabsq_f32(vld1q_f32(xr + i))));
+    vmax1 = vmaxq_u32(vmax1, vreinterpretq_u32_f32(vabsq_f32(vld1q_f32(xr + i + 4))));
+    vmax2 = vmaxq_u32(vmax2, vreinterpretq_u32_f32(vabsq_f32(vld1q_f32(xr + i + 8))));
+    vmax3 = vmaxq_u32(vmax3, vreinterpretq_u32_f32(vabsq_f32(vld1q_f32(xr + i + 12))));
   }
-  largest = vmaxvq_f32(vmax);
+  unsigned bits = vmaxvq_u32(vmaxq_u32(vmaxq_u32(vmax, vmax1), vmaxq_u32(vmax2, vmax3)));
+  if (bits > 0x7f800000u) i = 0;
+  else __builtin_memcpy(&largest, &bits, sizeof(largest));
   for (; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
 #else
   for (int i = 0; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
@@ -696,6 +698,17 @@ static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float
 #if defined(__aarch64__)
     const float32x4_t vinv = vdupq_n_f32(inv);
     const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+    if (c + 16 <= depth) {
+      int16x4_t halves[4];
+      for (int g = 0; g < 4; g++) {
+        int32x4_t q = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + c + 4*g), vinv));
+        halves[g] = vmovn_s32(vminq_s32(vmaxq_s32(q, lo), hi));
+      }
+      int8x8_t low = vmovn_s16(vcombine_s16(halves[0], halves[1]));
+      int8x8_t high = vmovn_s16(vcombine_s16(halves[2], halves[3]));
+      vst1q_s8(b, vcombine_s8(low, high));
+      continue;
+    }
     int j = 0;
     for (; j + 4 <= 16 && c + j + 4 <= depth; j += 4) {
       int32x4_t q = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + c + j), vinv));
