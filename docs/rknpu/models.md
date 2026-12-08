@@ -364,9 +364,25 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   follows from that. That is the first fully self-consistent explanation of the row-0/row-1 split:
   row 0's maximum happens to come from a column inside the window, row 1's does not.
 
-  The next probe is therefore exact: dump the pack's argmax (row, col) for the broken row inside the
-  C, and compare it with the column of the true maximum. A `pk_plane` mapping that is right for
-  small columns and wrong past a part boundary would produce exactly this. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
+  **The scale window is the full activation row (2026-12-08).** Splitting the row-1 numbers from
+  the same dump:
+
+  | max over | value | /127 |
+  | --- | ---: | ---: |
+  | columns [0, 4096) | 4.781414 | 0.037649 |
+  | full row (8960) | **7.670399** (at col 5688) | **0.060397** |
+  | pack's implied max | **8.717449** | 0.068641 |
+
+  The baseline's scale is **0.06039684**, i.e. exactly the *full-row* maximum over 127 - not the
+  4096-column window its plan's `depth_in` reports. So the graph quantises the down activation with
+  one scale per row over the whole 8960-wide activation, while the pack takes its maximum over its
+  own 4096-column K window. That alone guarantees different codes from row 1 on, because a row whose
+  maximum lies outside tile 0 (as row 1's does, at column 5688) gets a different scale in the two
+  paths. Row 0 survives because its maximum happens to fall inside [0, 4096).
+
+  The pack's 8.717449 is a second, separate anomaly: it exceeds every value in the row, so its scan
+  also reads outside the row. But the structural defect is now named: **the pack must compute its
+  row maximum over `half`, not over `dep`**, while still writing codes only for its K window. `PAYLOAD_REUSE` is off, so the `skip_qz` path is not silently skipping the
   pack for the later K tiles. This is where the pack line now stops: bitwise kernel, bitwise first
   call, identical plan geometry, correct schedule, and a wrong model. The remaining candidate is the plan's geometry when `pack` is present - it is built
   with `pack_depth = min(k, dense.shape[1] - k_offset)` and `row_stride = dense.shape[1]`, i.e. the
