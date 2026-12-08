@@ -459,6 +459,10 @@ the models it skipped; attach a disk and set `MODELS_DIR` there, or rerun after 
 
 ## Pack investigation: verified components and open defect (end of session, 2026-12-08)
 
+> **Superseded by the 2026-12-09 status below.** Several conclusions in this section were later
+> retracted: the full-row scale window, the wide form, the "consumer is not reading the pack"
+> diagnosis, and the row-1 scale values (those came from a geometry-selected pooled payload).
+
 Verified, with instruments that survive re-checking:
 
 | item | result |
@@ -481,27 +485,53 @@ the black-box single-element probe cannot localise because the scan range is con
 Rows at end of session: Qwen2.5-1.5B **302.62 ms / identical ids** against 283.86; fastest pack arm
 255.19-276.33 ms with wrong ids; Qwen3-0.6B **156.24 ms** against 153.83.
 
-## Pack, final state: bitwise per block, model still wrong (2026-12-09)
+## Pack: current status (2026-12-09)
 
-Reading each plan from its own object (`plan_out`, so no pooled-buffer aliasing) shows the pack's
-quantisation is **bitwise identical to the graph's** in the non-wide form, for every layer checked:
+The pack path is bitwise for a single layer and for up to four layers, and its error grows
+smoothly with the number of packed layers. That is the whole remaining picture.
 
-| block | baseline scales (rows 0-1) | pack scales | payload | stride |
+**Per-layer count sweep** (non-wide pack, SiLU via the graph's own `sw2_exp2`, per-part row stride,
+per-layer plane slots; `--warmups 2 --cool-to 58`):
+
+| layers packed | TTFT ms | first token | ids vs baseline |
+| ---: | ---: | ---: | --- |
+| 1 | 300.27 | 738 | **identical** |
+| 2 | 304.22 | 738 | **identical** |
+| 4 | 301.31 | 738 | **identical** |
+| 8 | 298.81 | 738 | differ, first at decode **token 27** |
+| 16 | 289.15 | 738 | differ |
+| 28 | 275.96 | 11 | differ (shared slots: 275.66, first 50358) |
+
+So this is **not** a wiring break and **not** adjacent-layer interference: four packed layers are
+bitwise, and at eight the prefill still produces the right first token, with the sequence drifting
+only 27 decode steps later - a ~1 ulp accumulation. Note the rate: the exact arms are 300-304 ms,
+slower than both the target and the 302.62 ms shipped row; only arms packing most layers reach
+275 ms.
+
+**Exact-plan verification** (each plan read from its own `plan_out` object, so no pooled-payload
+aliasing) shows the pack's quantisation equals the graph's bitwise in the **non-wide** form:
+
+| block | baseline scales (rows 0-1) | pack | payload | stride |
 | ---: | --- | --- | --- | --- |
 | 0 | 0.03719702 / 0.03764893 | same | same | 4096 |
 | 1 | 0.26625812 / 0.24034467 | same | same | 4096 |
 | 27 | 0.04832220 / 0.06015198 | same | same | 4096 |
 
-Cross-layer sharing is therefore **not** the defect: all three blocks match. Two corrections to the
-earlier record: the graph quantises **per K tile** (0.0376 = 4.78/127, the 4096-window max), not over
-the full 8960-wide row - that earlier claim came from reading a geometry-selected payload; and the
-wide form (8960-wide scan and payload) is the **wrong** direction, giving 0.0923 against the graph's
-0.0376.
+Corrections this establishes: the graph quantises **per K tile** (0.0376 = 4.78/127, the 4096-window
+max), not over the full 8960-wide row; the **wide** form (8960-wide scan and payload) is the **wrong**
+direction (0.0923 against 0.0376); and the pre-fix `row*pw` plane addressing over-reads the ragged
+last part, while the per-part `pwid` form is the one the exact arms use.
 
-So the pack's arithmetic and its per-layer bookkeeping are both exact, and the full model still
-produces different greedy ids (latest arms: 275.66 ms / first token 50358; 277.33 / 799; 274.47 /
-824). The remaining difference is therefore in the model's captured graph around the packed call,
-not in the pack's quantisation.
+**Two code defects found while chasing this**, both in this session's uncommitted diff:
 
-Rows: Qwen2-0.5B **109.77 ms / 50.87** (parity, committed); Qwen2.5-1.5B **302.62 ms with identical
-ids** (+18.76 over 283.86) and a 275.66 ms arm with wrong ids; Qwen3-0.6B **156.24 ms** (+2.41).
+- `pack_geom` gained `silu` as a sixth element, but two sites still read `key.pack[-1]` as
+  *separate* (`npu_linear.py:1558`, `:1824`). Qwen has `separate=True, silu=True` so it passed by
+  luck; Gemma4's wide blocks (`separate=True, silu=False`) would raise
+  `packed plan needs one dependency per gate/up submit`. Fixed to `key.pack[4]`.
+- `_payload_buffer` has **no slot**, so the gate/up activation payload - the `a_gate`/`a_up` row
+  scales the pack reads - is shared by every layer and both halves. This is the leading candidate
+  for the ~1 ulp that appears once several layers pack, and the next thing to give a per-layer slot.
+
+Rows: Qwen2-0.5B **109.77 ms / 50.87 tok/s** (parity, committed). Qwen2.5-1.5B **302.62 ms with
+identical ids** (+18.76 over 283.86); the pack arms that beat the target (275-277 ms) still differ in
+ids, and the arms with exact ids (300-304 ms) do not beat it. Qwen3-0.6B **156.24 ms** (+2.41).
