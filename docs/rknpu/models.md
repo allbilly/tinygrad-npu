@@ -229,9 +229,22 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   the harness assuming 1536. With the correct width the pack's first call (layer 0, K tile 0) is
   exactly the reference.
 
-  The model still diverges, so what remains is downstream of a proven-correct first call: the other
-  two K tiles, or the down's consumption of the codes. The next snapshot is the same dump taken per
-  call (indexed, all three tiles) rather than first-call-only.
+  The model still diverges, so what remains is downstream of a proven-correct first call.
+
+  **Per-call snapshot: tile 0 exact, tiles 1 and 2 wrong from row 1 (2026-12-08).** Indexing the
+  snapshot by K offset (0, 4096, 8192) and rebuilding each reference from its own dumped inputs:
+
+  | tile | dep | k_off | codes | scales |
+  | ---: | --: | ----: | --- | --- |
+  | 0 | 4096 | 0 | **equal, 0 diffs** | **equal** |
+  | 1 | 4096 | 4096 | 245377 of 524288 differ | row 0 equal, rows 1+ differ |
+  | 2 | 768 | 8192 | 89484 of 98304 differ | row 0 equal, rows 1+ differ |
+
+  So the pack's column mapping is right at every K offset (row 0 is always exact), and the fault is
+  in the **row** addressing once `k_offset > 0`: only the first row survives. That is the narrowest
+  statement of the bug so far, and it is a new object of study - the kernel's row loop is the same
+  code for all three tiles, so the difference has to come from a per-call input the reference also
+  uses (the scales are per row and dumped, so it is not a stale buffer).
 
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
