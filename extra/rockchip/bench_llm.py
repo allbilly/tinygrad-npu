@@ -261,6 +261,17 @@ def main(*, replay_installed: bool = False) -> int:
         print(f"fused {fused} groups (qkv+gate, alpha+beta, qkv+gate+alpha/beta, gate/up)", flush=True)
         npu_linears = replace_linears(model)
         prepare_linears(model)
+        # Gemma3n FFN: one host kernel for the threshold + tanh-GELU + gate*up on the fused buffer.
+        # `gated` returns None outside the supported prefill geometry, so decode keeps the graph.
+        try:
+          from kernels.cpu import sparse_gelu_native as _sparse_gelu
+          sparse_blocks = 0
+          for block in getattr(model, 'blk', []):
+            if hasattr(block, 'ffn_gateup') and hasattr(block, 'sparsity'):
+              block.cpu_sparse_gelu = _sparse_gelu.gated; sparse_blocks += 1
+          if sparse_blocks: print(f"sparse gelu: {sparse_blocks} blocks", flush=True)
+        except ImportError:
+          pass
         npu_bytes = packed_weight_bytes(model)
     else:
         from tinygrad.nn.state import get_parameters

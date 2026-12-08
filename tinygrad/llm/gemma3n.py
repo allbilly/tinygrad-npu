@@ -51,13 +51,18 @@ class Gemma3nBlock(Gemma4Block):
     # A finite sparsity needs the threshold, so any fused GELU-FFN hook must not bypass it.
     fused=getattr(self,'fused_gelu_ffn',None)
     if not math.isfinite(self.sparsity) and fused is not None and fused.enabled(x):return fused(x)
-    joint = getattr(self, 'ffn_gateup', None)
+    joint, gateup = getattr(self, 'ffn_gateup', None), None
     if joint is not None:
       gateup = joint(x)
       half = getattr(self, '_gateup_width', gateup.shape[-1] // 2)
       gate, up = gateup[..., :half], gateup[..., half:]
     else:
       gate, up = self.ffn_gate(x), self.ffn_up(x)
+    # One host kernel replaces the threshold, tanh-GELU and gate*up when the fused buffer is used.
+    # It is bitwise identical to the captured path and returns None for the single-row decode.
+    if gateup is not None and (sparse := getattr(self, 'cpu_sparse_gelu', None)) is not None:
+      fused = sparse(gateup, half, self.sparsity)
+      if fused is not None: return self.ffn_down(fused)
     if math.isfinite(self.sparsity):
       mean = gate.mean(-1,keepdim=True)
       std = (gate-mean).square().mean(-1,keepdim=True).sqrt()
