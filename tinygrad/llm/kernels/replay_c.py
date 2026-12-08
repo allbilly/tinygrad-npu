@@ -73,10 +73,12 @@ class CallTiming:
   tasks: int
 
 CALL_TRACE: tuple[list[CallTiming], Callable[[], tuple[float, int, int]]]|None = None
+FALLBACK_SAMPLES: list[str] = []
 REPLAY_SOURCE_OUT: pathlib.Path|None = pathlib.Path("docs/rknpu/results/replay-c/last_source.c")
 
 stats = {"linear": 0, "c_ms": 0.0, "py_ms": 0.0, "arr_ms": 0.0, "segs": 0, "by_seg": {}, "built": 0, "fell_back": 0, "segments": 0, "calls_c": 0,
-         "calls_py": 0, "compile_ms": 0.0, "exec_ms": 0.0, "probe_ms": 0.0, "reasons": {}}
+         "calls_py": 0, "compile_ms": 0.0, "exec_ms": 0.0, "probe_ms": 0.0, "reasons": {},
+         "borrowed": 0, "borrow_bytes": 0, "borrow_init": 0}
 
 
 class Unsupported(Exception):
@@ -87,13 +89,15 @@ def _reason(tag: str) -> None:
   stats["reasons"][tag] = stats["reasons"].get(tag, 0) + 1
 
 
-def _desc(node, inputs):
-  """('b', i, off) = in[i] + off;  ('c', None, value) = constant."""
+def _desc_key(node, inputs):
+  """('b', i, off) = in[i] + off;  ('c', None, value) = constant. Also returns the copy key."""
   if any(u.is_variable for u in node.toposort()):
     raise Unsupported("symbolic view")
   r = _R._resolve(node, inputs)
   if r.op is Ops.PARAM:
-    return ("b", int(r.arg), 0)
+    try: buf = inputs[int(r.arg)].buffer
+    except Exception: buf = None
+    return ("b", int(r.arg), 0), ((id(buf.base), buf.offset, buf.nbytes) if isinstance(buf, Buffer) else None)
   buf = r.buffer
   if not isinstance(buf, Buffer):
     raise Unsupported(f"non-buffer {r.op}")
@@ -107,10 +111,15 @@ def _desc(node, inputs):
   # `in[i] + 0`, and anything else is baked as the exact address exec_kernel would use.
   # Matching by `base` and adding `buf.offset` on top of get_buf() is what put every
   # buffer pointer 2,097,152 bytes out in the audit.
+  key = (id(buf.base), buf.offset, buf.nbytes)
   for i, u in enumerate(inputs):
     if u.buffer is buf:
-      return ("b", i, 0)
-  return ("c", None, raw)
+      return ("b", i, 0), key
+  return ("c", None, raw), key
+
+
+def _desc(node, inputs):
+  return _desc_key(node, inputs)[0]
 
 
 class Compiled:
@@ -231,10 +240,20 @@ class Compiled:
           if call_trace is not None: raise RuntimeError(f"traced segment {payload} returned {rc}")
           return False
       else:
-        if call_trace is not None: raise RuntimeError("CALL_TRACE cannot attribute a replay fallback")
-        _p0 = _t.perf_counter()
-        opaque_runner(payload)
-        stats["py_ms"] += (_t.perf_counter() - _p0) * 1e3
+        if call_trace is not None:
+          # Diagnostics: attribute the opaque fallback and keep the first three payloads.
+          events, counters = call_trace
+          if len(FALLBACK_SAMPLES) < 3: FALLBACK_SAMPLES.append(str(payload)[:4000])
+          submit0, count0, tasks0 = counters()
+          begin = _t.perf_counter()
+          opaque_runner(payload)
+          elapsed = (_t.perf_counter() - begin) * 1e3
+          submit1, count1, tasks1 = counters()
+          events.append(CallTiming("fb:" + str(payload)[:80], None, elapsed, submit1-submit0, count1-count0, tasks1-tasks0))
+        else:
+          _p0 = _t.perf_counter()
+          opaque_runner(payload)
+          stats["py_ms"] += (_t.perf_counter() - _p0) * 1e3
     return True
 
 
@@ -404,6 +423,277 @@ def _split_program(ast, dev: str):
   return d.runtime(elf)
 
 
+# --- borrow: read a copy's producer in place instead of copying it every replay -------------------
+# MiniCPM3's decode graph carries the lazy `mla_kb_q8`/`mla_vb_q8` realization (`Tensor(kb8,
+# dtype=uint8, device="CPU")` in `tinygrad/llm/model.py`) because the first decode token realized it
+# inside the JIT capture. That replays three small copies per layer, every token: kb and vb are
+# `mla_native.sizes(40, 64, 256, 32, 64)` = 680 KiB each, plus `mla_native.decode`'s 4-byte Python
+# `scale`, all 62 layers under 186 opaque CALL dispatches. Measured 21.5 ms of the 45.8 ms host
+# budget (`docs/rknpu/results/m3-sites.json`). The reference replay avoids the equivalent copies with
+# `borrow_outputs`/`borrow_batch`/`native_from` (`rockchip_replay.NativeReplay.copy_aliases`): a copy
+# whose destination is read by exactly one CPU program is not emitted, and that consumer reads the
+# producer's buffer instead. Same rules here, plus a one-time initialization of the destination so a
+# graph captured later still finds the bytes.
+BORROW_OUTPUTS = True
+# How far the reader search may step (the reference's borrow_batch): on, any call that does not
+# touch the destination; off, only the call immediately after the copy, the reference's strict
+# behavior. MiniCPM3's weight copies sit 10-11 calls before `rockchip_mla_decode`, so the strict
+# step declines every borrow. The same rule covers kb and vb as two adjacent copies.
+BORROW_BATCH = True
+# A borrowed NPU mapping is invalidated with the probed EL0 helper (the reference's native_from),
+# which costs far less than the memcpy it replaces. LARGE raises the reference's cap 4 -> 16 MiB.
+NATIVE_FROM = True
+NATIVE_FROM_LARGE = True
+
+
+@dataclass(frozen=True)
+class _Acc:
+  """One buffer argument of one call: view identity, address, and whether that call writes/reads it."""
+  key: tuple[int, int, int]           # (id(base), offset, nbytes): the reference's copy key
+  addr: int
+  nbytes: int
+  npu: tuple[int, int, int] | None    # (id(meta), addr, size) when the buffer is an NPU mapping
+  write: bool
+  read: bool
+  slot: int | None                    # input slot when the argument is that input buffer, else None
+  npu_ok: bool                        # NPU mapping is cacheable, clean, and aligned for clean_from
+  full: bool                          # a copy writes its whole view; a kernel may write part of it
+
+
+def _acc_of(node, inputs, write: bool, read: bool, full: bool = False) -> _Acc | None:
+  """Resolve one call argument to its buffer view, or None when it is not a plain buffer."""
+  if any(u.is_variable for u in node.toposort()): return None
+  try:
+    r = _R._resolve(node, inputs)
+    if r.op is Ops.PARAM:
+      buf, slot = inputs[int(r.arg)].buffer, int(r.arg)
+    else:
+      buf = r.buffer
+      slot = next((i for i, u in enumerate(inputs) if getattr(u, "buffer", None) is buf), None)
+    if not isinstance(buf, Buffer): return None
+    buf.ensure_allocated()
+    raw = buf.get_buf(buf.device)
+  except Exception:
+    return None
+  if isinstance(raw, int):
+    addr, npu, npu_ok = raw, None, True
+  else:
+    meta, addr = getattr(raw, "meta", None), int(getattr(raw, "addr", 0))
+    if meta is None: return None
+    size = int(getattr(raw, "size", buf.nbytes))
+    npu = (id(meta), addr, size)
+    try:
+      # The reference's native_from preconditions: a clean, exactly-owned cacheable view whose
+      # start is page-aligned inside the mapping, so `clean_from` accepts the range.
+      from tinygrad.runtime.autogen import rockchip as rk
+      flags = rk.RKNPU_MEM_CACHEABLE | rk.RKNPU_MEM_NON_CONTIGUOUS | rk.RKNPU_MEM_IOMMU_LIMIT_IOVA_ALIGNMENT
+      off = raw.dma - int(meta.dma_addr)
+      npu_ok = (meta.flags == flags and meta.cpu_clean_version == meta.version
+                and 0 <= off <= meta.size - size and not (off & 4095))
+    except Exception:
+      npu_ok = False
+  return _Acc((id(buf.base), buf.offset, buf.nbytes), addr, buf.nbytes, npu, write, read, slot, npu_ok, full) if addr else None
+
+
+def _overlaps(a: _Acc, b: _Acc) -> bool:
+  return a.key[0] == b.key[0] and a.key[1] < b.key[1] + b.key[2] and b.key[1] < a.key[1] + a.key[2]
+
+
+def _accs_of(c, inputs) -> list[_Acc]:
+  """Every buffer argument of one call, with its write/read role."""
+  ast = c.body
+  if ast.op is Ops.STORE:
+    return [a for a in (_acc_of(c.src[1], inputs, True, False, full=True), _acc_of(c.src[2], inputs, False, True)) if a is not None]
+  if ast.op is not Ops.PROGRAM or ast.arg is None: return []
+  out = []
+  for p in ast.kernel_params:
+    if p.addrspace is AddrSpace.ALU: continue
+    slot = p.arg.slot
+    a = _acc_of(c.src[1 + ast.arg.globals[slot]], inputs, slot in ast.arg.outs, slot not in ast.arg.outs or slot in ast.arg.ins)
+    if a is not None: out.append(a)
+  return out
+
+
+def _writes_of(c, inputs) -> list[_Acc]:
+  """Only the write arguments of one call; the global "is this buffer rewritten" scan needs no reads."""
+  ast = c.body
+  if ast.op is Ops.STORE:
+    a = _acc_of(c.src[1], inputs, True, False, full=True)
+    return [a] if a is not None else []
+  if ast.op is not Ops.PROGRAM or ast.arg is None: return []
+  out = []
+  for p in ast.kernel_params:
+    if p.addrspace is AddrSpace.ALU or p.arg.slot not in ast.arg.outs: continue
+    a = _acc_of(c.src[1 + ast.arg.globals[p.arg.slot]], inputs, True, p.arg.slot in ast.arg.ins)
+    if a is not None: out.append(a)
+  return out
+
+
+_CLEAN_FROM: int | None = None
+
+
+def _clean_from_addr() -> int | None:
+  """Address of the probed EL0 invalidate, or None when the probe refuses (non-aarch64, no EL0)."""
+  global _CLEAN_FROM
+  if _CLEAN_FROM is None:
+    try:
+      from tinygrad.llm.kernels.rockchip_cache import cache_invalidator
+      _CLEAN_FROM = int(ctypes.cast(cache_invalidator(), ctypes.c_void_p).value or -1)
+    except Exception:
+      _CLEAN_FROM = -1
+  return None if _CLEAN_FROM == -1 else _CLEAN_FROM
+
+
+def _dead_after(j, dst, accs, n) -> bool:
+  """No read of `dst`'s old bytes after call j before a proven full write (the reference's dead_after).
+
+  The destination is per-token scratch, so a later writer may reuse its arena range. Stale ranges
+  shrink as full writes land, which is what lets a block's copy live inside a range a later block
+  partially overwrote: only bytes that no write replaced still matter.
+  """
+  stale = [(dst.key[0], dst.key[1], dst.key[1] + dst.key[2])]
+  for k in range(j + 1, n):
+    acc = accs(k)
+    touch = [a for a in acc if any(a.key[0] == base and a.key[1] < end and start < a.key[1] + a.key[2]
+                                   for base, start, end in stale)]
+    if any(a.read for a in touch): return False
+    for a in touch:
+      if not (a.write and a.full): continue
+      first, last = a.key[1], a.key[1] + a.key[2]
+      shrunk = []
+      for base, start, end in stale:
+        if a.key[0] != base:
+          shrunk.append((base, start, end))
+          continue
+        if first > start: shrunk.append((base, start, min(end, first)))
+        if last < end: shrunk.append((base, max(start, last), end))
+      stale = shrunk
+    if not stale: return True
+  return True
+
+
+BORROW_DEBUG = 4   # declined large copies whose keys and failing rule are kept in stats["borrow_debug"]
+
+
+def _borrow_candidate(i, calls, inputs, accs, writes, clean_from):
+  """(consumer, dst, src) for copy i, or a one-line reason the borrow rules decline it."""
+  c = calls[i].without_after
+  dst = _acc_of(c.src[1], inputs, True, False)
+  # The destination must be internal storage, not an input the caller owns (the reference excludes
+  # roots). A written JIT input is staged into an extern before the linear runs, so only per-plan
+  # buffers qualify here.
+  if dst is None: return "no destination view"
+  if dst.npu is not None: return "destination is an NPU mapping"
+  if dst.slot is not None: return "destination is an input"
+  src = _acc_of(c.src[2], inputs, False, True)
+  if src is None: return "no source view"
+  if src.npu is not None:
+    # `native_from`: the producer must be a pending NPU output (the reference tracks
+    # (id(meta), addr, size)) and the range must fit the probed invalidate.
+    limit = 16 << 20 if NATIVE_FROM_LARGE else 4 << 20
+    if not (clean_from is not None and src.npu_ok and 0 < src.nbytes <= limit and (src.addr | src.nbytes) & 63 == 0):
+      return "NPU source fails the native_from bounds"
+    produced = [k for k, row in enumerate(writes[:i]) if any(a.npu == src.npu for a in row)]
+    # Without borrow_batch the producer must be the call immediately before the copy, as in the
+    # reference's `npu_outputs.get(index-1) == key`.
+    if not produced or (not BORROW_BATCH and i - 1 not in produced): return "NPU producer is not pending"
+  # The consumer is the first call that touches the destination. The reference finds it by stepping
+  # over STOREs only (`while body.op is Ops.STORE`), which assumes the copy sits next to its reader.
+  # MiniCPM3's lazy weight copy sits 10-11 calls (9 PROGRAMs) before `rockchip_mla_decode`, so that
+  # shortcut declines a borrow the rest of the rules accept. The safety condition is the one the
+  # reference checks after the search: nothing touches the destination before the reader. Reads of
+  # the source are harmless (it is never written, checked above); with BORROW_BATCH off this keeps
+  # the reference's strict copy-only step.
+  j = i + 1
+  between: list[_Acc] = []
+  acc = accs(j) if j < len(calls) else []
+  while BORROW_BATCH and j < len(calls) and not any(_overlaps(a, dst) for a in acc):
+    between.extend(acc)
+    j += 1
+    acc = accs(j) if j < len(calls) else []
+  if j >= len(calls): return "destination never read"
+  readers = [a for a in acc if a.key == dst.key]
+  if len(readers) != 1 or not readers[0].read or readers[0].write:
+    return f"first touch is not the exact reader: {[(a.key, a.write) for a in acc if _overlaps(a, dst)]}"
+  if [a for a in acc if _overlaps(a, dst)] != readers: return "reader touches the destination more than once"
+  dev = _R.to_tuple(calls[j].device)[0]
+  if calls[j].without_after.body.op is not Ops.PROGRAM or dev.split(":")[0] != "CPU": return "reader is not a CPU program"
+  # The copy captured the source bytes at i and the consumer now reads the source at j, so no call
+  # between them may change it. Writes before the copy or after the reader do not affect that read.
+  if any(a.write and _overlaps(a, src) for a in between): return "source written before the reader"
+  # The destination is per-token scratch: later calls reuse the arena. That is safe once every
+  # later read of this range comes after a full overwrite (the reference's dead_after). A stale
+  # build-time initialization is never read, because any later reader either follows a covering
+  # write or runs in a graph that re-plans its own copy.
+  if not _dead_after(j, dst, accs, len(calls)): return "destination read after the reader before a full overwrite"
+  return (j, dst, src)
+
+
+def _borrow_dossier(i, calls, inputs, accs, why):
+  """Keys and first touching call for a declined copy, so a bench log names the rule that fired."""
+  c = calls[i].without_after
+  dst = _acc_of(c.src[1], inputs, True, False)
+  src = _acc_of(c.src[2], inputs, False, True)
+  first = None
+  if dst is not None:
+    for j in range(i + 1, len(calls)):
+      hit = [a for a in accs(j) if _overlaps(a, dst)]
+      if hit:
+        first = {"call": j, "body": str(calls[j].without_after.body.op), "device": str(calls[j].device),
+                 "keys": [a.key for a in hit], "writes": [a.write for a in hit]}
+        break
+  return {"copy": i, "nbytes": c.src[1].max_numel() * c.src[1].dtype.itemsize, "why": why,
+          "dst": None if dst is None else {"key": dst.key, "addr": dst.addr, "slot": dst.slot},
+          "src": None if src is None else {"key": src.key, "addr": src.addr, "slot": src.slot}, "first": first}
+
+
+def _borrow_plan(calls, inputs):
+  """({(consumer, key): address}, {copy: nbytes}, {consumer: [(addr, nbytes)]}) from the borrow rules.
+
+  A copy is dropped only when its destination is internal CPU storage written by this copy alone,
+  its source a captured buffer (or an extern input, which the JIT hands over at a fixed address)
+  that no call writes, and its first reader a CPU program reading exactly the copied view. The
+  consumer reads the source instead. The destination is also initialized once here, so a graph
+  captured later still finds the bytes (`dead_after` guards the same lifetime inside the
+  reference's single linear; a captured graph outlives the build here). `borrow_batch` controls how
+  far the reader search may step: any call that does not touch the destination, or copies only.
+  """
+  aliases, skip, invalidate = {}, {}, {}
+  if not BORROW_OUTPUTS or VALIDATE_ONLY: return aliases, skip, invalidate
+  writes = [_writes_of(c.without_after, inputs) for c in calls]
+  cache: dict[int, list[_Acc]] = {}
+  def accs(j: int) -> list[_Acc]:
+    """One resolve per call, shared by every candidate window and dead_after scan."""
+    if j not in cache: cache[j] = _accs_of(calls[j].without_after, inputs)
+    return cache[j]
+  clean_from = _clean_from_addr() if NATIVE_FROM else None
+  debug = stats.get("borrow_debug")
+  if not isinstance(debug, list): debug = stats["borrow_debug"] = []
+  for i, call in enumerate(calls):
+    if call.without_after.body.op is not Ops.STORE: continue
+    result = _borrow_candidate(i, calls, inputs, accs, writes, clean_from)
+    if not isinstance(result, tuple):
+      # Keep a dossier for the large copies so a bench log names the rule that declined them.
+      nbytes = call.without_after.src[1].max_numel() * call.without_after.src[1].dtype.itemsize
+      if BORROW_DEBUG and nbytes >= 65536 and len(debug) < BORROW_DEBUG:
+        debug.append(_borrow_dossier(i, calls, inputs, accs, result))
+      continue
+    j, dst, src = result
+    # An input is addressed through `in[]` (the caller may hand a different buffer to a later
+    # replay); a captured buffer is baked, exactly as `_desc` would emit it.
+    src_expr = f"((U64)in[{src.slot}] + 0)" if src.slot is not None else f"{src.addr}ULL"
+    if src.npu is not None:
+      invalidate.setdefault(j, []).append((src.addr, src.nbytes))
+    else:
+      ctypes.memmove(dst.addr, src.addr, dst.nbytes)   # initialize once; a later graph reads this
+      stats["borrow_init"] += dst.nbytes
+    aliases[(j, dst.key)] = src_expr
+    skip[i] = dst.nbytes
+    stats["borrowed"] += 1
+    stats["borrow_bytes"] += dst.nbytes
+  return aliases, skip, invalidate
+
+
 def build(linear, inputs):
   """Return a Compiled for this (linear, input set) or raise Unsupported."""
   stats["linear"] += 1
@@ -442,6 +732,17 @@ def build(linear, inputs):
     return name
 
   src: list[str] = []
+  # Borrowing is a build-time rewrite: the plan names the copies to drop and the argument each
+  # consumer reads instead. Only graphs that carry a non-CPU-source copy (a lazy host tensor, or an
+  # NPU output) can borrow, so linears without one pay nothing.
+  borrow_aliases, borrow_skip, borrow_invalidate = ({}, {}, {})
+  if any(c.body.op is Ops.STORE and _R.to_tuple(c.device)[0].split(":")[0] != "CPU" for c in linear.src):
+    try:
+      borrow_aliases, borrow_skip, borrow_invalidate = _borrow_plan(linear.src, inputs)
+    except Exception as exc:
+      # A plan that cannot be proven keeps the ordinary copies; it must never break the replay.
+      _reason(f"borrow {type(exc).__name__}: {exc}")
+
   # Replace a generated zero-fill kernel with memset of the identical bytes. Measured 25x faster
   # per call in isolation (19.33 -> 4.21 ms of fill time), but only the in-process ABBA can tell
   # whether that reaches the wall -- so this ships off and is toggled by ab_fills.py.
@@ -471,9 +772,12 @@ def build(linear, inputs):
           break
     _FILL_NBYTES[name] = nb
     return nb
-  for call in linear.src:
+  for ci, call in enumerate(linear.src):
     c = call.without_after
     ast = c.body
+    # A borrowed copy never runs: its consumer reads the producer's buffer instead (see _borrow_plan).
+    if ci in borrow_skip:
+      continue
     if MEMSET_FILLS:
       try:
         _nm = _ANSI.sub("", getattr(ast.src[0].arg, "name", "") or "")
@@ -593,8 +897,10 @@ def build(linear, inputs):
               descs_raw.append(("c", None, val))
           else:
             g = ast.arg.globals[p.arg.slot]
-            d = _desc(c.src[1 + g], inputs)
-            args.append(f"((U64)in[{d[1]}] + {d[2]})" if d[0] == "b" else f"{d[2]}ULL")
+            node = c.src[1 + g]
+            d, key = _desc_key(node, inputs)
+            alias = borrow_aliases.get((ci, key))
+            args.append(alias or (f"((U64)in[{d[1]}] + {d[2]})" if d[0] == "b" else f"{d[2]}ULL"))
             descs_raw.append(d)
         _call_name = ast.src[0].arg.name if hasattr(ast.src[0].arg, "name") else str(addr)
         call_names.append(_call_name)
@@ -602,6 +908,11 @@ def build(linear, inputs):
         # buffer. Pass them unpacked and the callee dereferences an address as if it were the
         # buffer, which is the CALL 0 segfault. Pack on the stack, exactly like Program.__call__.
         stores = " ".join(f"a[{i}]={a};" for i, a in enumerate(args))
+        # `native_from`: the borrowed NPU mappings were written by their producers, so invalidate
+        # each range before the CPU reads it (the reference's clean_from arm).
+        for inv in borrow_invalidate.get(ci, ()):
+          body.append(f"  if (((int(*)(void*,unsigned long)){_clean_from_addr()}ULL)((void*){inv[0]}ULL,{inv[1]}UL))"
+                      f" return {3000000+ci};")
         if SITE_STAMPS and any(_m in _call_name for _m in SITE_STAMP_MATCH):
           slot = site_slot(_call_name)
           body.append(f"  {{long _s0[2];clock_gettime(1,_s0);{stores} "
