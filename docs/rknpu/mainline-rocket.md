@@ -5,6 +5,69 @@ This is the record of moving this checkout's NPU GEMM path from the vendor
 driver (`/dev/accel/accel0`). The register programming is unchanged; only the
 userspace transport changed.
 
+**Qwen2-0.5B mainline parity (600 MHz): `run57` = 109.77 ms / 50.8704 tok/s.**
+Three trials matched the cmac25 first token (738) and all 63 decode IDs, with
+`problems=[]`. This supersedes the earlier 117.64 ms best, and it is the first
+mainline row that clears the `final3` gate (TTFT 113.37, decode 49.2111) on the
+shipped 97-submit / 519-task plan.
+
+| Run                       | TTFT trials (ms)         | Decode trials (tok/s)       | Median ms / tok/s |
+| ------------------------- | ------------------------ | --------------------------- | ----------------- |
+| 56, phase counters active | 110.62 / 110.92 / 110.80 | 49.0271 / 50.8322 / 50.8252 | 110.80 / 50.8252  |
+| 57, confirmation          | 109.77 / 109.98 / 109.77 | 50.8871 / 50.8514 / 50.8704 | 109.77 / 50.8704  |
+
+**The lever was the little-core clock governor, not the NPU.** `run55` and
+`run56` are single-variable: policy0 (CPU0–3, the A55 cluster) moved from
+`ondemand` to `performance` and nothing else changed.
+
+| Run | policy0      | TTFT trials (ms)         | Trials under 115 ms |
+| --- | ------------ | ------------------------ | ------------------: |
+| 55  | `ondemand`   | 135.41 / 136.94 / 111.29 | 1 of 3              |
+| 56  | `performance`| 110.62 / 110.92 / 110.80 | 3 of 3              |
+
+Across `run52`–`run55` (12 trials, all after the `cool-to` poll was shortened)
+only 4 were fast, and in 3 of those 4 runs the **last** trial was the fast one
+— consistent with `ondemand` needing sustained load before it ramps. That
+spread is ~25 ms, six times the 4.27 ms the row was short. `run51` is excluded
+from the count: it still had the 5 s `cool-to` and its starts ranged 48.1–54.5
+°C, so it cannot separate governor from thermal state. The mechanism inside the
+fused call is not resolved: the slow trials ran +11 ms of dequantise and +6 ms
+of cache sync, and those run on the pool helpers pinned to CPU4–6, so the
+dependency is indirect (interrupt, workqueue or page-fault service), not the
+dequantise's own clock.
+
+Supporting changes, each verified in isolation but not separately worth 25 ms:
+
+| Change | File | Isolated measurement |
+| --- | --- | --- |
+| blocked packer max scan + 16-byte store | `kernels/npu/npu_linear.py` (`qz_row_pack`) | 107.2 → 65.5 us per 128x896 pack, bitwise codes/scales |
+| SwiGLU exp2 normal-exponent path | `kernels/cpu/swiglu_native.py` (`sw_exp2`) | 0.694 → 0.445 ms per 32x9728, bitwise |
+| preserve pool helper pins in `pin_big_cores` | `decode_measure.py` | masks confirmed live: 4, 5, 6, caller 7 |
+| `cool-to` poll 5 s → 0.1 s | `bench_llm.py` | start temp 54.5 C on every trial, no 4 C overshoot |
+
+`qz_row_pack` is the packer every SDK plan calls (serial for norm-fused plans,
+pooled otherwise); `qz_row_n_pack` in the same source is dead code. The byte
+order, codes and scales are unchanged, so it cannot move a greedy ID — and it
+did not.
+
+Reproduction: mainline `rocket-parallel-r7`, local Q8_0 checkpoint,
+`bench_replay_c.py --npu --prompt 128 --gen 63 --context 512 --warmups 6
+--runs 3 --cool-to 55`. During the bench, all three NPU devices had
+`power/control=on`, policies 0/4/6 were `performance`, cpuidle state1 was
+disabled on CPU0–7, helper affinities were 4/5/6 (the benchmark now preserves
+them), and the calling thread was pinned to CPU7 (`taskset -pc 7 "$pid"`) once
+model setup began. The NPU ran 600 MHz and the board settings were restored
+after each run. Reports and logs:
+`results/rocket-qwen2-05b-parallel/{r56-600-little-perf,r57-600-confirm}`.
+
+**Caveat on the earlier geometry record.** `run45`–`run50` (the six-part /
+three-part / merged / split 2x2) were measured with policy0 on `ondemand`, i.e.
+inside the same bimodal state that made `run51`–`run55` unreadable. Those
+deltas were 1–3 ms against a ~25 ms instability, so the 2x2 rows should be
+re-tested under the `run57` protocol before they are treated as settled. The
+shipped six-part/merged plan is still the one that passes, so nothing shipped
+depends on the re-test.
+
 Branch: `rkllm-clean2-mainline` (from `rkllm-clean2`). The port is an
 uncommitted working-tree diff in:
 
