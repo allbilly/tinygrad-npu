@@ -1332,19 +1332,22 @@ domains runtime-resumed, and sampled the SCMI clock at 20 Hz: **1166/1166 sample
 rows were the 200 MHz park, not a 1 GHz result. **1 GHz is closed as a parity lever**; the gap is
 the cmac25 plan/lowering. Clock log: `results/rocket-qwen2-05b-parallel/r46-1ghz-held/npu_clk.log`.
 
-**The cmac25 450-task geometry was reproduced on mainline and rejected (`run47`, `run48`).**
+**The cmac25 450-task geometry was reproduced on mainline and rejected (`run47`–`run50`).**
 The vendor per-shape handoff shows the 69-task difference is the gate/up 3-part vs six-part split
 (23/69 vs 23/138), not the down: the down is 207 tasks in both (cmac25 46 submits = K4096 23/138 +
-K768 23/69; mainline one merged submit 23/207). Setting the mainline gate/up to 3 parts and the
-down to two K submits gave exactly **120 submits / 450 tasks**, but both clocks regressed:
+K768 23/69; mainline one merged submit 23/207). The two changes were isolated at 600 MHz
+(6+3/cool-to-55, NPU held, clock sampled; ids identical, `problems=[]`):
 
-| run | clock | TTFT (median) | decode (median) | ids |
-| --- | --- | ---: | ---: | --- |
-| `run47`, 450 tasks | 600 (611/611) | 123.42 / 122.45 / 122.48 (**122.48**) | 49.32 / 49.52 / 49.64 (**49.52**) | identical |
-| `run48`, 450 tasks | 1 GHz (645/645) | 120.11 / 120.36 / 145.57 (**120.36**) | 49.52 / 49.55 / 32.10 (**49.52**) | identical |
-| shipped `run31` | 600 | **117.64** | **50.07** | identical |
-| shipped `run46` | 1 GHz | **116.99** | 49.07 | identical |
+| gate/up | down | submits/tasks | TTFT median | decode median | clock |
+| --- | --- | ---: | ---: | ---: | --- |
+| 6-part | merged (shipped) | 97 / 519 | **119.25** (`run45`) | 48.39 | 647/647 600 MHz |
+| 3-part | merged | 97 / 450 | 122.32 (`run49`) | 49.51 | 632/632 600 MHz |
+| 3-part | split | 120 / 450 | 122.48 (`run47`) | 49.52 | 611/611 600 MHz |
+| 6-part | split | 120 / 519 | 121.24 (`run50`) | 49.38 | 612/612 600 MHz |
 
-`problems=[]` throughout. The 450-task geometry is **not** the mainline lever; the cmac25 50.99 ms
-device time is the vendor driver/execution. Reverted; the shipped six-part/merged 97/519 path is
-restored. Logs: `results/rocket-qwen2-05b-parallel/r47-600-450tasks/` and `r48-1ghz-450tasks/`.
+The shipped six-part/merged geometry is the best controlled row. The 3-part gate/up costs **+3.1 ms**;
+the down split costs **+2.0 ms**; both together **+3.2 ms**. The full 450 row at 1 GHz (`run48`) is
+also slower at **120.36** than shipped `run46` **116.99**. The best stable row remains `run31`
+**117.64** (3+3, no cool-to). The 450-task geometry is **not** the mainline lever; the cmac25
+50.99 ms device time is the vendor driver/execution. Reverted; the shipped 97/519 path is restored.
+Logs: `results/rocket-qwen2-05b-parallel/r45` … `r50`.
