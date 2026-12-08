@@ -873,11 +873,20 @@ back 1000000000 Hz):
 Ids are identical and `problems=[]`. The first trial started at 49.9 C and was still 152 ms, so this
 is not a warm-up transient: the 1 GHz clock/OPP/CPU path is unstable on this board, the prefill
 submit times were 12.0/10.2/1.3 ms, and r43's single 114.91 was a transient-settled outlier, not a
-mode. **1 GHz is closed.** The stable row remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs
-final3 113.37 the gap is ~4.27 ms, split roughly 2.5 ms device and 1.7 ms host by the r43/600
-decomposition. The host is not the gap (it is already ~1.7 ms better than `final3`'s); the
-remaining safe lever is device fill/tiling at 600 MHz, starting with gate/up, which is 4.2 of the
-6.4 ms. The vendor driver remains unsafe/unaudited and crashed this board.
+mode. **The 1 GHz parameter path is closed until the clock is verified in-run.** The stable row
+remains 600 MHz r31 at **117.64 ms / ~50 tok/s**; vs final3 113.37 the net gap is 4.27 ms, which
+the cmac25 decomposition puts at device +6.4 ms offset by host -1.7 ms and outside -0.4 ms. The
+host is not the gap (it is already ~1.7 ms better than `final3`'s); the remaining safe lever is
+device fill/tiling at 600 MHz, starting with gate/up, which is 4.2 of the 6.4 ms. The vendor
+driver remains unsafe/unaudited and crashed this board.
+
+**Clock caveat: the "1 GHz" runs were requests, not verified clocks.** r43/r44 set
+`rocket_npu_clk_hz=1000000000`; the mainline reports record `npu_cur_hz`, `npu_governor` and
+`npu_clock_drift_hz` as `None` (the mainline kernel has no NPU devfreq node), and the only
+readback is at probe. A 1 GHz request that did not produce 1 GHz-class prefill is not evidence
+that the silicon cannot do 1 GHz: the vendor cmac24/cmac25 rows record 1 GHz + `rknpu_ondemand`
+at start/end and measure device 50.1 ms on the same register program. Measure the core clock
+during a job before drawing a clock conclusion.
 
 **Parity was reached on the cmac25 vendor stack (reported 2026-12-08).** A separate source tree
 (HEAD `81a9ded0f`, not this checkout and not on `origin`) measured qwen2-0.5B at 1 GHz / 120
