@@ -305,7 +305,17 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   difference is the last thing between a bitwise pack and a wrong model.
 
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
-  delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
+  delta on decode and marginally outside on TTFT.
+
+  **Diagnosis (2026-12-08): no phase anomaly.** Its prefill phases are *better* than Qwen2-0.5B's
+  per unit of work: 113 submits / 609 tasks, submit 1.76 ms, quantise 9.49, sync 79.08,
+  dequantise 34.44, i.e. **0.70 ms of sync per submit** against Qwen2's 0.79 and **130 us per
+  task** against 145. The gate/up is 6144 wide, which divides evenly into six 1024 parts, so it
+  runs one submit per layer with no ragged tail. Re-measured at the gate's own protocol
+  (`--warmups 1 --cool-to 66`, starts 62-63 C) it is **156.24 ms** (156.24 / 156.11 on the two
+  valid trials; the first carries capture), still **+2.41 ms** over 153.83, with decode
+  **+1.4 % faster** at 41.56 tok/s and 63 ids identical. So the row's residual is ~1.5 % with no
+  component to point at, and the documented 153.83 came from a different tree state.
 
 The 63 ids are also a cross-state regression check: Qwen3-0.6B, Qwen3.5-0.8B and TinyLlama have
 earlier reports from a 675–1190 ms state, and all three produce the same 63 ids here. Qwen2.5-1.5B
