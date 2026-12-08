@@ -1321,13 +1321,13 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       # addresses in params, invisible to the scheduler, and the payload write is ordered by the same
       # function that submits the down GEMM - no token, no extra pass, no device question.
       from kernels.cpu import ffn_pack_native as _FP
-      rows_p, half_p, pw_p, blocked_p, separate_p = key.pack
+      rows_p, half_p, pw_p, blocked_p, separate_p, silu_p = key.pack
       # `params[11]` is `dump_buf` and `params[12]` is `in_dump_buf` (the packing order at the
       # `struct.pack` call). Reading 12 pointed at a slot nobody fills, which is why every row of
       # the dump was inconsistent - the off-by-one was the instrument, not the kernel.
       _dump_ptr = ("#define PACK_VALS_DUMP ((float *)params[11])\n" if key.dump
                    else "#define PACK_VALS_DUMP ((float *)0)\n")
-      fp_src = (_dump_ptr + _FP.helpers() + _FP.plane_helpers(rows_p, pw_p, blocked_p, separate_p, half_p)
+      fp_src = (_dump_ptr + _FP.helpers(silu_p) + _FP.plane_helpers(rows_p, pw_p, blocked_p, separate_p, half_p)
                 + "\n#pragma clang fp contract(on)")
       qz_prelude = qz_group = ""
       # The tiled walk hoists the plane pointer across rows, which needs the whole K group inside
@@ -1554,7 +1554,7 @@ def _fused_program(key: _FusedKey) -> UOp:
             # the scheduler retains both producers when gate and up are in separate buffers.
             first = len(args)
             args += tuple(UOp.placeholder((1,), dtypes.float, first + i)
-                          for i in range(2 if key.pack[-1] else 1))
+                          for i in range(2 if key.pack[4] else 1))
         if key.gelu_up:
             args += (UOp.placeholder(shape, dtypes.float, len(args)),)
         renderer = _cpu_renderer()
@@ -1818,7 +1818,7 @@ class _FusedInt8Plan:
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
         if self.key.pack is not None:
-            if len(deps) != (2 if self.key.pack[-1] else 1):
+            if len(deps) != (2 if self.key.pack[4] else 1):
                 raise ValueError("packed plan needs one dependency per gate/up submit")
             if self.key.residual and residual is None: raise ValueError("this plan fuses a residual but none was given")
             extras = (residual.uop,) if residual is not None and self.key.residual else ()
@@ -2027,7 +2027,7 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
     n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
     m_task, m_rows = ((64, m) if (m == 128 and (k > 2048 or FORCE_MROWS64)
                                  and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
-    pack_geom = None if pack is None else (pack.rows, pack.half, pack.pw, pack.blocked, pack.separate)
+    pack_geom = None if pack is None else (pack.rows, pack.half, pack.pw, pack.blocked, pack.separate, pack.silu)
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, k2,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
@@ -2362,6 +2362,7 @@ class NPULinear:
         # cat'ed and then sliced across that boundary, which tinygrad lowers into a select that reads
         # BOTH pieces for every element (Qwen2.5's E_128_4480_4: 21.83 ms, 611 MB at 28 GB/s).
         self.tile = getattr(linear, "tile_width", TILE)
+        self.plain_silu = getattr(linear, "plain_silu", False)
         self.grids = [self.tile]
         # (grid, c0, k0, codes, scales): an aligned tile packs BOTH the aligned grid (prefill) and
         # the TILE grid (decode, which was measured 1.5% faster), so the lookup must know which.
@@ -2889,7 +2890,9 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
   half = half or getattr(linear, "tile", 0) // 2
   if half <= 0 or half * 2 != linear.columns or half % 32 or linear.depth > K_TILE:
     return None
-  if FFN_PACK_NATIVE and not (linear.depth == 1536 and linear.columns in (12288, 24576)):
+  # Also claim qwen2.5-1.5B's fused gate/up (depth 1536, columns 17920), which otherwise runs
+  # a separate fp32 gated2 pass over 2 x 8960 planes.
+  if FFN_PACK_NATIVE and not (linear.depth == 1536 and linear.columns in (12288, 24576, 17920)):
     # The pack is gated on gemma4-E2B's gate/up shapes (narrow: one 12288-wide plane; wide: two,
     # i.e. 24576 columns), the only geometry it has been through the logits digest on
     # (`abba-pack4-guardfix`, `abba-packl1-guardfix-r2`: `ab0fd5e8`, 297 submits / 1302 tasks). It
@@ -2902,6 +2905,14 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
   if not isinstance(rows, int) or rows < 1:
     return None
   entries = sorted((e for e in linear.packed if e[2] == 0), key=lambda e: e[1])
+  # qwen2.5-1.5B's fused gate/up is packed as two 8960-wide prefill halves plus one 17920-wide
+  # decode tile; the pack reads the two halves. Other geometries keep the shipped selection.
+  split_prefill = (FFN_PACK_NATIVE and rows == 128 and linear.plain_silu
+                   and linear.depth == 1536 and linear.columns == 17920
+                   and linear.tile == 8960 and len(entries) == 3)
+  if linear.columns == 17920 and not split_prefill: return None
+  if split_prefill:
+    entries = [e for e in entries if e[0] == linear.tile]
   if len(entries) == 1 and entries[0][1] == 0:
     separate, width = False, linear.columns
   elif len(entries) == 2 and [e[1] for e in entries] == [0, half]:
@@ -2919,7 +2930,8 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
   if FFN_PACK_NATIVE and PACK_LAYERS is not None and not separate:
     if not (PACK_LAYERS[0] <= layer < PACK_LAYERS[1]):
       return None
-  if FFN_PACK_NATIVE and separate and (rows != 128 or not FFN_PACK_SEPARATE or layer not in PACK_SEPARATE_LAYERS):
+  if FFN_PACK_NATIVE and separate and (rows != 128 or not FFN_PACK_SEPARATE
+                                       or (layer not in PACK_SEPARATE_LAYERS and not split_prefill)):
     return None
   # `buffer_slot` keeps the two halves in different plane buffers: same-geometry plans share one
   # pooled buffer otherwise, and the second submit would overwrite the first before it is read.
@@ -2962,7 +2974,7 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
     # weight-scale tensors are copied to the host here. They are 4 bytes x width - 24 KB per block -
     # and the copy is part of the measured arm; the in-C pack removes it with the token.
     pack = FP.Pack(gate_raw, up_raw, gate_a, up_a, gate_w, up_w,
-                   rows, half, pw, blocked, separate,
+                   rows, half, pw, blocked, separate, silu=split_prefill,
                    token_addr=plans[0].out.addr, device=linear.device,
                    gate_plane_addr=plans[0].out.addr,
                    up_plane_addr=(plans[1] if separate else plans[0]).out.addr)
@@ -3069,6 +3081,10 @@ def fuse_linears(model) -> int:
             parts = [node.ffn_gate, node.ffn_up]
             node._gateup_width = parts[0].weight.shape[0]
             node.ffn_gateup = _cat_linears(parts)
+            cfg = getattr(node, "config", None)
+            node.ffn_gateup.plain_silu = (cfg is not None and cfg.ffn_activation in ("silu", "")
+                                          and cfg.swiglu_alpha == 1.0 and cfg.swiglu_limit is None
+                                          and cfg.swiglu_up_bias == 0.0 and cfg.situ is None)
             # Tile the fused GEMM at the gate width so `[..., :w]` and `[..., w:]` are each one piece.
             # Only where the merged-column path cannot apply anyway: that path needs ONE weight and
             # scales buffer covering every tile (`len(_one_k) == 1`), and it requires `merge`, i.e.

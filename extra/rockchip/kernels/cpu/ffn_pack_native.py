@@ -35,6 +35,7 @@ from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 from kernels.cpu.ffn_tail_native import _ACT, _TYPES, _DEQ, _renderer  # noqa: E402
+from kernels.cpu.swiglu_native import _MATH as _SW_MATH
 
 
 #: Four-lane exp2 with the reference's `rockchip_exp2_unchecked` schedule: the same polynomial, the
@@ -176,11 +177,26 @@ static inline float bk_exp2(float x) {
 """
 
 
-def helpers() -> str:
-  """Types and arithmetic shared verbatim by the standalone kernel and the in-C pack."""
+#: SiLU uses the same float4 arithmetic as swiglu_native, before the per-K-tile quantise.
+_SILU = _SW_MATH + r"""
+static inline F4 ft_act4_silu(F4 g, F4 u) {
+  return (g / ((F4)1.0f + sw_exp2(g * (F4)-1.4426950216293335f))) * u;
+}
+"""
+
+
+def helpers(silu: bool = False) -> str:
+  """Types and arithmetic shared by the standalone kernel and the in-C pack."""
   # `_BK_EXP2` is what `loop_band` calls; without it the band source has an undefined symbol and
   # `PACK_BAND` could not have compiled standalone. Keep every loop's helpers in one place.
-  return f"{_TYPES}\n{_DEQ}\n{_ACT}\n{_DQ}\n{_BK_EXP2}\n{_EXP2_BATCH4}"
+  body = f"{_TYPES}\n{_DEQ}\n{_ACT}\n{_DQ}\n{_BK_EXP2}\n{_EXP2_BATCH4}"
+  if not silu: return body
+  batch = ("static inline void ft_act4_batch_silu(F4 g0, F4 u0, F4 g1, F4 u1, F4 g2, F4 u2, F4 g3, F4 u3,\n"
+           "                                 F4 *v0, F4 *v1, F4 *v2, F4 *v3) {\n"
+           "  *v0 = ft_act4_silu(g0, u0); *v1 = ft_act4_silu(g1, u1);\n"
+           "  *v2 = ft_act4_silu(g2, u2); *v3 = ft_act4_silu(g3, u3);\n"
+           "}\n")
+  return body + _SILU + batch + "#define ft_act4 ft_act4_silu\n#define ft_act4_batch ft_act4_batch_silu\n"
 
 
 def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) -> str:
@@ -599,7 +615,7 @@ class Pack:
   def __init__(self, gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, pw: int, blocked: bool,
                separate: bool, token_addr: int, device: str = "ROCKCHIP",
-               gate_plane_addr: int = 0, up_plane_addr: int = 0):
+               gate_plane_addr: int = 0, up_plane_addr: int = 0, *, silu: bool = False):
     self.gate_raw, self.up_raw = gate_raw, up_raw
     #: CPU addresses of the two int32 plane buffers, for the in-C pack (`params[13]`/`[14]`).
     self.gate_plane_addr, self.up_plane_addr = gate_plane_addr, up_plane_addr
@@ -608,6 +624,7 @@ class Pack:
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
     self.blocked, self.separate = blocked, separate
+    self.silu = silu
     self._token_addr = token_addr
     #: the device the down projection's output must land on. The token is a CPU view (it is only a
     #: shape and an ordering edge), so `dense.device` would put the down's fp32 output on the host
