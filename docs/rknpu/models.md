@@ -269,6 +269,20 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   The two Phase-2 candidates that remain are both outside this row: the vendor reference tree,
   which `AGENTS.md` forbids running, or accepting the row at 302.62 / identical ids.
 
+  **The pack is bitwise and the down is not consuming it (2026-12-08).** Two deterministic checks
+  settle the arithmetic: the first pack call (guard `stats[15]`, layer 0 K tile 0) reproduces
+  **codes 0 of 524288 differing and scales bit-identical**, rebuilt from its own in-call dump. Then
+  a layer-bounded ablation (`PACK_UPTO`) packs **only layer 0** and measures **298.29 ms with first
+  token 24296 against the baseline's 738**. One layer, bitwise by construction against its own
+  inputs, still changes the output - so the fault is in how the down plan consumes the pack (its
+  payload/lhs wiring when `pack` is passed), not in the activation, addressing or arithmetic. That
+  is consistent with every earlier observation: every code-level check passed, every full-model run
+  diverged.
+
+  The next experiment is therefore on the consumer: build the down plan with and without `pack` for
+  one layer and compare the plan's `payload.addr`, `payload_offset`, `header` and the lhs the task
+  chain encodes, plus whether `skip_qz` is honoured. None of that needs the pack to change.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
