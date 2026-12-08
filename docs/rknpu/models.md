@@ -136,6 +136,34 @@ absorb it), so their medians rest on trials 2–3; both medians agree with the r
   measured here reaches; it most likely came from a different tree state, and the reference tree
   cannot be run to check (read-only archive).
 
+  **The 84 ms outside the fused counters, attributed.** A prefill traced with `VIZ=1` through
+  `bench_llm.py` (no `replay_c`, so the profiler sees the kernels; the replayed build hides them
+  entirely) gives, in 27–28 calls each:
+
+  | kernel | total ms | per call ms | note |
+  | --- | ---: | ---: | --- |
+  | `rockchip_swiglu2_128_8960` | 39.1 | 1.45 | separate fp32 gated activation, 12 B/element |
+  | `rockchip_attn_128_512` | 25.3 | 0.90 | proportional (0.58 vs 0.75 us per head per dim) |
+  | rope `E_12_128_64_2` | 14.4 | 0.51 | |
+  | `E_65536_3` | 9.7 | 0.35 | |
+  | `rmsnorm_1536` | 6.2 | 0.11 | 56 calls |
+  | `E_2_128_64_2_2` | 4.4 | 0.16 | |
+
+  The swiglu is the largest non-linear item and is **bandwidth-bound**, not compute-bound: 13.8 MB
+  per layer at ~9.6 GB/s, 1.25 ns/element against a 1.43 ns/element serial microbenchmark. The fix
+  is to fuse it into the down projection's int8 payload (`ffn_pack_native`), which removes the fp32
+  activation entirely.
+
+  **That path was implemented and is fast, but not bitwise.** Claiming the two 8960-wide prefill
+  halves (the fused gate/up is packed as two prefill tiles plus one 17920-wide decode tile, which
+  the tail's one-or-two-entry rule rejected) and adding a SiLU mode that reuses the graph's own
+  `sw_exp2` measured **275.58 ms** (and 269.75 with the GELU arithmetic). Both arms diverge from
+  the reference at decode token 0 — 80534 with GELU, 13897 with SiLU, 20837 with gate/up swapped —
+  so the fault is the packed plane/scale mapping for this geometry, not the activation. Reverted;
+  the shipped path re-measured **303.81 ms with identical ids**. Making that mapping bitwise is the
+  remaining, bounded piece of work: it is worth ~28 ms and would put the row ~8 ms inside the
+  documented number.
+
 - **Qwen3-0.6B is +1.14 % TTFT with +1.77 % decode** — inside the gate's own worst historical
   delta on decode and marginally outside on TTFT; treat as on par pending the same 1 GHz check.
 
