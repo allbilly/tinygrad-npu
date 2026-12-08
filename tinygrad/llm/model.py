@@ -1789,7 +1789,10 @@ class Transformer:
     for layer_i, block in enumerate(self.looped_blk if self.config.loop else self.blk):
       FFN_LAYER[0] = layer_i
       x, idx_mask, pre = block(x, start_pos, idx_mask, t, pre)
-    if pre is not None: x = weighted_sum(x, pre)
+    # RWKV7 threads `v_first` through the `pre` slot between blocks; it is a state, not a
+    # per-layer residual stack, so it must not feed the final weighted sum (and cannot broadcast
+    # for a chunked prefill).
+    if pre is not None and not self.config.rwkv7: x = weighted_sum(x, pre)
     elif hc is not None: x = self.output_hc.mix(x)[0] if hasattr(self, 'output_hc') else x.mean(2)
     elif self.config.attn_res_block_size: x = self.output_res_score.mix(x)
     if LOGITS_ALL:

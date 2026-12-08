@@ -233,6 +233,17 @@ def main(*, replay_installed: bool = False) -> int:
     # Installed here so tinygrad/llm/model.py stays on upstream; the log records whether it applied.
     from last_token_ffn import install as install_last_token_ffn
     install_last_token_ffn(model)
+    # RWKV7: one C pass over the token axis replaces the generic per-token recurrence. It also
+    # switches prefill from serial (one row at a time) to a chunk, which is what the NPU baseline
+    # needs; the CPU reference keeps the serial path (the scan's per-call cost dominates decode
+    # there). No-op for every other architecture.
+    if args.npu:
+        try:
+            from kernels.cpu.rwkv_scan_native import configure as configure_rwkv_scan
+            rwkv_blocks = configure_rwkv_scan(model)
+        except ImportError:
+            rwkv_blocks = 0
+        if rwkv_blocks: print(f"rwkv scan: {rwkv_blocks} blocks", flush=True)
     # Do not realize every parameter here. The weights stay lazy and each Linear
     # dequantizes its own slice inside prepare(), which drops the source after
     # packing. Realizing up front costs 7 GB of shmem on Qwen3.5 4B (4 GB -> 11 GB)
