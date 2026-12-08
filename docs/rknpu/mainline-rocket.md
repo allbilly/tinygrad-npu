@@ -1322,3 +1322,12 @@ absent. The row is TTFT **119.19 / 119.25 / 135.89** (median **119.25**), decode
 119.19/119.25; the third is an outlier. Holding 600 MHz did **not** improve TTFT — `run31` remains
 the best stable row at **117.64** (3+3, no cool-to). This is direct evidence that the clock is not
 the 4.27 ms gap. Clock log: `results/rocket-qwen2-05b-parallel/r45-600-clock/npu_clk.log`.
+
+**Verified held 1 GHz run (`run46`, 2026-12-08).** Reloaded r7 at 1 GHz, held the three NPU
+domains runtime-resumed, and sampled the SCMI clock at 20 Hz: **1166/1166 samples read
+1000000000**, and the driver logged the 0.85 V rail. TTFT **117.31 / 116.85 / 116.99** (median
+**116.99**), decode **49.0507 / 49.1895 / 49.0665** (median **49.0665**), ids identical,
+`problems=[]`, prefill 97 submits / 519 tasks. A real 1 GHz is only **0.65 ms** better than the
+600 MHz `run31` (117.64), and decode is 0.14 tok/s below `final3`'s 49.2111. The earlier 149/141
+rows were the 200 MHz park, not a 1 GHz result. **1 GHz is closed as a parity lever**; the gap is
+the cmac25 plan/lowering. Clock log: `results/rocket-qwen2-05b-parallel/r46-1ghz-held/npu_clk.log`.
