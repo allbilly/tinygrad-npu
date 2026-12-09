@@ -71,4 +71,7 @@ graphlib/
 uv.lock
 pi_session_window0.jsonl
 docs/rknpu/results/**/report.json
+docs/rknpu/results/**/*.npy
+docs/rknpu/results/**/*.npz
+docs/rknpu/results/**/*.jsonl
 todo.md
