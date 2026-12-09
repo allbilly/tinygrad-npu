@@ -173,7 +173,9 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   # (`n in NARROW_DECODE_WIDTHS` plus ONPU_INT8_DECODE_NARROW_CBUF=1), which this port dropped;
   # that, not a different split, is why the "same CBUF" claim was wrong (M163/M164). Its prefill
   # rows keep the formula (0x48 at m=64; m=128 is refused at k=4096) because the override is m==1 only.
-  if m==1 and k==4096 and n>=512: banks = 0xb1
+  # MiniCPM4's 1024-column down projection splits 352/352/320. In-model ABBA:
+  # 3.732 rather than 4.152 ms/token in those submits, with identical greedy IDs.
+  if m==1 and k==4096 and (n>=512 or n in (320,352)): banks = 0xb1
   # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
   if CBUF_BANKS_OVERRIDE is not None and m==1 and k in (1024,2048,3584,4096):
