@@ -175,7 +175,7 @@ def _int8_matmul_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int
   # rows keep the formula (0x48 at m=64; m=128 is refused at k=4096) because the override is m==1 only.
   # MiniCPM4's 1024-column down projection splits 352/352/320. In-model ABBA:
   # 3.732 rather than 4.152 ms/token in those submits, with identical greedy IDs.
-  if m==1 and k==4096 and (n>=512 or n in (320,352)): banks = 0xb1
+  if m==1 and k in (3584, 4096) and (n>=512 or n in (320,352)): banks = 0xb1
   # A/B knob only: the field is (weight banks)<<4 | (data banks), so valid values are 0x41..0xc1.
   # Nothing shipped sets it; it exists to test whether more weight banks prefetch the 4096 stream.
   if CBUF_BANKS_OVERRIDE is not None and m==1 and k in (1024,2048,3584,4096):
@@ -336,8 +336,80 @@ def int8_sdk_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, out_dma:int, l
   return cmd, task, tasks, core_mask, subcores, parts
 
 
+def pick_sdk_hw(m:int, k:int) -> tuple[int, int, int] | None:
+  """(h, w, db) for the 2D SDK INT8 body, or None when the shape is outside its gates.
+
+  The 2D form describes the lhs as an (h, w) surface with m = h*w and sets 0x1080 = w*(h-1);
+  `int8_sdk_2d_body` is bit-exact with `_int8_matmul_body` on the shapes this accepts. The gates
+  are the vendor ones: m*k <= 262144 caps the CBUF double buffer at 8, w*k <= 131072 caps one
+  line group, and (w*k) % 64 keeps the 64-byte line whole. Decode (m=1) is outside the gate.
+  """
+  if m < 8 or (m & 3) or m*k > 262144: return None
+  db = ceildiv(m*k, 32768)
+  if not 1 <= db <= 8: return None
+  for h in (1, 2, 4, 8):
+    if m % h: continue
+    w = m//h
+    if w >= 8 and w*k <= 131072 and (w*k) % 64 == 0:
+      return h, w, db
+  return None
+
+
+def int8_sdk_2d_body(m:int, n:int, k:int, lhs:int, rhs:int, dst:int, stride:int,
+                     h:int, w:int, db:int, reuse:bool) -> tuple[int, ...]:
+  """2D SDK INT8 body: blocked 16-channel lhs -> (n/4, m, 4) int32 planes.
+
+  Starts from `_int8_matmul_body` so the binding slots and every unchanged register stay
+  identical, then rewrites the surface geometry. `w` is the surface width (m = h*w), `n` is this
+  program's output width. `reuse` sets cbuf0 bit 12 so a later N tile on the same core reuses the
+  resident lhs tile instead of refetching it.
+  """
+  words = _int8_matmul_body(1, n, k, lhs, rhs, dst, n)
+  values = {(word >> 48, word & 0xffff): (word >> 16) & 0xffffffff for word in words}
+  max_lines = (db*32768)//(w*k)
+  grains = 16*min(h + 1, max(2, max_lines))
+  cbuf0 = ((12 - db) << 4) | db | ((1 << 12) if reuse else 0)
+  values.update({
+    (0x201,0x1010): grains,
+    (0x201,0x1020): (w << 16) | h,
+    (0x201,0x1028): w,
+    (0x201,0x102c): m,
+    (0x201,0x1040): cbuf0,
+    (0x201,0x1044): (w*k)//64,
+    (0x201,0x107c): w,
+    (0x201,0x1080): w*(h - 1),
+    (0x201,0x1084): (w << 16) | h,
+    (0x801,0x3014): ((h - 1) << 16) | (w - 1),
+    (0x1001,0x4024): m*16,
+    (0x1001,0x4030): w - 1,
+    (0x1001,0x4034): h - 1,
+    (0x1001,0x4038): 0,
+    (0x1001,0x403c): ((n - 1) << 16) | (n - 1),
+    (0x1001,0x405c): ((h - 1) << 16) | (w - 1),
+    (0x1001,0x40c0): m*128,
+  })
+  return tuple(_cmd(t, r, values.get((t, r), 0)) for t, r in _SDK_SPLIT_REGISTERS)
+
+
+def int8_sdk_task_plan_2d(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma:int,
+                          lhs_dma:int, rhs_dma:int,
+                          parts:tuple[tuple[int,int],...]|None = None
+                          ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
+                                     tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
+  """One INT8 matmul planned with the 2D SDK body. Same contract as `int8_task_plan`."""
+  hw = pick_sdk_hw(m, k)
+  if hw is None: raise ValueError(f"2D SDK body rejected {(m, n, k)}")
+  h, w, db = hw
+  parts = _matmul_parts(m, n, k, cores, int8=True, parts=parts)
+  bodies = tuple(int8_sdk_2d_body(m, width, k, lhs_dma, rhs_dma + offset*k,
+                                  out_dma + offset*m*4, width, h, w, db, False)
+                 for offset, width in parts)
+  cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev, bodies, len(parts))
+  return cmd, task, tasks, core_mask, subcores, parts
+
+
 def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma:int, lhs_dma:int,
-                   rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None
+                   rhs_dma:int, parts:tuple[tuple[int,int],...]|None = None, sdk2d:bool = False
                    ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
                               tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
   """Command buffer, task array and part table for one INT8 matmul at explicit device addresses.
@@ -348,13 +420,21 @@ def int8_task_plan(dev:'RockchipDevice', m:int, n:int, k:int, cores:int, out_dma
   then no longer describes the task count, so `_encode_task_chain` takes the part count instead.
   """
   parts = _matmul_parts(m,n,k,cores,int8=True,parts=parts)
-  bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
+  hw = pick_sdk_hw(m, k) if sdk2d else None
+  if hw is not None:
+    h, w, db = hw
+    bodies = tuple(int8_sdk_2d_body(m, width, k, lhs_dma, rhs_dma + offset*k,
+                                    out_dma + offset*m*4, width, h, w, db, False)
+                   for offset, width in parts)
+  else:
+    bodies = tuple(_int8_matmul_body(m,n,k,lhs_dma,rhs_dma+offset*k,out_dma+offset*m*4,n) for offset,n in parts)
   cmd, task, tasks, core_mask, subcores = _encode_task_chain(dev,bodies,len(parts))
   if TASK_LOG is not None: TASK_LOG.append((m, n, k, tasks, tuple(parts)))
   return cmd, task, tasks, core_mask, subcores, parts
 
 
-def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...]
+def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,int,int,int], ...],
+                         sdk2d:bool = False
                          ) -> tuple['RockchipBuffer', 'RockchipBuffer', int, int,
                                     tuple[tuple[int, int], ...], tuple[tuple[tuple[int,int], ...], ...]]:
   """One submit carrying several INT8 matmuls that read *different* activations.
@@ -375,12 +455,26 @@ def int8_task_plan_multi(dev:'RockchipDevice', sources:tuple[tuple[int,int,int,i
   """
   per_source: list[list[tuple[int, ...]]] = []
   part_tables: list[tuple[tuple[int, int], ...]] = []
-  for m, n, k, lhs_dma, rhs_dma, out_dma in sources:
+  prev_sdk_key: tuple[int, int, int, int, int] | None = None
+  for si, (m, n, k, lhs_dma, rhs_dma, out_dma) in enumerate(sources):
     parts = _matmul_parts(m, n, k, 3, int8=True, parts=round_up_parts(n, round_up(ceildiv(n, 3), 32)))
     # The body takes this PART's width for both `n` and `stride` (the validator requires stride==n).
     # Passing the full n made the fused qkv (n=8192) illegal: n<=4096 when m>1.
-    per_source.append([_int8_matmul_body(m, w, k, lhs_dma, rhs_dma + offset*k,
-                                         out_dma + offset*m*4, w) for offset, w in parts])
+    hw = pick_sdk_hw(m, k) if sdk2d else None
+    if hw is not None:
+      h, sw, db = hw
+      # Reuse the resident lhs only when the previous source on this core read the same address.
+      # Column tiles share the lhs; K tiles and row halves do not.
+      cur_key = (lhs_dma, h, sw, k, db)
+      reuse = (prev_sdk_key is not None and cur_key == prev_sdk_key)
+      prev_sdk_key = cur_key
+      per_source.append([int8_sdk_2d_body(m, w, k, lhs_dma, rhs_dma + offset*k,
+                                          out_dma + offset*m*4, w, h, sw, db, reuse)
+                         for offset, w in parts])
+    else:
+      prev_sdk_key = None
+      per_source.append([_int8_matmul_body(m, w, k, lhs_dma, rhs_dma + offset*k,
+                                           out_dma + offset*m*4, w) for offset, w in parts])
     part_tables.append(parts)
   # `_encode_task_chain` links task i -> i+1 while (i+1) % per_core, so bodies must be grouped BY CORE:
   # core 0's tasks for every source, then core 1's, ... Appending per source instead would chain two

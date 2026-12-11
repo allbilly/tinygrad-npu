@@ -1,6 +1,10 @@
 /* CPU GDN scan with serial key reduction and SIMD across value rows. */
 #include <stddef.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 extern void *memset(void *, int, size_t);
+extern void *memcpy(void *, const void *, size_t);
 typedef float F4 __attribute__((vector_size(16), aligned(1)));
 
 static F4 load_rows(const float *p, int count) {
@@ -77,6 +81,143 @@ static int cpu_gated_delta_scan_part(float *out, const float *q, const float *k,
     scan_disjoint(state,s_bytes,v,v_bytes) && scan_disjoint(state,s_bytes,beta,b_bytes) && scan_disjoint(state,s_bytes,alpha,a_bytes) &&
     scan_disjoint(state,s_bytes,out,v_bytes) && scan_disjoint(out,v_bytes,q,q_bytes) && scan_disjoint(out,v_bytes,k,q_bytes) &&
     scan_disjoint(out,v_bytes,v,v_bytes) && scan_disjoint(out,v_bytes,beta,b_bytes) && scan_disjoint(out,v_bytes,alpha,a_bytes);
+#if defined(__aarch64__)
+  /* Zero-transpose, L1D-resident 4-row-outer / t-inner NEON GDN scan: state rows are already
+     contiguous along key_dim (512 B per row, 2 KB per 4-row block), so processing 4 value rows
+     across all t steps keeps state 100% L1-hot and eliminates both 64 KB transposes per head. */
+  const int fast_neon = !history && (key_dim % 4 == 0) && (value_dim % 4 == 0) &&
+    scan_disjoint(state,s_bytes,q,q_bytes) && scan_disjoint(state,s_bytes,k,q_bytes) &&
+    scan_disjoint(state,s_bytes,v,v_bytes) && scan_disjoint(state,s_bytes,beta,b_bytes) && scan_disjoint(state,s_bytes,alpha,a_bytes) &&
+    scan_disjoint(state,s_bytes,out,v_bytes) && scan_disjoint(out,v_bytes,q,q_bytes) && scan_disjoint(out,v_bytes,k,q_bytes) &&
+    scan_disjoint(out,v_bytes,v,v_bytes) && scan_disjoint(out,v_bytes,beta,b_bytes) && scan_disjoint(out,v_bytes,alpha,a_bytes);
+  if (fast_neon) {
+    float sbuf[4 * 256] __attribute__((aligned(16)));
+    for (size_t bh = (size_t)group; bh < bh_count; bh += (size_t)groups) {
+      float *s = state + bh * stride;
+      const size_t base_step = bh * capacity;
+      if (rows == 1) {
+        /* Decode fast path: zero-memcpy in-place 4-row NEON update directly on `s`. */
+        const float *qt = q + base_step * key_dim;
+        const float *kt = k + base_step * key_dim;
+        const float *vt = v + base_step * value_dim;
+        const float *at = alpha + base_step * alpha_dim;
+        float *ot = out + base_step * value_dim;
+        const float bv = beta[base_step];
+        const float a0 = at[0];
+        const float32x4_t va0 = vdupq_n_f32(a0);
+        if (!start) memset(s, 0, stride * sizeof(float));
+        for (int r = 0; r < value_dim; r += 4) {
+          float *r0 = s + (size_t)(r + 0) * key_dim;
+          float *r1 = r0 + key_dim, *r2 = r1 + key_dim, *r3 = r2 + key_dim;
+          float32x4_t p0 = vdupq_n_f32(0.0f), p1 = vdupq_n_f32(0.0f);
+          float32x4_t p2 = vdupq_n_f32(0.0f), p3 = vdupq_n_f32(0.0f);
+          if (alpha_dim == 1) {
+            for (int c = 0; c < key_dim; c += 4) {
+              float32x4_t kv = vld1q_f32(kt + c);
+              p0 = vfmaq_f32(p0, vld1q_f32(r0 + c), kv);
+              p1 = vfmaq_f32(p1, vld1q_f32(r1 + c), kv);
+              p2 = vfmaq_f32(p2, vld1q_f32(r2 + c), kv);
+              p3 = vfmaq_f32(p3, vld1q_f32(r3 + c), kv);
+            }
+          } else {
+            for (int c = 0; c < key_dim; c += 4) {
+              float32x4_t akv = vmulq_f32(vld1q_f32(at + c), vld1q_f32(kt + c));
+              p0 = vfmaq_f32(p0, vld1q_f32(r0 + c), akv);
+              p1 = vfmaq_f32(p1, vld1q_f32(r1 + c), akv);
+              p2 = vfmaq_f32(p2, vld1q_f32(r2 + c), akv);
+              p3 = vfmaq_f32(p3, vld1q_f32(r3 + c), akv);
+            }
+          }
+          const float d0 = (vt[r + 0] - (alpha_dim == 1 ? vaddvq_f32(p0) * a0 : vaddvq_f32(p0))) * bv;
+          const float d1 = (vt[r + 1] - (alpha_dim == 1 ? vaddvq_f32(p1) * a0 : vaddvq_f32(p1))) * bv;
+          const float d2 = (vt[r + 2] - (alpha_dim == 1 ? vaddvq_f32(p2) * a0 : vaddvq_f32(p2))) * bv;
+          const float d3 = (vt[r + 3] - (alpha_dim == 1 ? vaddvq_f32(p3) * a0 : vaddvq_f32(p3))) * bv;
+          const float32x4_t vd0 = vdupq_n_f32(d0), vd1 = vdupq_n_f32(d1);
+          const float32x4_t vd2 = vdupq_n_f32(d2), vd3 = vdupq_n_f32(d3);
+          float32x4_t o0 = vdupq_n_f32(0.0f), o1 = vdupq_n_f32(0.0f);
+          float32x4_t o2 = vdupq_n_f32(0.0f), o3 = vdupq_n_f32(0.0f);
+          for (int c = 0; c < key_dim; c += 4) {
+            float32x4_t kv = vld1q_f32(kt + c), qv = vld1q_f32(qt + c);
+            float32x4_t av = (alpha_dim == 1) ? va0 : vld1q_f32(at + c);
+            float32x4_t u0 = vfmaq_f32(vmulq_f32(vld1q_f32(r0 + c), av), vd0, kv);
+            float32x4_t u1 = vfmaq_f32(vmulq_f32(vld1q_f32(r1 + c), av), vd1, kv);
+            float32x4_t u2 = vfmaq_f32(vmulq_f32(vld1q_f32(r2 + c), av), vd2, kv);
+            float32x4_t u3 = vfmaq_f32(vmulq_f32(vld1q_f32(r3 + c), av), vd3, kv);
+            vst1q_f32(r0 + c, u0); vst1q_f32(r1 + c, u1);
+            vst1q_f32(r2 + c, u2); vst1q_f32(r3 + c, u3);
+            o0 = vfmaq_f32(o0, u0, qv); o1 = vfmaq_f32(o1, u1, qv);
+            o2 = vfmaq_f32(o2, u2, qv); o3 = vfmaq_f32(o3, u3, qv);
+          }
+          ot[r + 0] = vaddvq_f32(o0); ot[r + 1] = vaddvq_f32(o1);
+          ot[r + 2] = vaddvq_f32(o2); ot[r + 3] = vaddvq_f32(o3);
+        }
+      } else {
+        /* Prefill path: 4 value rows (2 KB) stay L1D-resident across all `rows` steps. */
+        float *b0 = sbuf + 0 * key_dim, *b1 = b0 + key_dim, *b2 = b1 + key_dim, *b3 = b2 + key_dim;
+        for (int r = 0; r < value_dim; r += 4) {
+          float *sr = s + (size_t)r * key_dim;
+          if (start) memcpy(sbuf, sr, (size_t)4 * key_dim * sizeof(float));
+          else memset(sbuf, 0, (size_t)4 * key_dim * sizeof(float));
+          for (int t = 0; t < rows; t++) {
+            const size_t step = base_step + t;
+            const float *qt = q + step * key_dim;
+            const float *kt = k + step * key_dim;
+            const float *vt = v + step * value_dim + r;
+            const float *at = alpha + step * alpha_dim;
+            const float bv = beta[step], a0 = at[0];
+            const float32x4_t va0 = vdupq_n_f32(a0);
+            float32x4_t p0 = vdupq_n_f32(0.0f), p1 = vdupq_n_f32(0.0f);
+            float32x4_t p2 = vdupq_n_f32(0.0f), p3 = vdupq_n_f32(0.0f);
+            if (alpha_dim == 1) {
+              for (int c = 0; c < key_dim; c += 4) {
+                float32x4_t kv = vld1q_f32(kt + c);
+                p0 = vfmaq_f32(p0, vld1q_f32(b0 + c), kv);
+                p1 = vfmaq_f32(p1, vld1q_f32(b1 + c), kv);
+                p2 = vfmaq_f32(p2, vld1q_f32(b2 + c), kv);
+                p3 = vfmaq_f32(p3, vld1q_f32(b3 + c), kv);
+              }
+            } else {
+              for (int c = 0; c < key_dim; c += 4) {
+                float32x4_t akv = vmulq_f32(vld1q_f32(at + c), vld1q_f32(kt + c));
+                p0 = vfmaq_f32(p0, vld1q_f32(b0 + c), akv);
+                p1 = vfmaq_f32(p1, vld1q_f32(b1 + c), akv);
+                p2 = vfmaq_f32(p2, vld1q_f32(b2 + c), akv);
+                p3 = vfmaq_f32(p3, vld1q_f32(b3 + c), akv);
+              }
+            }
+            const float d0 = (vt[0] - (alpha_dim == 1 ? vaddvq_f32(p0) * a0 : vaddvq_f32(p0))) * bv;
+            const float d1 = (vt[1] - (alpha_dim == 1 ? vaddvq_f32(p1) * a0 : vaddvq_f32(p1))) * bv;
+            const float d2 = (vt[2] - (alpha_dim == 1 ? vaddvq_f32(p2) * a0 : vaddvq_f32(p2))) * bv;
+            const float d3 = (vt[3] - (alpha_dim == 1 ? vaddvq_f32(p3) * a0 : vaddvq_f32(p3))) * bv;
+            const float32x4_t vd0 = vdupq_n_f32(d0), vd1 = vdupq_n_f32(d1);
+            const float32x4_t vd2 = vdupq_n_f32(d2), vd3 = vdupq_n_f32(d3);
+            float32x4_t o0 = vdupq_n_f32(0.0f), o1 = vdupq_n_f32(0.0f);
+            float32x4_t o2 = vdupq_n_f32(0.0f), o3 = vdupq_n_f32(0.0f);
+            for (int c = 0; c < key_dim; c += 4) {
+              float32x4_t kv = vld1q_f32(kt + c), qv = vld1q_f32(qt + c);
+              float32x4_t av = (alpha_dim == 1) ? va0 : vld1q_f32(at + c);
+              float32x4_t u0 = vfmaq_f32(vmulq_f32(vld1q_f32(b0 + c), av), vd0, kv);
+              float32x4_t u1 = vfmaq_f32(vmulq_f32(vld1q_f32(b1 + c), av), vd1, kv);
+              float32x4_t u2 = vfmaq_f32(vmulq_f32(vld1q_f32(b2 + c), av), vd2, kv);
+              float32x4_t u3 = vfmaq_f32(vmulq_f32(vld1q_f32(b3 + c), av), vd3, kv);
+              vst1q_f32(b0 + c, u0); vst1q_f32(b1 + c, u1);
+              vst1q_f32(b2 + c, u2); vst1q_f32(b3 + c, u3);
+              o0 = vfmaq_f32(o0, u0, qv); o1 = vfmaq_f32(o1, u1, qv);
+              o2 = vfmaq_f32(o2, u2, qv); o3 = vfmaq_f32(o3, u3, qv);
+            }
+            float *ot = out + step * value_dim + r;
+            ot[0] = vaddvq_f32(o0); ot[1] = vaddvq_f32(o1);
+            ot[2] = vaddvq_f32(o2); ot[3] = vaddvq_f32(o3);
+          }
+          memcpy(sr, sbuf, (size_t)4 * key_dim * sizeof(float));
+        }
+      }
+      if (capacity > rows)
+        memset(out + (base_step + rows) * value_dim, 0, (size_t)(capacity - rows) * value_dim * sizeof(float));
+    }
+    return 0;
+  }
+#endif
   float columns[256*256] __attribute__((aligned(16)));
   for(size_t bh=(size_t)group;bh<bh_count;bh+=(size_t)groups) {
     float *s=state+bh*stride;

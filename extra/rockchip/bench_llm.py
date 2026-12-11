@@ -139,8 +139,8 @@ def install_minicpm4_host(model, arch: str) -> int:
   for b in blocks:
     # Realized here, outside the JIT capture: the quantise reads the weight's address from the plan,
     # and a lazy cast would realize inside the capture (usage of device disallowed).
-    b._attn_norm_w16 = b.attn_norm.weight.half().contiguous().realize()
-    b._ffn_norm_w16 = b.ffn_norm.weight.half().contiguous().realize()
+    b._attn_norm_w16 = b.attn_norm.weight.float().contiguous().realize()
+    b._ffn_norm_w16 = b.ffn_norm.weight.float().contiguous().realize()
     b.attn_norm_fused = b.ffn_norm_fused = True
     b.attn_output.res_scale = b.ffn_down.res_scale = b.config.residual_scale
     b.attn_output.fuses_residual_scale = b.ffn_down.fuses_residual_scale = True

@@ -356,12 +356,15 @@ typedef void (*rk_fn)(void **, int, int);
 #define RK_MAX 4
 #define RK_WORKERS (RK_MAX - 1)
 
-typedef struct {
+typedef struct __attribute__((aligned(64))) {
   volatile int seq;      /* incremented by the caller to publish a task */
   volatile int done;     /* incremented by the worker when its group finishes */
   rk_fn fn;
   void **args;
   int group;
+  int cpu;
+  double start, end;
+  long long worker_ns;
 } rk_slot;
 
 struct rk_pool_state;
@@ -408,6 +411,7 @@ static void *rk_worker(void *opaque) {
   set.bits[0] = 1UL << (s->cpu_base + idx);
   sched_setaffinity(0, sizeof(set), &set);
   int seen = 0;
+  s->slot[idx].cpu = s->cpu_base + idx;
   for (;;) {
     /* Bounded spin then wfe: wfe keeps the helper cores from burning power between kernels
        (the NPU ioctl blocks for hundreds of ms), while the spin keeps the wake latency low
@@ -421,12 +425,12 @@ static void *rk_worker(void *opaque) {
        otherwise the worker calls the previous job's part function with a dead args pointer. */
     if (__atomic_load_n(&s->quit, __ATOMIC_ACQUIRE)) return 0;
     seen = __atomic_load_n(&s->slot[idx].seq, __ATOMIC_ACQUIRE);
-    s->cpu[s->slot[idx].group] = sched_getcpu();
-    s->start[s->slot[idx].group] = rk_now();
     double w0 = rk_now();
+    s->slot[idx].start = w0;
     s->slot[idx].fn(s->slot[idx].args, 0, s->slot[idx].group);
-    s->worker_ns[s->slot[idx].group] += (long long)((rk_now() - w0) * 1e6);
-    s->end[s->slot[idx].group] = rk_now();
+    double w1 = rk_now();
+    s->slot[idx].end = w1;
+    s->slot[idx].worker_ns += (long long)((w1 - w0) * 1e6);
     __atomic_fetch_add(&s->slot[idx].done, 1, __ATOMIC_RELEASE);
   }
 }
@@ -468,25 +472,30 @@ long rk_calls(void *state) { return ((rk_pool_state *)state)->calls_total; }
 long rk_refused(void *state) { return ((rk_pool_state *)state)->refused_total; }
 int rk_group_cpu(void *state, int i) {
   rk_pool_state *s = (rk_pool_state *)state;
-  return i >= 0 && i < RK_MAX ? s->cpu[i] : -1;
+  if (i < 0 || i >= RK_MAX) return -1;
+  return i < RK_WORKERS ? s->slot[i].cpu : s->cpu[i];
 }
 double rk_group_start(void *state, int i) {
   rk_pool_state *s = (rk_pool_state *)state;
-  return i >= 0 && i < RK_MAX ? s->start[i] - s->t0 : 0;
+  if (i < 0 || i >= RK_MAX) return 0;
+  return (i < RK_WORKERS ? s->slot[i].start : s->start[i]) - s->t0;
 }
 double rk_group_end(void *state, int i) {
   rk_pool_state *s = (rk_pool_state *)state;
-  return i >= 0 && i < RK_MAX ? s->end[i] - s->t0 : 0;
+  if (i < 0 || i >= RK_MAX) return 0;
+  return (i < RK_WORKERS ? s->slot[i].end : s->end[i]) - s->t0;
 }
 long long rk_dispatch_total(void *state) { return ((rk_pool_state *)state)->dispatch_ns; }
 long long rk_caller_total(void *state) { return ((rk_pool_state *)state)->caller_ns; }
 long long rk_worker_total(void *state, int i) {
   rk_pool_state *s = (rk_pool_state *)state;
-  return (i >= 0 && i < RK_MAX) ? s->worker_ns[i] : 0;
+  if (i < 0 || i >= RK_MAX) return 0;
+  return i < RK_WORKERS ? s->slot[i].worker_ns : s->worker_ns[i];
 }
 void rk_account_reset(void *state) {
   rk_pool_state *s = (rk_pool_state *)state;
   s->dispatch_ns = 0; s->caller_ns = 0;
+  for (int i = 0; i < RK_WORKERS; i++) s->slot[i].worker_ns = 0;
   for (int i = 0; i < RK_MAX; i++) s->worker_ns[i] = 0;
 }
 

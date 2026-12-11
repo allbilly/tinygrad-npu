@@ -160,6 +160,94 @@ static void attn_headgroup(float *out, const float *q, const __fp16 *k, const __
   float sc[MAXG][CAP];
   const int last = pos + i;
   const float inv = 1.0f / 16.0f;
+#if RK_F16D_HOIST && !RK_SKIPQKD && !RK_SKIPSMD && defined(__aarch64__)
+  /* GQA-hoisted pre-scaled FP16 NEON decode attention: loads each K and V row ONCE per KV head
+     across all `nh` query heads (up to 8), using native `vfmaq_f16` (8 half lanes/cycle). */
+  if (D_ % 8 == 0 && nh >= 1 && nh <= 8) {
+    float16_t qh[MAXG][D_];
+    const float32x4_t vinv_q = vdupq_n_f32(inv);
+    for (int t = 0; t < nh; t++) {
+      const float *qt = q + ((size_t)(h0 + t) * TOK + i) * D_;
+      for (int d = 0; d < D_; d += 4)
+        vst1_f16(qh[t] + d, vcvt_f16_f32(vmulq_f32(vld1q_f32(qt + d), vinv_q)));
+    }
+    for (int j = 0; j <= last; j++) {
+      const float16_t *kj = (const float16_t *)(k + ((size_t)bh_kv * CAP + j) * D_);
+      float16x8_t acc[8];
+      for (int t = 0; t < nh; t++) acc[t] = vdupq_n_f16(0);
+      for (int d = 0; d < D_; d += 8) {
+        const float16x8_t kv = vld1q_f16(kj + d);
+        for (int t = 0; t < nh; t++) acc[t] = vfmaq_f16(acc[t], vld1q_f16(qh[t] + d), kv);
+      }
+      for (int t = 0; t < nh; t++) sc[t][j] = rk_hsum_f16x8(acc[t]);
+    }
+    const float log2e = 1.4426950216293335f;
+    const F4 vlog2e = (F4){log2e, log2e, log2e, log2e};
+    float16_t p16[MAXG][CAP];
+    for (int t = 0; t < nh; t++) {
+      float *s = sc[t];
+      float32x4_t vmx = vdupq_n_f32(s[0]);
+      int j = 0;
+      for (; j + 3 <= last; j += 4) vmx = vmaxq_f32(vmx, vld1q_f32(s + j));
+      float mx = vmaxvq_f32(vmx);
+      for (; j <= last; j++) if (s[j] > mx) mx = s[j];
+      const F4 fmx = (F4){mx, mx, mx, mx};
+      float32x4_t vsum = vdupq_n_f32(0.0f);
+      j = 0;
+      for (; j + 3 <= last; j += 4) {
+        F4 e = exp2_vec4((*(const F4 *)(s + j) - fmx) * vlog2e);
+        *(F4 *)(s + j) = e;
+        vsum = vaddq_f32(vsum, (float32x4_t)e);
+      }
+      float sum = vaddvq_f32(vsum);
+      for (; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+      const float inv_sum = 1.0f / sum;
+      const float32x4_t vinv = vdupq_n_f32(inv_sum);
+      j = 0;
+      for (; j + 3 <= last; j += 4)
+        vst1_f16(p16[t] + j, vcvt_f16_f32(vmulq_f32(vld1q_f32(s + j), vinv)));
+      for (; j <= last; j++) p16[t][j] = (float16_t)(s[j] * inv_sum);
+    }
+    if (nh <= 4 && D_ % 16 == 0) {
+      for (int d0 = 0; d0 < D_; d0 += 16) {
+        float16x8_t b0[4], b1[4];
+        for (int t = 0; t < nh; t++) { b0[t] = vdupq_n_f16(0); b1[t] = vdupq_n_f16(0); }
+        for (int j = 0; j <= last; j++) {
+          const float16_t *vj = (const float16_t *)(v + ((size_t)bh_kv * CAP + j) * D_ + d0);
+          const float16x8_t vv0 = vld1q_f16(vj), vv1 = vld1q_f16(vj + 8);
+          for (int t = 0; t < nh; t++) {
+            const float16x8_t pv = vdupq_n_f16(p16[t][j]);
+            b0[t] = vfmaq_f16(b0[t], pv, vv0);
+            b1[t] = vfmaq_f16(b1[t], pv, vv1);
+          }
+        }
+        for (int t = 0; t < nh; t++) {
+          float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_ + d0;
+          vst1q_f32(oi +  0, vcvt_f32_f16(vget_low_f16(b0[t])));
+          vst1q_f32(oi +  4, vcvt_f32_f16(vget_high_f16(b0[t])));
+          vst1q_f32(oi +  8, vcvt_f32_f16(vget_low_f16(b1[t])));
+          vst1q_f32(oi + 12, vcvt_f32_f16(vget_high_f16(b1[t])));
+        }
+      }
+    } else {
+      for (int d0 = 0; d0 < D_; d0 += 8) {
+        float16x8_t b[8];
+        for (int t = 0; t < nh; t++) b[t] = vdupq_n_f16(0);
+        for (int j = 0; j <= last; j++) {
+          const float16_t *vj = (const float16_t *)(v + ((size_t)bh_kv * CAP + j) * D_ + d0);
+          const float16x8_t vv = vld1q_f16(vj);
+          for (int t = 0; t < nh; t++) b[t] = vfmaq_f16(b[t], vdupq_n_f16(p16[t][j]), vv);
+        }
+        for (int t = 0; t < nh; t++) {
+          float *oi = out + ((size_t)i * H_ + (h0 + t)) * D_ + d0;
+          vst1q_f32(oi + 0, vcvt_f32_f16(vget_low_f16(b[t])));
+          vst1q_f32(oi + 4, vcvt_f32_f16(vget_high_f16(b[t])));
+        }
+      }
+    }
+    return;
+  }
+#endif
 #if RK_SKIPQKD
   for (int t = 0; t < nh; t++) for (int j = 0; j <= last; j++) sc[t][j] = 0.0f;  /* attribution */
 #else
@@ -783,6 +871,69 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
   }
 #endif
   const float log2e = 1.4426950216293335f;
+#if RK_PV16 && RK_PVHOIST8 && !RK_SKIPSM8 && !RK_SKIPPV8 && defined(__aarch64__)
+  /* Vectorised softmax (NEON vmax/vadd/exp2_vec4) + 8x4 NEON vzip transpose into sc16[t][j][0..7]. */
+  {
+    const F4 vlog2e = (F4){log2e, log2e, log2e, log2e};
+    for (int t = 0; t < nh; t++) {
+      for (int qi = 0; qi < 8; qi++) {
+        const int last = pos + i + qi;
+        float *s = sc[t][qi];
+        float32x4_t vmx = vdupq_n_f32(s[0]);
+        int j = 0;
+        for (; j + 3 <= last; j += 4) vmx = vmaxq_f32(vmx, vld1q_f32(s + j));
+        float mx = vmaxvq_f32(vmx);
+        for (; j <= last; j++) if (s[j] > mx) mx = s[j];
+        const F4 fmx = (F4){mx, mx, mx, mx};
+        float32x4_t vsum = vdupq_n_f32(0.0f);
+        j = 0;
+        for (; j + 3 <= last; j += 4) {
+          const F4 e = exp2_vec4((*(const F4 *)(s + j) - fmx) * vlog2e);
+          *(F4 *)(s + j) = e;
+          vsum = vaddq_f32(vsum, (float32x4_t)e);
+        }
+        float sum = vaddvq_f32(vsum);
+        for (; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
+        const float inv_sum = 1.0f / sum;
+        const float32x4_t vinv = vdupq_n_f32(inv_sum);
+        j = 0;
+        for (; j + 3 <= last; j += 4) vst1q_f32(s + j, vmulq_f32(vld1q_f32(s + j), vinv));
+        for (; j <= last; j++) s[j] *= inv_sum;
+        for (; j <= lastmax; j++) s[j] = 0.0f;
+      }
+      int j = 0;
+      for (; j + 3 <= lastmax; j += 4) {
+        float16x4_t r0 = vcvt_f16_f32(vld1q_f32(sc[t][0] + j));
+        float16x4_t r1 = vcvt_f16_f32(vld1q_f32(sc[t][1] + j));
+        float16x4_t r2 = vcvt_f16_f32(vld1q_f32(sc[t][2] + j));
+        float16x4_t r3 = vcvt_f16_f32(vld1q_f32(sc[t][3] + j));
+        float16x4_t r4 = vcvt_f16_f32(vld1q_f32(sc[t][4] + j));
+        float16x4_t r5 = vcvt_f16_f32(vld1q_f32(sc[t][5] + j));
+        float16x4_t r6 = vcvt_f16_f32(vld1q_f32(sc[t][6] + j));
+        float16x4_t r7 = vcvt_f16_f32(vld1q_f32(sc[t][7] + j));
+        float16x4_t t01l = vzip1_f16(r0, r1), t01h = vzip2_f16(r0, r1);
+        float16x4_t t23l = vzip1_f16(r2, r3), t23h = vzip2_f16(r2, r3);
+        float16x4_t t45l = vzip1_f16(r4, r5), t45h = vzip2_f16(r4, r5);
+        float16x4_t t67l = vzip1_f16(r6, r7), t67h = vzip2_f16(r6, r7);
+        float16x4_t u03_0 = vreinterpret_f16_u32(vzip1_u32(vreinterpret_u32_f16(t01l), vreinterpret_u32_f16(t23l)));
+        float16x4_t u03_1 = vreinterpret_f16_u32(vzip2_u32(vreinterpret_u32_f16(t01l), vreinterpret_u32_f16(t23l)));
+        float16x4_t u03_2 = vreinterpret_f16_u32(vzip1_u32(vreinterpret_u32_f16(t01h), vreinterpret_u32_f16(t23h)));
+        float16x4_t u03_3 = vreinterpret_f16_u32(vzip2_u32(vreinterpret_u32_f16(t01h), vreinterpret_u32_f16(t23h)));
+        float16x4_t u47_0 = vreinterpret_f16_u32(vzip1_u32(vreinterpret_u32_f16(t45l), vreinterpret_u32_f16(t67l)));
+        float16x4_t u47_1 = vreinterpret_f16_u32(vzip2_u32(vreinterpret_u32_f16(t45l), vreinterpret_u32_f16(t67l)));
+        float16x4_t u47_2 = vreinterpret_f16_u32(vzip1_u32(vreinterpret_u32_f16(t45h), vreinterpret_u32_f16(t67h)));
+        float16x4_t u47_3 = vreinterpret_f16_u32(vzip2_u32(vreinterpret_u32_f16(t45h), vreinterpret_u32_f16(t67h)));
+        vst1q_f16(sc16[t][j + 0], vcombine_f16(u03_0, u47_0));
+        vst1q_f16(sc16[t][j + 1], vcombine_f16(u03_1, u47_1));
+        vst1q_f16(sc16[t][j + 2], vcombine_f16(u03_2, u47_2));
+        vst1q_f16(sc16[t][j + 3], vcombine_f16(u03_3, u47_3));
+      }
+      for (; j <= lastmax; j++) {
+        for (int qi = 0; qi < 8; qi++) sc16[t][j][qi] = (float16_t)sc[t][qi][j];
+      }
+    }
+  }
+#else
   for (int qi = 0; qi < 8; qi++) {
     const int last = pos + i + qi;
     for (int t = 0; t < nh; t++) {
@@ -853,6 +1004,7 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
     }
   }
+#endif
 #if (RK_PVHOIST8 && !RK_NOPV8)
   /* PV hoisted across the eight queries: one V load and one widen per key per lane block instead of
      eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.

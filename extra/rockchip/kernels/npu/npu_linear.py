@@ -22,7 +22,8 @@ from tinygrad import Device, Tensor, dtypes, nn
 from tinygrad.helpers import Context, Target, round_up
 from tinygrad.renderer.cstyle import ClangRenderer
 from tinygrad.runtime.autogen import rockchip as rk
-from tinygrad.runtime.ops_rockchip import _int8_padded_depth, _matmul_parts, int8_task_plan, int8_task_plan_multi
+from tinygrad.runtime.ops_rockchip import (_int8_padded_depth, _matmul_parts, int8_task_plan,
+                                           int8_task_plan_multi, pick_sdk_hw)
 from tinygrad.uop.ops import KernelInfo, Ops, ProgramInfo, UOp
 
 # Max packed columns per weight tile. The lm_head (248320 columns) is the only layer wider than
@@ -767,6 +768,68 @@ static void qz_row_n_f32(const float *xr, int depth, int k, signed char *o, floa
 #endif
   for (int j = depth; j < k; j++) o[j] = 0;
 }
+/* Same arithmetic as `qz_row_n_f32`, but writes the SDK 16-channel blocked layout. The fused
+   attention/FFN norm weights are cast to float32 by `install_block_norm_fusion`, so the SDK pack
+   path needs this f32 variant; `qz_row_n_pack` only covers the fp16 weight. */
+static void qz_row_n_f32_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
+                              const float *w, float eps, int row, int rows) {
+#if defined(__aarch64__)
+  float32x4_t vsum0 = vdupq_n_f32(0.0f), vsum1 = vdupq_n_f32(0.0f);
+  float32x4_t vmax0 = vdupq_n_f32(0.0f), vmax1 = vdupq_n_f32(0.0f);
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  int i = 0;
+  for (; i + 8 <= depth; i += 8) {
+    float32x4_t x0 = vld1q_f32(xr + i), x1 = vld1q_f32(xr + i + 4);
+    float32x4_t w0 = vld1q_f32(w + i),  w1 = vld1q_f32(w + i + 4);
+    vsum0 = vfmaq_f32(vsum0, x0, x0);   vsum1 = vfmaq_f32(vsum1, x1, x1);
+    float32x4_t a0 = vabsq_f32(vmulq_f32(x0, w0)), a1 = vabsq_f32(vmulq_f32(x1, w1));
+    a0 = vbslq_f32(vmvnq_u32(vceqq_f32(a0, a0)), zero, a0);
+    a1 = vbslq_f32(vmvnq_u32(vceqq_f32(a1, a1)), zero, a1);
+    vmax0 = vmaxq_f32(vmax0, a0);       vmax1 = vmaxq_f32(vmax1, a1);
+  }
+  float sum = vaddvq_f32(vaddq_f32(vsum0, vsum1));
+  float largest_xw = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
+  for (; i < depth; i++) {
+    float x = xr[i]; sum += x * x;
+    float a = x * w[i]; if (a < 0.0f) a = -a; if (a > largest_xw) largest_xw = a;
+  }
+  const float inv_r = 1.0f / __builtin_sqrtf(sum / (float)depth + eps);
+  float scale = (largest_xw * inv_r) / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  const float eff = inv_r / scale;
+  const float32x4_t veff = vdupq_n_f32(eff);
+  const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+  i = 0;
+  for (; i + 16 <= depth; i += 16) {
+    int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  0), vld1q_f32(w + i +  0)), veff)), lo), hi);
+    int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  4), vld1q_f32(w + i +  4)), veff)), lo), hi);
+    int32x4_t q2 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  8), vld1q_f32(w + i +  8)), veff)), lo), hi);
+    int32x4_t q3 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i + 12), vld1q_f32(w + i + 12)), veff)), lo), hi);
+    vst1q_s8(o + ((i/16)*rows + row)*16, vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(q0), vmovn_s32(q1))),
+                                                      vmovn_s16(vcombine_s16(vmovn_s32(q2), vmovn_s32(q3)))));
+  }
+  for (; i < depth; i++) {
+    float q = __builtin_nearbyintf((xr[i] * w[i]) * eff);
+    if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+    o[((i/16)*rows + row)*16 + (i%16)] = (signed char)q;
+  }
+#else
+  const float rr = rk_rms_exact(xr, depth, eps);
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) { float a = (xr[i] / rr) * w[i]; if (a < 0.0f) a = -a; if (a > largest) largest = a; }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int i = 0; i < depth; i++) {
+    float q = __builtin_nearbyintf(((xr[i] / rr) * w[i]) * inv);
+    if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+    o[((i/16)*rows + row)*16 + (i%16)] = (signed char)q;
+  }
+#endif
+  for (int j = depth; j < k; j++) o[((j/16)*rows + row)*16 + (j%16)] = 0;
+}
 static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
                         int r, int rows) {
   float largest = 0.0f;
@@ -825,21 +888,27 @@ static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
+static inline void rk_clean_range(const void *p, int nbytes) {
+  unsigned long a = ((unsigned long)p) & ~63UL;
+  unsigned long e = ((unsigned long)p + (unsigned long)nbytes + 63UL) & ~63UL;
+  for (; a < e; a += 64UL) asm volatile("dc cvac, %0" :: "r"(a) : "memory");
+}
 static void qz_row(const float *xr, int depth, int k, signed char *o, float *scale_out) {
-  float32x4_t vmax = vdupq_n_f32(0.0f);
+  float32x4_t vmax0 = vdupq_n_f32(0.0f), vmax1 = vdupq_n_f32(0.0f);
   const float32x4_t zero = vdupq_n_f32(0.0f);
   int i = 0;
-  for (; i + 4 <= depth; i += 4) {
-    float32x4_t a = vabsq_f32(vld1q_f32(xr + i));
+  for (; i + 8 <= depth; i += 8) {
+    float32x4_t a0 = vabsq_f32(vld1q_f32(xr + i)), a1 = vabsq_f32(vld1q_f32(xr + i + 4));
     /* The scalar loop is `if (a > largest)`, which IGNORES NaN; vmaxq_f32 propagates it, and one
        NaN lane then makes the row's scale NaN, which zeroes every code and collapses the model.
        NaN test is `a != a` (vceqq is false for NaN, so negate it) -- NOT `a < a`, which is also
        false for NaN. Substituting 0 is exact because `largest` starts at 0 and every term is
        |x| >= 0, so a dropped NaN leaves the result unchanged, exactly as the scalar compare does. */
-    a = vbslq_f32(vmvnq_u32(vceqq_f32(a, a)), zero, a);
-    vmax = vmaxq_f32(vmax, a);
+    a0 = vbslq_f32(vmvnq_u32(vceqq_f32(a0, a0)), zero, a0);
+    a1 = vbslq_f32(vmvnq_u32(vceqq_f32(a1, a1)), zero, a1);
+    vmax0 = vmaxq_f32(vmax0, a0); vmax1 = vmaxq_f32(vmax1, a1);
   }
-  float largest = vmaxvq_f32(vmax);
+  float largest = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
   for (; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
   float scale = largest / 127.0f;
   if (scale < 1e-8f) scale = 1e-8f;
@@ -847,13 +916,13 @@ static void qz_row(const float *xr, int depth, int k, signed char *o, float *sca
   const float32x4_t vinv = vdupq_n_f32(1.0f / scale);
   const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
   i = 0;
-  for (; i + 4 <= depth; i += 4) {
-    int32x4_t q = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + i), vinv));
-    q = vminq_s32(vmaxq_s32(q, lo), hi);
-    int16x4_t n = vmovn_s32(q);
-    int8x8_t b = vmovn_s16(vcombine_s16(n, n));
-    int32_t packed = vget_lane_s32(vreinterpret_s32_s8(b), 0);
-    __builtin_memcpy(o + i, &packed, 4);
+  for (; i + 16 <= depth; i += 16) {
+    int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + i +  0), vinv)), lo), hi);
+    int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + i +  4), vinv)), lo), hi);
+    int32x4_t q2 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + i +  8), vinv)), lo), hi);
+    int32x4_t q3 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xr + i + 12), vinv)), lo), hi);
+    vst1q_s8(o + i, vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(q0), vmovn_s32(q1))),
+                                vmovn_s16(vcombine_s16(vmovn_s32(q2), vmovn_s32(q3)))));
   }
   for (; i < depth; i++) {
     float q = __builtin_nearbyintf(xr[i] * (1.0f / scale));
@@ -863,7 +932,139 @@ static void qz_row(const float *xr, int depth, int k, signed char *o, float *sca
   }
   for (int j = depth; j < k; j++) o[j] = 0;
 }
+/* 4-row-batched SDK `(k/16, rows, 16)` quantise: each 16-col step writes 4x16 = 64 contiguous
+   bytes (one full cache line) and optionally cleans it inline while L1-hot. */
+static void qz_4rows_pack(const float *x0, const float *x1, const float *x2, const float *x3,
+                          int depth, int k, signed char *o, float *scales_out,
+                          int rl, int rows, int do_clean) {
+  const float *xs[4] = {x0, x1, x2, x3};
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  float invs[4];
+  for (int lane = 0; lane < 4; lane++) {
+    const float *xr = xs[lane];
+    float32x4_t vm0 = zero, vm1 = zero;
+    int i = 0;
+    for (; i + 8 <= depth; i += 8) {
+      float32x4_t a0 = vabsq_f32(vld1q_f32(xr + i)), a1 = vabsq_f32(vld1q_f32(xr + i + 4));
+      a0 = vbslq_f32(vmvnq_u32(vceqq_f32(a0, a0)), zero, a0);
+      a1 = vbslq_f32(vmvnq_u32(vceqq_f32(a1, a1)), zero, a1);
+      vm0 = vmaxq_f32(vm0, a0); vm1 = vmaxq_f32(vm1, a1);
+    }
+    float largest = vmaxvq_f32(vmaxq_f32(vm0, vm1));
+    for (; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
+    float sc = largest / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+    scales_out[lane] = sc;
+    invs[lane] = 1.0f / sc;
+  }
+  const float32x4_t vinv0 = vdupq_n_f32(invs[0]), vinv1 = vdupq_n_f32(invs[1]);
+  const float32x4_t vinv2 = vdupq_n_f32(invs[2]), vinv3 = vdupq_n_f32(invs[3]);
+  const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+  int c = 0;
+  for (; c + 16 <= depth; c += 16) {
+    signed char *b = o + ((long)(c >> 4) * rows + rl) * 16;
+#define QZ16_LANE(XP, VI, OFF) do { \
+    int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32((XP)+c+ 0), (VI))), lo), hi); \
+    int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32((XP)+c+ 4), (VI))), lo), hi); \
+    int32x4_t q2 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32((XP)+c+ 8), (VI))), lo), hi); \
+    int32x4_t q3 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32((XP)+c+12), (VI))), lo), hi); \
+    vst1q_s8(b + (OFF), vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(q0), vmovn_s32(q1))), \
+                                    vmovn_s16(vcombine_s16(vmovn_s32(q2), vmovn_s32(q3))))); } while (0)
+    QZ16_LANE(x0, vinv0,  0); QZ16_LANE(x1, vinv1, 16);
+    QZ16_LANE(x2, vinv2, 32); QZ16_LANE(x3, vinv3, 48);
+#undef QZ16_LANE
+    if (do_clean) asm volatile("dc cvac, %0" :: "r"(b) : "memory");
+  }
+  for (; c < k; c += 16) {
+    signed char *b = o + ((long)(c >> 4) * rows + rl) * 16;
+    for (int lane = 0; lane < 4; lane++) {
+      const float *xr = xs[lane]; float inv = invs[lane];
+      for (int j = 0; j < 16; j++) {
+        int ii = c + j;
+        float q = ii < depth ? __builtin_nearbyintf(xr[ii] * inv) : 0.0f;
+        if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+        b[lane * 16 + j] = (signed char)q;
+      }
+    }
+    if (do_clean) asm volatile("dc cvac, %0" :: "r"(b) : "memory");
+  }
+}
+/* 4-row-batched fused RMSNorm (f32 weight) + SDK `(k/16, rows, 16)` quantise: loads `w` once per
+   4 rows and cleans each 64 B output line inline while L1-hot. */
+static void qz_4rows_n_f32_pack(const float *x0, const float *x1, const float *x2, const float *x3,
+                                int depth, int k, signed char *o, float *scales_out,
+                                const float *w, float eps, int rl, int rows, int do_clean) {
+  const float *xs[4] = {x0, x1, x2, x3};
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  float32x4_t vs0 = zero, vs1 = zero, vs2 = zero, vs3 = zero;
+  float32x4_t vm0 = zero, vm1 = zero, vm2 = zero, vm3 = zero;
+  int i = 0;
+  for (; i + 4 <= depth; i += 4) {
+    float32x4_t vw = vld1q_f32(w + i);
+    float32x4_t r0 = vld1q_f32(x0 + i), r1 = vld1q_f32(x1 + i);
+    float32x4_t r2 = vld1q_f32(x2 + i), r3 = vld1q_f32(x3 + i);
+    vs0 = vfmaq_f32(vs0, r0, r0); vs1 = vfmaq_f32(vs1, r1, r1);
+    vs2 = vfmaq_f32(vs2, r2, r2); vs3 = vfmaq_f32(vs3, r3, r3);
+    float32x4_t a0 = vabsq_f32(vmulq_f32(r0, vw)), a1 = vabsq_f32(vmulq_f32(r1, vw));
+    float32x4_t a2 = vabsq_f32(vmulq_f32(r2, vw)), a3 = vabsq_f32(vmulq_f32(r3, vw));
+    a0 = vbslq_f32(vmvnq_u32(vceqq_f32(a0, a0)), zero, a0);
+    a1 = vbslq_f32(vmvnq_u32(vceqq_f32(a1, a1)), zero, a1);
+    a2 = vbslq_f32(vmvnq_u32(vceqq_f32(a2, a2)), zero, a2);
+    a3 = vbslq_f32(vmvnq_u32(vceqq_f32(a3, a3)), zero, a3);
+    vm0 = vmaxq_f32(vm0, a0); vm1 = vmaxq_f32(vm1, a1);
+    vm2 = vmaxq_f32(vm2, a2); vm3 = vmaxq_f32(vm3, a3);
+  }
+  float sums[4] = {vaddvq_f32(vs0), vaddvq_f32(vs1), vaddvq_f32(vs2), vaddvq_f32(vs3)};
+  float maxs[4] = {vmaxvq_f32(vm0), vmaxvq_f32(vm1), vmaxvq_f32(vm2), vmaxvq_f32(vm3)};
+  for (; i < depth; i++) {
+    float wi = w[i];
+    for (int lane = 0; lane < 4; lane++) {
+      float x = xs[lane][i]; sums[lane] += x * x;
+      float a = x * wi; if (a < 0.0f) a = -a; if (a > maxs[lane]) maxs[lane] = a;
+    }
+  }
+  float effs[4];
+  for (int lane = 0; lane < 4; lane++) {
+    float inv_r = 1.0f / __builtin_sqrtf(sums[lane] / (float)depth + eps);
+    float sc = (maxs[lane] * inv_r) / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+    scales_out[lane] = sc;
+    effs[lane] = inv_r / sc;
+  }
+  const float32x4_t ve0 = vdupq_n_f32(effs[0]), ve1 = vdupq_n_f32(effs[1]);
+  const float32x4_t ve2 = vdupq_n_f32(effs[2]), ve3 = vdupq_n_f32(effs[3]);
+  const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+  int c = 0;
+  for (; c + 16 <= depth; c += 16) {
+    signed char *b = o + ((long)(c >> 4) * rows + rl) * 16;
+    float32x4_t w0 = vld1q_f32(w + c + 0), w1 = vld1q_f32(w + c + 4);
+    float32x4_t w2 = vld1q_f32(w + c + 8), w3 = vld1q_f32(w + c + 12);
+#define QZN16_LANE(XP, VE, OFF) do { \
+    int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32((XP)+c+ 0), w0), (VE))), lo), hi); \
+    int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32((XP)+c+ 4), w1), (VE))), lo), hi); \
+    int32x4_t q2 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32((XP)+c+ 8), w2), (VE))), lo), hi); \
+    int32x4_t q3 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32((XP)+c+12), w3), (VE))), lo), hi); \
+    vst1q_s8(b + (OFF), vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(q0), vmovn_s32(q1))), \
+                                    vmovn_s16(vcombine_s16(vmovn_s32(q2), vmovn_s32(q3))))); } while (0)
+    QZN16_LANE(x0, ve0,  0); QZN16_LANE(x1, ve1, 16);
+    QZN16_LANE(x2, ve2, 32); QZN16_LANE(x3, ve3, 48);
+#undef QZN16_LANE
+    if (do_clean) asm volatile("dc cvac, %0" :: "r"(b) : "memory");
+  }
+  for (; c < k; c += 16) {
+    signed char *b = o + ((long)(c >> 4) * rows + rl) * 16;
+    for (int lane = 0; lane < 4; lane++) {
+      const float *xr = xs[lane]; float eff = effs[lane];
+      for (int j = 0; j < 16; j++) {
+        int ii = c + j;
+        float q = ii < depth ? __builtin_nearbyintf((xr[ii] * w[ii]) * eff) : 0.0f;
+        if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+        b[lane * 16 + j] = (signed char)q;
+      }
+    }
+    if (do_clean) asm volatile("dc cvac, %0" :: "r"(b) : "memory");
+  }
+}
 #else
+static inline void rk_clean_range(const void *p, int nbytes) { (void)p; (void)nbytes; }
 static void qz_row(const float *xr, int depth, int k, signed char *o, float *scale_out) {
   float largest = 0.0f;
   for (int i = 0; i < depth; i++) { float a = xr[i] < 0.0f ? -xr[i] : xr[i]; if (a > largest) largest = a; }
@@ -878,6 +1079,24 @@ static void qz_row(const float *xr, int depth, int k, signed char *o, float *sca
     o[i] = (signed char)q;
   }
   for (int i = depth; i < k; i++) o[i] = 0;
+}
+static void qz_4rows_pack(const float *x0, const float *x1, const float *x2, const float *x3,
+                          int depth, int k, signed char *o, float *scales_out,
+                          int rl, int rows, int do_clean) {
+  (void)do_clean;
+  qz_row_pack(x0, depth, k, o, scales_out + 0, rl + 0, rows);
+  qz_row_pack(x1, depth, k, o, scales_out + 1, rl + 1, rows);
+  qz_row_pack(x2, depth, k, o, scales_out + 2, rl + 2, rows);
+  qz_row_pack(x3, depth, k, o, scales_out + 3, rl + 3, rows);
+}
+static void qz_4rows_n_f32_pack(const float *x0, const float *x1, const float *x2, const float *x3,
+                                int depth, int k, signed char *o, float *scales_out,
+                                const float *w, float eps, int rl, int rows, int do_clean) {
+  (void)do_clean;
+  qz_row_n_f32_pack(x0, depth, k, o, scales_out + 0, w, eps, rl + 0, rows);
+  qz_row_n_f32_pack(x1, depth, k, o, scales_out + 1, w, eps, rl + 1, rows);
+  qz_row_n_f32_pack(x2, depth, k, o, scales_out + 2, w, eps, rl + 2, rows);
+  qz_row_n_f32_pack(x3, depth, k, o, scales_out + 3, w, eps, rl + 3, rows);
 }
 #endif
 """
@@ -1034,33 +1253,41 @@ def _tile_body_serial(key, dst_col, wcol, offset):
   `F4` form converts four int32, multiplies once by the row scale and once by the column scale, and
   stores 16 B. Same operations in the same order per lane, so it is bitwise.
   """
-  if DQ_TILE_VEC:
-    body = (f"*(F4 *)(dst + jj) = (__builtin_convertvector(*(const I4 *)s, F4) * (F4){{a,a,a,a}})"
+  if DQ_TILE_VEC and key.res_scale == 1.0:
+    body = (f"(__builtin_convertvector(*(const I4 *)s, F4) * (F4){{a,a,a,a}})"
             f" * *(const F4 *)(w_scale + {wcol + offset} + j0 + jj)")
+    if key.has_bias:
+      body = f"({body} + *(const F4 *)(bias + {wcol + offset} + j0 + jj))"
     if key.residual:
       body += f" + *(const F4 *)(r + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0 + jj)"
-    return body + ";"
-  res = (f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0 + jj + k]" if key.residual else "")
+    return f"*(F4 *)(dst + jj) = {body};"
+  val = _dq_value(f"(float)s[k] * a * w_scale[{wcol + offset} + j0 + jj + k]", key, "r",
+                  f"(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0 + jj + k",
+                  f"bias[{wcol + offset} + j0 + jj + k]")
   return (f"for (int k = 0; k < 4; k++)\n"
-          f"        dst[jj+k] = (float)s[k] * a * w_scale[{wcol + offset} + j0 + jj + k]{res};")
+          f"        dst[jj+k] = {val};")
 
 
 def _tile_body_pool(key, dst_col, wcol, offset):
   """The same group inside a pool thread's row slice (scale vector `dw`, optional blocked write)."""
-  if DQ_TILE_VEC and not DQ_BLOCKED_OUT:
+  if DQ_TILE_VEC and not DQ_BLOCKED_OUT and key.res_scale == 1.0:
     value = (f"(__builtin_convertvector(*(const I4 *)s, F4) * (F4){{a,a,a,a}})"
              f" * *(const F4 *)(dw + {wcol + offset} + j0 + jj)")
+    if key.has_bias:
+      value = f"({value} + *(const F4 *)(db + {wcol + offset} + j0 + jj))"
     if key.residual:
       value += f" + *(const F4 *)(rs + (long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj)"
     if key.out_half:
       return f"*(OH4 *)(dst + jj) = __builtin_convertvector({value}, OH4);"
     return f"*(F4 *)(dst + jj) = {value};"
-  res = (f" + rs[(long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj + k]" if key.residual else "")
+  val = _dq_value(f"(float)s[k] * a * dw[{wcol + offset} + j0 + jj + k]", key, "rs",
+                  f"(long)(g*{key.m}+row0+rr)*{key.n} + {dst_col + offset} + j0 + jj + k",
+                  f"db[{wcol + offset} + j0 + jj + k]")
   # `d` is `dst` for the row-major output, so the lane index is `jj+k`; only the DPU-ordered
   # diagnostic writes through an offset base, where the same lane is `k`.
   lane = "k" if DQ_BLOCKED_OUT else "jj+k"
   return (f"for (int k = 0; k < 4; k++)\n"
-          f"          d[{lane}] = (float)s[k] * a * dw[{wcol + offset} + j0 + jj + k]{res};")
+          f"          d[{lane}] = {val};")
 
 
 _OUT_HALF_TYPE = r"""
@@ -1134,29 +1361,49 @@ def _fused_source(key: _FusedKey) -> str:
         return f"gelu_row(act, {src} + {row_index}, {up} + {row_index}, {key.depth_in});\n    const float *xr = act;"
       return f"const {xtype} *xr = {src} + {row_index};"
 
+    qrows = key.m_rows or key.m
+    regions = 2 if key.m_rows else 1
+    _tiles = key.cols or ((0, key.column_offset, key.parts),)
+    kt_a_offs, kt_a_total = _ktile_layout(qrows, key.ktiles) if key.ktiles else ((), 0)
+    # Determine native cache maintenance early so quantise/pack loops can clean lines inline while L1-hot.
+    cache_addrs = _native_cache_addrs() if (SYNC_NATIVE or SYNC_FROM_NATIVE) else None
+    to_bytes = min(key.payload_size, round_up(key.header + (kt_a_total if key.ktiles else qrows * (key.payload_stride or key.k)), 64))
+    from_bytes = min(key.out_size, round_up(regions * key.m * key.n * 4 * key.plane_slots, 64))
+    native_to = (SYNC_NATIVE and cache_addrs is not None and 0 < to_bytes <= 16 << 20
+                 and not (to_bytes & 63))
+    inline_to = (native_to and not SKIP_SYNCS and not SKIP_QZ and not key.dump and not key.in_dump
+                 and not key.gelu_up and not key.k2 and not key.split_k and not key.in_half)
+    if key.pack is not None:
+      inline_to = inline_to and (bool(key.ktiles) or (PACK_BATCH4 and not (FFN_PACK_WIDE and key.pack[4])))
+    elif key.sdk and key.norm and not key.norm_f32:
+      inline_to = False
+    _clean_flag = 1 if inline_to else 0
+    _dsb_ish = '\n#if defined(__aarch64__)\n  asm volatile("dsb ish" ::: "memory");\n#endif' if inline_to else ""
+    _sdk_4row_qz = (key.sdk and key.pack is None and not key.gelu_up and not key.k2 and not key.in_half
+                    and (not key.norm or key.norm_f32) and (key.m % 4 == 0) and (qrows % 4 == 0))
+    _pstride = key.payload_stride or key.k
     dump_x = "" if key.norm else f"""
     if (params[12]) {{ float *d = (float*)params[12];
-      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}"""
-    if key.sdk:
-      # The SDK body reads the blocked lhs; `qz_row_pack` writes exactly that order with the same
-      # codes and scales as `qz_row`, so only the byte order changes.
-      quantize = f"""{act_scratch}
-  for (int row = 0; row < {key.m}; row++) {{
-    {qz_input("x", "up")}
-    qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, codes, scales + row, row, {key.m});
+      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{_pstride} + i] = (float)xr[i]; }}"""
+    if key.ktiles and _sdk_4row_qz:
+      def _kt_sdk4_body(x_v: str, c_v: str, s_v: str, lo_v: str, hi_v: str) -> str:
+        calls = "\n    ".join(
+            f"qz_4rows_pack(x0+{ko}, x1+{ko}, x2+{ko}, x3+{ko}, {kl}, {kp}, "
+            f"{c_v} + {ao} + (long)g*{key.m}*{kp}, {s_v} + {t * qrows} + r0, rl, {key.m}, {_clean_flag});"
+            for t, ((ko, kl, kp), ao) in enumerate(zip(key.ktiles, kt_a_offs)))
+        return f"""  for (int r0 = {lo_v}; r0 < {hi_v}; r0 += 4) {{
+    int g = r0 / {key.m}, rl = r0 - g * {key.m};
+    const float *x0 = {x_v} + (long)({key.row_offset}+r0+0)*{key.row_stride} + {key.k_offset};
+    const float *x1 = {x_v} + (long)({key.row_offset}+r0+1)*{key.row_stride} + {key.k_offset};
+    const float *x2 = {x_v} + (long)({key.row_offset}+r0+2)*{key.row_stride} + {key.k_offset};
+    const float *x3 = {x_v} + (long)({key.row_offset}+r0+3)*{key.row_stride} + {key.k_offset};
+    {calls}
   }}"""
-    else:
-      quantize = f"""{act_scratch}
-  for (int row = 0; row < {key.m_rows or key.m}; row++) {{
-    {qz_input("x", "up")}
-    signed char *o = codes + (long)row*{key.payload_stride or key.k};
-    {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row{qz_args});{dump_x}
-  }}"""
-    qrows = key.m_rows or key.m
-    kt_a_offs, kt_a_total = _ktile_layout(qrows, key.ktiles) if key.ktiles else ((), 0)
-    if key.ktiles:
+      quantize = _kt_sdk4_body("x", "codes", "scales", "0", str(qrows))
+    elif key.ktiles:
+      _rc_kt = (lambda ao, kp: f" rk_clean_range(codes + {ao} + (long)row*{kp}, {kp});") if inline_to else (lambda ao, kp: "")
       kt_calls = "\n    ".join(
-          f"{qzfn}(xr + {ko}, {kl}, {kp}, codes + {ao} + (long)row*{kp}, scales + {t * qrows} + row);"
+          f"{qzfn}(xr + {ko}, {kl}, {kp}, codes + {ao} + (long)row*{kp}, scales + {t * qrows} + row);{_rc_kt(ao, kp)}"
           for t, ((ko, kl, kp), ao) in enumerate(zip(key.ktiles, kt_a_offs)))
       quantize = f"""
   for (int row = 0; row < {qrows}; row++) {{
@@ -1174,11 +1421,51 @@ def _fused_source(key: _FusedKey) -> str:
     {qzfn}(xr + {key.depth_in}, {key.k2}, {key.k2}, o + {key.depth_in},
            scales + {qrows} + row);
   }}"""
-    # A norm plan runs serial: the pooled group would need params[11]/[12] through ctx[4] and its
-    # own copy of the qz_row_n call, and the fused row is one row at m=1 anyway.
+    elif _sdk_4row_qz:
+      def _sdk4_qz_body(x_v: str, c_v: str, s_v: str, p_v: str, lo_v: str, hi_v: str) -> str:
+        if key.norm_f32:
+          call = (f"qz_4rows_n_f32_pack(x0, x1, x2, x3, {key.depth_in}, {_pstride}, "
+                  f"{c_v} + (long)g*{key.m}*{_pstride}, {s_v} + r0, "
+                  f"(const float*){p_v}[11], *(const float*)&{p_v}[12], rl, {key.m}, {_clean_flag});")
+        else:
+          call = (f"qz_4rows_pack(x0, x1, x2, x3, {key.depth_in}, {_pstride}, "
+                  f"{c_v} + (long)g*{key.m}*{_pstride}, {s_v} + r0, rl, {key.m}, {_clean_flag});")
+        return f"""  for (int r0 = {lo_v}; r0 < {hi_v}; r0 += 4) {{
+    int g = r0 / {key.m}, rl = r0 - g * {key.m};
+    const float *x0 = {x_v} + (long)({key.row_offset}+r0+0)*{key.row_stride} + {key.k_offset};
+    const float *x1 = {x_v} + (long)({key.row_offset}+r0+1)*{key.row_stride} + {key.k_offset};
+    const float *x2 = {x_v} + (long)({key.row_offset}+r0+2)*{key.row_stride} + {key.k_offset};
+    const float *x3 = {x_v} + (long)({key.row_offset}+r0+3)*{key.row_stride} + {key.k_offset};
+    {call}
+  }}"""
+      quantize = _sdk4_qz_body("x", "codes", "scales", "params", "0", str(qrows))
+    elif key.sdk:
+      # The SDK body reads the blocked lhs. `qz_row_pack` writes that order for an already
+      # normalised row; a fused norm plan must use `qz_row_n_pack`, or the pack silently skips
+      # the norm (measured: qkv id 71381, o_proj correct because it has no norm).
+      qz_pack_fn = ("qz_row_n_f32_pack" if key.norm_f32 else
+                    "qz_row_n_pack" if key.norm else "qz_row_pack")
+      qz_pack_tail = (f"({norm_wtype})params[11], *(const float*)&params[12], row, {key.m}"
+                      if key.norm else f"row, {key.m}")
+      qz_pack = (f"{qz_pack_fn}(xr, {key.depth_in}, {_pstride}, codes, "
+                 f"scales + row, {qz_pack_tail});")
+      quantize = f"""{act_scratch}
+  for (int row = 0; row < {key.m}; row++) {{
+    {qz_input("x", "up")}
+    {qz_pack}
+  }}"""
+    else:
+      _rc_row = f" rk_clean_range(o, {_pstride});" if inline_to else ""
+      quantize = f"""{act_scratch}
+  for (int row = 0; row < {qrows}; row++) {{
+    {qz_input("x", "up")}
+    signed char *o = codes + (long)row*{_pstride};
+    {qzfn}(xr, {key.depth_in}, {_pstride}, o, scales + row{qz_args});{_rc_row}{dump_x}
+  }}"""
     q_elems = qrows * (sum(kl for _ko, kl, _kp in key.ktiles) if key.ktiles else key.depth_in)
-    qpool = (_pool_ready() if (not SKIP_DQ and PARALLEL_QUANT
-                              and q_elems >= QZ_MIN_ELEMS) else None)
+    # Parallelise norm+quantise as well on prefill (`q_elems >= QZ_MIN_ELEMS`): `rockchip_linear_qz`
+    # passes `params` via `qctx[3]` so `qp[11]`/`qp[12]` are already in scope.
+    qpool = (_pool_ready() if (not SKIP_DQ and PARALLEL_QUANT and q_elems >= QZ_MIN_ELEMS) else None)
     if qpool is None:
       qz_prelude = qz_group = ""
       qz_body = quantize if not SKIP_QZ else ""
@@ -1193,22 +1480,44 @@ static void rockchip_linear_qz(void **ctx,int unused,int group);"""
     qctx[3] = (void *)params;{" qctx[4] = (void *)up;" if key.gelu_up else ""}
     if (RK_DISPATCH(rockchip_linear_qz,qctx,{nq}) != 0) {{{quantize}}} else stats[3] += 1;
   }}"""
-      if key.ktiles:
+      if key.ktiles and _sdk_4row_qz:
+        qz_loop = f"""  int _ng = {qrows} / 4;
+  int lo = (_ng * group / {nq}) * 4, hi = (_ng * (group + 1) / {nq}) * 4;
+{_kt_sdk4_body("qx", "qc", "qs", "lo", "hi")}{_dsb_ish}"""
+      elif _sdk_4row_qz:
+        qz_loop = f"""  int _ng = {qrows} / 4;
+  int lo = (_ng * group / {nq}) * 4, hi = (_ng * (group + 1) / {nq}) * 4;
+{_sdk4_qz_body("qx", "qc", "qs", "qp", "lo", "hi")}{_dsb_ish}"""
+      elif key.ktiles:
+        _rc_ktq = (lambda ao, kp: f" rk_clean_range(qc + {ao} + (long)row*{kp}, {kp});") if inline_to else (lambda ao, kp: "")
         kt_qcalls = "\n    ".join(
-            f"{qzfn}(xr + {ko}, {kl}, {kp}, qc + {ao} + (long)row*{kp}, qs + {t * qrows} + row);"
+            f"{qzfn}(xr + {ko}, {kl}, {kp}, qc + {ao} + (long)row*{kp}, qs + {t * qrows} + row);{_rc_ktq(ao, kp)}"
             for t, ((ko, kl, kp), ao) in enumerate(zip(key.ktiles, kt_a_offs)))
-        qz_row_body = f"const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};\n    {kt_qcalls}"
+        qz_loop = f"""  int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
+  for (int row = lo; row < hi; row++) {{
+    const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    {kt_qcalls}
+  }}{_dsb_ish}"""
       else:
         _q_dump = ("" if key.norm else
                    f"\n    if (qp[12]) {{ float *d = (float*)qp[12];\n"
                    f"      for (int i = 0; i < {key.depth_in}; i++) "
-                   f"d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}")
+                   f"d[(long)row*{_pstride} + i] = (float)xr[i]; }}")
+        _rc_qrow = f" rk_clean_range(qc + (long)row*{_pstride}, {_pstride});" if (inline_to and not key.sdk) else ""
         qz_row_body = (
             f"{qz_input('qx', 'qu')}\n    "
-            + (f"qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, qc, qs + row, row, {key.m});"
+            + (f"{'qz_row_n_f32_pack' if key.norm_f32 else 'qz_row_n_pack'}"
+               f"(xr, {key.depth_in}, {_pstride}, qc, qs + row, "
+               f"({norm_wtype})qp[11], *(const float*)&qp[12], row, {key.m});"
+               if (key.sdk and key.norm) else
+               f"qz_row_pack(xr, {key.depth_in}, {_pstride}, qc, qs + row, row, {key.m});"
                if key.sdk else
-               f"{qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row{qz_args_q});")
+               f"{qzfn}(xr, {key.depth_in}, {_pstride}, qc + (long)row*{_pstride}, qs + row{qz_args_q});{_rc_qrow}")
             + _q_dump)
+        qz_loop = f"""  int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
+  for (int row = lo; row < hi; row++) {{
+    {qz_row_body}
+  }}{_dsb_ish}"""
       qz_group = f"""
 static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   (void)unused;
@@ -1216,17 +1525,97 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   signed char *qc = (signed char *)ctx[1];
   float *qs = (float *)ctx[2];
   const U64 *qp = (const U64 *)ctx[3];{(" const float *qu = (const float *)ctx[4];" + act_scratch) if key.gelu_up else ""}
-  int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
-  for (int row = lo; row < hi; row++) {{
-    {qz_row_body}
-  }}
+{qz_loop}
 }}"""
-    regions = 2 if key.m_rows else 1
-    _tiles = key.cols or ((0, key.column_offset, key.parts),)
     res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
-    if key.ktiles:
+    _sdk4_dq = (key.sdk and not DQ_BLOCKED_OUT and not key.split_k and not key.k2 and (key.m % 4 == 0))
+
+    def _dq_store4(dst_e: str, val_e: str, r_e: str) -> str:
+      if key.residual:
+        if key.res_scale != 1.0:
+          val_e = f"(F4)vfmaq_f32((float32x4_t)({r_e}), (float32x4_t)({val_e}), vdupq_n_f32({key.res_scale!r}f))"
+        else:
+          val_e = f"({val_e} + {r_e})"
+      if key.out_half:
+        return f"*(OH4 *)({dst_e}) = __builtin_convertvector({val_e}, OH4);"
+      return f"*(F4 *)({dst_e}) = {val_e};"
+
+    def _dq_sdk4_kt(raw_v: str, out_v: str, sc_v: str, w_v: str, r_v: str, g_v: str, r0_v: str, t0_v: str) -> str:
+      n_kt = len(key.ktiles)
+      ws_stride = key.w_scale_stride or key.n
+      chunks = []
+      for offset, width in key.parts:
+        ptrs = "".join(
+            f"      const int *p{ti} = {raw_v} + ({g_v}*{n_kt} + {ti})*{key.m * key.n} + {offset * key.m} + (long){r0_v}*4;\n"
+            f"      const float *w{ti} = {w_v} + {ti * ws_stride + key.column_offset + offset};\n"
+            f"      const F4 a{ti}0 = (F4){sc_v}[{ti * qrows} + {t0_v} + 0], a{ti}1 = (F4){sc_v}[{ti * qrows} + {t0_v} + 1];\n"
+            f"      const F4 a{ti}2 = (F4){sc_v}[{ti * qrows} + {t0_v} + 2], a{ti}3 = (F4){sc_v}[{ti * qrows} + {t0_v} + 3];\n"
+            for ti in range(n_kt))
+        adds = "".join(
+            f"        {{ const F4 w = *(const F4 *)(w{ti} + j);\n"
+            f"          v0 = v0 + (__builtin_convertvector(*(const I4 *)(p{ti} +  0), F4) * a{ti}0) * w;\n"
+            f"          v1 = v1 + (__builtin_convertvector(*(const I4 *)(p{ti} +  4), F4) * a{ti}1) * w;\n"
+            f"          v2 = v2 + (__builtin_convertvector(*(const I4 *)(p{ti} +  8), F4) * a{ti}2) * w;\n"
+            f"          v3 = v3 + (__builtin_convertvector(*(const I4 *)(p{ti} + 12), F4) * a{ti}3) * w;\n"
+            f"          p{ti} += {key.m * 4}; }}\n"
+            for ti in range(1, n_kt))
+        st0 = _dq_store4("d0 + j", "v0", f"*(const F4 *)({r_v} + (long)({t0_v}+0)*{key.n} + {offset} + j)")
+        st1 = _dq_store4("d1 + j", "v1", f"*(const F4 *)({r_v} + (long)({t0_v}+1)*{key.n} + {offset} + j)")
+        st2 = _dq_store4("d2 + j", "v2", f"*(const F4 *)({r_v} + (long)({t0_v}+2)*{key.n} + {offset} + j)")
+        st3 = _dq_store4("d3 + j", "v3", f"*(const F4 *)({r_v} + (long)({t0_v}+3)*{key.n} + {offset} + j)")
+        chunks.append(f"""      {{
+{ptrs}      {'__fp16' if key.out_half else 'float'} *d0 = {out_v} + (long)({t0_v}+0)*{key.n} + {offset};
+      {'__fp16' if key.out_half else 'float'} *d1 = d0 + {key.n}, *d2 = d1 + {key.n}, *d3 = d2 + {key.n};
+      for (int j = 0; j < {width}; j += 4) {{
+        const F4 w = *(const F4 *)(w0 + j);
+        F4 v0 = (__builtin_convertvector(*(const I4 *)(p0 +  0), F4) * a00) * w;
+        F4 v1 = (__builtin_convertvector(*(const I4 *)(p0 +  4), F4) * a01) * w;
+        F4 v2 = (__builtin_convertvector(*(const I4 *)(p0 +  8), F4) * a02) * w;
+        F4 v3 = (__builtin_convertvector(*(const I4 *)(p0 + 12), F4) * a03) * w;
+        p0 += {key.m * 4};
+{adds}        {st0} {st1} {st2} {st3}
+      }}
+      }}""")
+      return "\n".join(chunks)
+
+    def _dq_sdk4_plain(raw_v: str, out_v: str, sc_v: str, w_v: str, r_v: str, b_v: str, g_v: str, r0_v: str, t0_v: str) -> str:
+      chunks = []
+      for dst_col, wcol, parts in _tiles:
+        for offset, width in parts:
+          b_load = f" const F4 bv = *(const F4 *)(bp + j);" if key.has_bias else ""
+          b_add = " + bv" if key.has_bias else ""
+          b_decl = f"      const float *bp = {b_v} + {wcol + offset};\n" if key.has_bias else ""
+          st0 = _dq_store4("d0 + j", f"v0{b_add}", f"*(const F4 *)({r_v} + (long)({t0_v}+0)*{key.n} + {dst_col + offset} + j)")
+          st1 = _dq_store4("d1 + j", f"v1{b_add}", f"*(const F4 *)({r_v} + (long)({t0_v}+1)*{key.n} + {dst_col + offset} + j)")
+          st2 = _dq_store4("d2 + j", f"v2{b_add}", f"*(const F4 *)({r_v} + (long)({t0_v}+2)*{key.n} + {dst_col + offset} + j)")
+          st3 = _dq_store4("d3 + j", f"v3{b_add}", f"*(const F4 *)({r_v} + (long)({t0_v}+3)*{key.n} + {dst_col + offset} + j)")
+          chunks.append(f"""      {{
+      const int *p = {raw_v} + {g_v}*{key.m * key.n} + {(dst_col + offset) * key.m} + (long){r0_v}*4;
+      const float *wp = {w_v} + {wcol + offset};
+{b_decl}      {'__fp16' if key.out_half else 'float'} *d0 = {out_v} + (long)({t0_v}+0)*{key.n} + {dst_col + offset};
+      {'__fp16' if key.out_half else 'float'} *d1 = d0 + {key.n}, *d2 = d1 + {key.n}, *d3 = d2 + {key.n};
+      for (int j = 0; j < {width}; j += 4) {{
+        const F4 w = *(const F4 *)(wp + j);{b_load}
+        F4 v0 = (__builtin_convertvector(*(const I4 *)(p +  0), F4) * a0) * w;
+        F4 v1 = (__builtin_convertvector(*(const I4 *)(p +  4), F4) * a1) * w;
+        F4 v2 = (__builtin_convertvector(*(const I4 *)(p +  8), F4) * a2) * w;
+        F4 v3 = (__builtin_convertvector(*(const I4 *)(p + 12), F4) * a3) * w;
+        p += {key.m * 4};
+        {st0} {st1} {st2} {st3}
+      }}
+      }}""")
+      return "\n".join(chunks)
+
+    if key.ktiles and _sdk4_dq:
+      planes_serial = f"""
+  for (int g = 0; g < {regions}; g++) {{
+  for (int r0 = 0; r0 < {key.m}; r0 += 4) {{
+    int t0 = g*{key.m} + r0;
+{_dq_sdk4_kt("raw", "out", "scales", "w_scale", "r", "g", "r0", "t0")}
+  }}}}"""
+    elif key.ktiles:
       n_kt = len(key.ktiles)
       ws_stride = key.w_scale_stride or key.n
       def _kt_part_body(raw_v: str, out_v: str, sc_v: str, w_v: str, r_v: str, g_v: str, row_v: str, t_v: str) -> str:
@@ -1285,6 +1674,14 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     float a = scales[row];
     for (int j = 0; j < {width}; j++) dst[j] = (float)(src[j] + src2[j]) * a * w_scale[{key.column_offset + offset} + j]{(f" + r[(long)(row)*{key.n} + {offset} + j]" if key.residual else "")};
   }}""" for offset, width in key.parts)
+    elif _sdk4_dq:
+      planes_serial = f"""
+  for (int g = 0; g < {regions}; g++) {{
+  for (int r0 = 0; r0 < {key.m}; r0 += 4) {{
+    int t0 = g*{key.m} + r0;
+    const F4 a0 = (F4)scales[t0+0], a1 = (F4)scales[t0+1], a2 = (F4)scales[t0+2], a3 = (F4)scales[t0+3];
+{_dq_sdk4_plain("raw", "out", "scales", "w_scale", "r", "bias", "g", "r0", "t0")}
+  }}}}"""
     else:
       # One tile means `((0, column_offset, parts),)`, i.e. the original formula exactly. With
       # merged tiles every loop keeps `key.n` (the merged width) as its row stride, and the tile's
@@ -1295,6 +1692,13 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # into a (n/4, m, 4) part whose size is `width*m` int32. `check_sdk_body.py` verifies exactly
       # that (`new_raw[start*M : start*M + M*width]`), and with the `*4` the third part read past
       # the 6.29 MB plane buffer entirely.
+      # The residual expression depends on the tile's `dst_col`/`offset`, which are bound only
+      # inside the per-tile comprehension below. Building it outside that scope raised
+      # UnboundLocalError on the first SDK + column-tile plan with a residual (attn_output).
+      def _res_vec(dst_col: int, offset: int) -> str:
+        return (f" + *(const F4 *)(r + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j)"
+                if key.residual else "")
+
       if DQ_VEC:
         # Four columns per iteration. The lane is four contiguous int32 in BOTH layouts (`j..j+3`
         # row-major, `(j/4)*m*4 + row*4` for the SDK plane), so the load is one int4 and the
@@ -1302,8 +1706,6 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
         # the top of the file keeps it from fusing the two multiplies, which is what makes this
         # bitwise rather than "within rounding". `width` is always a multiple of 32.
         _idx = f"((j>>2)*{key.m} + row)*4" if key.sdk else "j"
-        _res = (f" + *(const F4 *)(r + (long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j)"
-                if key.residual else "")
         planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
@@ -1313,14 +1715,12 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     float a = scales[g*{key.m}+row];
     for (int j = 0; j < {width}; j += 4) {{
       F4 v = __builtin_convertvector(*(const I4 *)(src + {_idx}), F4);
-      *(F4 *)(dst + j) = (v * (F4)a) * *(const F4 *)(w + j){_res};
+      *(F4 *)(dst + j) = (v * (F4)a) * *(const F4 *)(w + j){_res_vec(dst_col, offset)};
     }}
   }}}}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
       elif key.sdk and DQ_TILE:
         # 32x32 tile: one 128 B line is 8 rows x 4 columns, so the tile's 32 lines are read once
         # (row 0 misses, rows 1-31 hit L1) and each row's 32 floats fill one output line.
-        _res = (f" + r[(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j0 + jj + k]"
-                if key.residual else "")
         planes_serial = "".join(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int r0 = 0; r0 < {key.m}; r0 += 32) {{
@@ -1356,11 +1756,6 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     # and `dc civac` over the plane the blocking submit just filled. `clean_from` refuses unaligned
     # or >16 MiB ranges, and `clean_to` is bounded to 1 MiB like the reference's cleaner, so a larger
     # view keeps the ioctl. Cache maintenance changes visibility, not values, so the gate is bitwise.
-    cache_addrs = _native_cache_addrs() if (SYNC_NATIVE or SYNC_FROM_NATIVE) else None
-    to_bytes = min(key.payload_size, round_up(key.header + (kt_a_total if key.ktiles else qrows * (key.payload_stride or key.k)), 64))
-    from_bytes = min(key.out_size, round_up(regions * key.m * key.n * 4 * key.plane_slots, 64))
-    native_to = (SYNC_NATIVE and cache_addrs is not None and 0 < to_bytes <= 16 << 20
-                 and not (to_bytes & 63))
     # The invalidate is only legal for the reader's own slice: a master-thread invalidate over the
     # whole view does not clear the pool workers' lines, and both attempts at it wedged the device
     # (M561, M565). With a pool, each worker invalidates `[lo, hi)` of the out view just before it
@@ -1371,8 +1766,10 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
                    and not (from_bytes & 63))
     worker_from = False
     inv_prelude = inv_group = ""
-    sync_to_call = (f"((void(*)(void*,unsigned long)){cache_addrs[0]}ULL)((void*)params[0],"
-                    f"{to_bytes}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
+    raw_sync_to = (f"((void(*)(void*,unsigned long)){cache_addrs[0]}ULL)((void*)params[0],"
+                   f"{to_bytes}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
+    sync_to_call = (f'if ((int)params[9] == 0) {{ asm volatile("dsb sy" ::: "memory"); }} else {{ {raw_sync_to} }}'
+                    if inline_to else raw_sync_to)
     if native_from and from_bytes >= 262144 and _pool_ready() is not None:
       inv_lines = from_bytes // 64
       inv_prelude = "\nstatic void rockchip_linear_inv(void **ctx,int unused,int group);"
@@ -1404,10 +1801,31 @@ static void rockchip_linear_inv(void **ctx,int unused,int group) {{
       # or a part-blocked row-major one. It carried only the row-major form, so with the pool on an
       # SDK plan read a blocked plane row-major - the same defect as `sdk = False` (M522), one
       # branch over. `check_sdk_linear.py` is the gate and it fails without this.
-      _tile_pool = (key.sdk and DQ_TILE and key.m % 32 == 0
+      _tile_pool = (key.sdk and DQ_TILE and not _sdk4_dq and key.m % 32 == 0
                     and (regions * key.m) % (QZ_THREADS * 32) == 0)
-      if key.ktiles:
+      if _sdk4_dq and key.ktiles:
+        dq_loop = f"""  int _ng = ({regions * key.m}) / 4;
+  int lo = (_ng * group / {QZ_THREADS}) * 4, hi = (_ng * (group + 1) / {QZ_THREADS}) * 4;
+  for (int t0 = lo; t0 < hi; t0 += 4) {{
+    int g = t0 / {key.m}, r0 = t0 - g*{key.m};
+{_dq_sdk4_kt("draw", "dout", "dscales", "dw", "rs", "g", "r0", "t0")}
+  }}"""
+      elif _sdk4_dq:
+        dq_loop = f"""  int _ng = ({regions * key.m}) / 4;
+  int lo = (_ng * group / {QZ_THREADS}) * 4, hi = (_ng * (group + 1) / {QZ_THREADS}) * 4;
+  for (int t0 = lo; t0 < hi; t0 += 4) {{
+    int g = t0 / {key.m}, r0 = t0 - g*{key.m};
+    const F4 a0 = (F4)dscales[t0+0], a1 = (F4)dscales[t0+1], a2 = (F4)dscales[t0+2], a3 = (F4)dscales[t0+3];
+{_dq_sdk4_plain("draw", "dout", "dscales", "dw", "rs", "db", "g", "r0", "t0")}
+  }}"""
+      elif key.ktiles:
         dq_rows = _kt_part_body("draw", "dout", "dscales", "dw", "rs", "g", "row", "t")
+        dq_loop = f"""  int total = {regions * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t = lo; t < hi; t++) {{
+    int g = t / {key.m}, row = t - g*{key.m};
+{dq_rows}
+  }}"""
       elif _tile_pool:
         # Same 32x32 tile as the serial path, inside each pool thread's 32- or 64-row slice. The
         # slice is 32-aligned by the guard, and a region boundary is a multiple of 32 rows, so a
@@ -1425,8 +1843,11 @@ static void rockchip_linear_inv(void **ctx,int unused,int group) {{
       }}
     }}
     }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
-      elif key.ktiles:
-        dq_rows = _kt_part_body("draw", "dout", "dscales", "dw", "rs", "g", "row", "t")
+        dq_loop = f"""  int total = {regions * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t0 = lo; t0 < hi; t0 += 32) {{
+    int g = t0 / {key.m}, row0 = t0 - g*{key.m};{dq_rows}
+  }}"""
       else:
         _rows = []
         for dst_col, wcol, parts in _tiles:
@@ -1442,24 +1863,6 @@ static void rockchip_linear_inv(void **ctx,int unused,int group) {{
     for (int j = 0; j < {width}; j++) dst[j] = {_value};
     }}}}""")
         dq_rows = "".join(_rows)
-      # Work split: `total = regions*m` rows, one helper each. A column split for decode (where
-      # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
-      # 5.0 us per call and a pool dispatch costs ~10.5 us, so dequantise went 0.66 -> 0.77 ms and
-      # the pool total 3.09 -> 3.70 ms/step. The single-core loop is the floor (0.72 ns/element).
-      if key.ktiles:
-        dq_loop = f"""  int total = {regions * key.m};
-  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
-  for (int t = lo; t < hi; t++) {{
-    int g = t / {key.m}, row = t - g*{key.m};
-{dq_rows}
-  }}"""
-      elif _tile_pool:
-        dq_loop = f"""  int total = {regions * key.m};
-  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
-  for (int t0 = lo; t0 < hi; t0 += 32) {{
-    int g = t0 / {key.m}, row0 = t0 - g*{key.m};{dq_rows}
-  }}"""
-      else:
         dq_loop = f"""  int total = {regions * key.m};
   int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
   for (int t = lo; t < hi; t++) {{
@@ -1541,13 +1944,15 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       # three 4096 groups). `(2 if separate else 1) * half` scanned 24576 in the wide arm, i.e. past
       # the end of both planes, which is why that arm never had a valid in-model measurement.
       _full_depth = half_p
-      _inline = (_FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p, act=act_p)
+      _inline = (_FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p, act=act_p,
+                                        dst_sdk=key.sdk, dst_m=key.m, inline_clean=inline_to)
                  if key.ktiles else
                  _FP.loop_batch4(rows_p, _full_depth, 0, half_p, pw_p, blocked_p, separate_p,
                                  scan_depth=_full_depth, codes_stride=_full_depth, dump=key.dump, act=act_p)
                  if _wide else
                  _FP.loop_batch4(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p,
-                                 dump=key.dump, act=act_p)
+                                 dump=key.dump, act=act_p, dst_sdk=key.sdk, dst_m=key.m,
+                                 inline_clean=inline_to, depth_in=min(key.k, half_p - key.k_offset))
                  if _batch4 else
                  _FP.loop_band(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p) if _band
                  else _FP.loop_onepass(rows_p, key.k, key.k_offset) if PACK_ONEPASS
@@ -1581,16 +1986,22 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
 static void rockchip_linear_pk(void **ctx,int unused,int group);"""
         _pk_threads = min(len(key.ktiles), 4) if _pk_kt_decode else 4
         _pk_body = (_FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p,
-                                           act=act_p, lo="0", hi="1", split_ktiles=True)
+                                           act=act_p, lo="0", hi="1", split_ktiles=True,
+                                           dst_sdk=key.sdk, dst_m=key.m, inline_clean=inline_to)
                     if _pk_kt_decode else
                     _FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p,
-                                           act=act_p, lo="lo", hi="hi")
+                                           act=act_p, lo="lo", hi="hi",
+                                           dst_sdk=key.sdk, dst_m=key.m, inline_clean=inline_to)
                     if key.ktiles else
                     _FP.loop_batch4(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi",
-                                    dump=key.dump, act=act_p)
+                                    dump=key.dump, act=act_p, dst_sdk=key.sdk, dst_m=key.m,
+                                    inline_clean=inline_to, depth_in=min(key.k, half_p - key.k_offset))
                     if _batch4 else
                     _FP.loop_band(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi")
                     if _band else _FP.loop_onepass(rows_p, key.k, key.k_offset, lo="lo", hi="hi"))
+        _pk_slice = (f"int _ng = {rows_p} / 4; int lo = (_ng * group / 4) * 4, hi = (_ng * (group + 1) / 4) * 4;"
+                     if (rows_p >= 4 and rows_p % 4 == 0) else
+                     f"int lo = {rows_p}*group/4, hi = {rows_p}*(group+1)/4;")
         qz_group = f"""
 static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   (void)unused;
@@ -1602,8 +2013,8 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   const float *us = (const float *)ctx[5];
   const float *gw = (const float *)ctx[6];
   const float *uw = (const float *)ctx[7];
-  int lo = {rows_p}*group/4, hi = {rows_p}*(group+1)/4; (void)lo; (void)hi;
-  {_pk_body}
+  {_pk_slice} (void)lo; (void)hi;
+  {_pk_body}{_dsb_ish}
 }}"""
         qz_body = f"""
   {{
@@ -1672,8 +2083,8 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
     stats[2] += {key.tasks};
   }}"""
     return f"""#pragma clang fp contract(off)
-{'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles) and key.pack is None) else ''}
-{'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles) and key.pack is None) else ''}
+{'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles or _sdk4_dq) and key.pack is None) else ''}
+{'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles or _sdk4_dq) and key.pack is None) else ''}
 {_QZ_HELPER}{half_helper}{fp_src}{_GELU_ROW if key.gelu_up else ""}{_OUT_HALF_TYPE if key.out_half else ""}
 typedef unsigned int U32;
 typedef unsigned long long U64;
@@ -1815,6 +2226,9 @@ class _FusedInt8Plan:
         # Set by the SDK branch below and never reset afterwards: `key.sdk` is what selects the
         # blocked dequantise index for the SDK body's (n/4, m, 4) plane.
         sdk = False
+        _sdk2d_ok = (not in_half and not gelu_up and not (norm and norm_exact and not norm_f32)
+                     and not split_k and not k2 and (payload_stride == 0 or payload_stride == k)
+                     and m >= 8)
         if ktiles:
           regions = 2 if m_rows else 1
           n_kt = len(ktiles)
@@ -1823,7 +2237,9 @@ class _FusedInt8Plan:
                         self.out.dma + (g * n_kt + t) * m * n * 4)
                        for g in range(regions)
                        for t, (_ko, _kl, kp) in enumerate(ktiles))
-          cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, srcs)
+          sdk2d = _sdk2d_ok and all(pick_sdk_hw(m, kp) is not None for _ko, _kl, kp in ktiles)
+          cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, srcs, sdk2d=sdk2d)
+          sdk = sdk2d
           parts = mparts[0]
           col_parts = ()
         elif col_tiles:
@@ -1850,7 +2266,9 @@ class _FusedInt8Plan:
                         _wd, self.out.dma + (g * n_merged + dst) * m * 4)
                        for g in range(regions)
                        for (dst, wc, w), _wd in zip(col_tiles, _wdma))
-          cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs)
+          sdk2d = _sdk2d_ok and pick_sdk_hw(m, k) is not None
+          cmd, task, tasks, core_mask, subcores, part_tables = int8_task_plan_multi(dev, srcs, sdk2d=sdk2d)
+          sdk = sdk2d
           # the dequantise uses exactly the parts the chain emitted, in the same order as `srcs`
           # `regions == 2` first: with one region the index below is out of range, and evaluating
           # the `any` before the guard made a 2-tile decode chain raise IndexError (measured).
@@ -1872,11 +2290,13 @@ class _FusedInt8Plan:
           # from a plain m=64 plan (median relative error 1.42). `m * k` is row m's start.
           # `payload_offset` is the group's window inside a shared-stride payload (the FFN pack's
           # one-buffer form); it was omitted here, so groups 1/2 submitted group 0's codes.
+          sdk2d = _sdk2d_ok and pick_sdk_hw(m, k) is not None
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan_multi(dev, (
               (m, n, k, self.payload.dma + header + payload_offset,
                weight_dma + column_offset * k, self.out.dma),
               (m, n, k, self.payload.dma + header + payload_offset + m * stride,
-                          weight_dma + column_offset * k, self.out.dma + m * n * 4)))
+                          weight_dma + column_offset * k, self.out.dma + m * n * 4)), sdk2d=sdk2d)
+          sdk = sdk2d
           parts = parts[0]
           col_parts = ()
         elif SDK_PREFILL and (m, n, k) == (128, 12288, 1536) and not split_k and not k2 and m_rows == 0:
@@ -1887,9 +2307,12 @@ class _FusedInt8Plan:
           sdk = True
           col_parts = ()
         else:
+          sdk2d = _sdk2d_ok and pick_sdk_hw(m, k) is not None
           cmd, task, tasks, core_mask, subcores, parts = int8_task_plan(
               dev, m, n, k, cores, self.out.dma + plane_offset,
-              self.payload.dma + header + payload_offset, weight_dma + column_offset * k)
+              self.payload.dma + header + payload_offset, weight_dma + column_offset * k,
+              sdk2d=sdk2d)
+          sdk = sdk2d
           col_parts = ()
         # Second chain for the shared-scale split: same geometry, its own weight half, the payload
         # window at +split_k, and the next plane slot. Its address rides in params[10].
@@ -3171,10 +3594,6 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1, con
     # prefill gate+up into ONE submit.
     if not FFN_PACK_NATIVE or linear.depth > 2048 or rows > 128 or half < 96:
       return None
-    if rows == 1 and half <= K_TILE:
-      # Single-K-tile decode (e.g. MiniCPM4 half=4096, Qwen3.5-0.8B half=3584) hits loop_batch4's
-      # scalar tail at rows==1; keep the fast swiglu_native + single-tile ffn_down path instead.
-      return None
     if rows * linear.columns * 4 > (16 << 20):
       return None
     grid = linear.tile if rows > 1 else (TILE if TILE in linear.grids else linear.tile)
@@ -3221,8 +3640,12 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1, con
       out = plan(dense)
       raw = out.bitcast(dtypes.int32)
       pw = plan.key.cols[0][2][0][1]
+      # `blocked` is the SDK `(col/4, m, 4)` plane layout. It was hardcoded False here, so a 2D
+      # gate/up plan fed the pack a blocked plane as row-major (the ids failed; the direct
+      # old-vs-2D dequant was bitwise, which is how the pack was isolated).
       pack = FP.Pack(raw, raw, plan.payload.addr, plan.payload.addr, entries[0][4], entries[1][4],
-                     rows, half, pw, False, True, token_addr=plan.out.addr, device=linear.device,
+                     rows, half, pw, getattr(plan.key, "sdk", False), True, token_addr=plan.out.addr,
+                     device=linear.device,
                      gate_plane_addr=plan.out.addr, up_plane_addr=plan.out.addr + half * rows * 4, act="silu")
       pack.deps = (plan._device_out,)
       return x, pack
