@@ -77,10 +77,22 @@ lop = {**{x:unsigned_lop for x in (dtypes.bool,)+dtypes.uints}, **{x:signed_lop 
 
 llvm_intrinsics = {Ops.SQRT: "sqrt", Ops.LOG2: "log2", Ops.EXP2: "exp2"}
 
+def render_index(ctx, x:UOp) -> str:
+  buf = x.src[0]
+  base = buf
+  while base.op is Ops.AFTER: base = base.src[0]
+  bty = f"[{base.max_numel()} x {ldt(base.dtype)}]*" if base.op is Ops.BUFFER else ldt(base.dtype, ptr=True)
+  pty = ldt(x.dtype, ptr=True)
+  if bty == pty:
+    return f"  {ctx[x]} = getelementptr inbounds {ldt(x.dtype)}, {pty} {ctx[buf]}, {ldt(x.src[1].dtype)} {ctx[x.src[1]]}"
+  # the buffer is a byte array or an array alloca viewed as another type, typed pointers need the cast
+  cast = f"{ctx[x]}_pc"
+  return (f"  {cast} = bitcast {bty} {ctx[buf]} to {pty}\n"
+          f"  {ctx[x]} = getelementptr inbounds {ldt(x.dtype)}, {pty} {cast}, {ldt(x.src[1].dtype)} {ctx[x.src[1]]}")
+
 base_rewrite = PatternMatcher([
   # memory load/store
-  (UPat((Ops.INDEX, Ops.SHRINK), name="x"), lambda ctx,x: None if x.src[0].addrspace in (None, AddrSpace.ALU) else
-   f"  {ctx[x]} = getelementptr inbounds {ldt(x.dtype)}, {ldt(x.dtype, ptr=True)} {ctx[x.src[0]]}, {ldt(x.src[1].dtype)} {ctx[x.src[1]]}"),
+  (UPat((Ops.INDEX, Ops.SHRINK), name="x"), lambda ctx,x: None if x.src[0].addrspace in (None, AddrSpace.ALU) else render_index(ctx, x)),
   # register index
   (UPat(Ops.INDEX, src=(UPat.var("buf"), UPat.cvar("c").cast()), name="x"), lambda ctx,buf,c,x:
    f"  {ctx[x]} = extractelement {ldt(buf.dtype, buf.max_numel())} {ctx[buf]}, i32 {c.val}" if buf.addrspace == AddrSpace.ALU else None),
@@ -202,13 +214,38 @@ class LLVMRenderer(Renderer):
           kernel.append(f"  {r[u]} = addrspacecast [{size} x {ldt(u.dtype)}] addrspace(3)* @{r[u][1:]} to [{size} x {ldt(u.dtype)}]*")
         else:
           kernel.append(f"  {r[u]} = alloca [{size} x {ldt(u.dtype)}], align 16")
-      elif u.op is Ops.BINARY: r[u] = f"@bin_{u.key.hex()}"
+      elif u.op is Ops.BINARY:
+        vc += 1
+        r[u] = f"%v{vc}"
+        kernel.append(f"  {r[u]} = getelementptr inbounds [{len(u.arg)} x i8], [{len(u.arg)} x i8]* @bin_{u.key.hex()}, i32 0, i32 0")
       elif u.op is Ops.CALL and u.body.op is Ops.PROGRAM:
-        call_args = ', '.join(f'{lparam(p)} {r[u.src[p.arg.slot+1]]}' for p in u.body.arg.params)
-        kernel.append(f"  call void @{u.body.src[0].arg.function_name}({call_args})")
+        call_args = []
+        for p in u.body.arg.params:
+          v = u.src[p.arg.slot+1]
+          base = v
+          while base.op is Ops.AFTER: base = base.src[0]
+          want = lparam(p)
+          if base.op is Ops.BUFFER and (have:=f"[{base.max_numel()} x {ldt(base.dtype)}]*") != want:
+            vc += 1
+            kernel.append(f"  %v{vc} = bitcast {have} {r[v]} to {want}")
+            call_args.append(f'{want} %v{vc}')
+          else:
+            call_args.append(f'{want} {r[v]}')
+        kernel.append(f"  call void @{u.body.src[0].arg.function_name}({', '.join(call_args)})")
       elif u.op is Ops.CAST and u.src[0].op is Ops.CONST: r[u] = lconst(u.src[0].val, u.dtype)
       elif (u.op is Ops.CAST and ldt(u.dtype) == ldt(u.src[0].dtype)) or (u.op is Ops.BITCAST and u.addrspace not in (None, AddrSpace.ALU)):
-        r[u] = r[u.src[0]] # cast from signed to unsigned of the same size is a noop, or pointer cast
+        if u.op is Ops.BITCAST:
+          src = u.src[0]
+          sbase = src
+          while sbase.op is Ops.AFTER: sbase = sbase.src[0]
+          sty = f"[{sbase.max_numel()} x {ldt(sbase.dtype)}]*" if sbase.op is Ops.BUFFER else ldt(sbase.dtype, ptr=True)
+          dty = ldt(u.dtype, ptr=True)
+          if sty != dty:
+            vc += 1
+            r[u] = f"%v{vc}"
+            kernel.append(f"  {r[u]} = bitcast {sty} {r[src]} to {dty}")
+            continue
+        r[u] = r[u.src[0]] # cast from signed to unsigned of the same size is a noop, or same-type pointer cast
       else:
         vc += 1
         r[u] = f"%v{vc}"
