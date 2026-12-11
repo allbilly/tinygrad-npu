@@ -126,6 +126,10 @@ ATTN_D_PHASE = None
 # slower, not flat. With the earlier PPL shift (12.6832 -> 11.4572, unexplained) it is rejected on
 # both counts. The stack scratch buffer stays: a static one segfaults.
 QK16 = False
+# Register-unrolled pre-scaled fp16 H8 prefill QK and 16-lane branchless fp16 H8 prefill PV
+# (ARMv8.2-A asimdhp). Only active when KV cache is fp16 and dim%16==0.
+QK16F = True
+PV16 = True
 # fp16 (H8) arithmetic for the nh==2 QK/PV loops, applied to the generated source for the geometry it
 # was measured on. `-mcpu=native` already enables FP16 on this A76 (verified: fmul v0.8h in the object),
 # so this is a body change only. Not bitwise - gate with ppl_gate, not parity_split.
@@ -245,6 +249,8 @@ def _source(tokens: int, capacity: int, heads: int = H_, kv_heads: int = KVH_, d
   body = body.replace("RK_NOPV8", "1" if NOPV8 else "0")
   body = body.replace("RK_PVH8D8", "1" if PVH8_D8 else "0")
   body = body.replace("RK_PVSPLIT", "1" if PVSPLIT else "0")
+  body = body.replace("RK_PV16", "1" if (PV16 and not fp32 and dim % 16 == 0 and tokens >= 8) else "0")
+  body = body.replace("RK_QK16F", "1" if (QK16F and not fp32 and dim % 8 == 0 and dim <= 128 and tokens >= 8) else "0")
   body = body.replace("RK_QK16", "1" if QK16 else "0")
   body = body.replace("RK_QK2", "1" if QK2 else "0")
   body = body.replace("RK_VHOIST2", "1" if V_HOIST2 else "0")

@@ -488,7 +488,7 @@ EMBED_PACKED = True
 # `apply_rope(k)` -> `Tensor.stack(k, v)` -> masked store, which is three graph passes per layer.
 # Reaches only the non-shared layers: a shared layer reads the source layer's cache and stores
 # nothing. The kernel is bitwise against the graph pair at four geometries in its own self-test.
-KV_ROPE_FUSED = False
+KV_ROPE_FUSED = True
 # Keep the attention K/V cache at fp32 instead of rounding it to fp16 on store. Removes the widening
 # convert from every K/V read in attn.c (measured standalone on identical values: 1.15x) at the cost
 # of doubling the cache. Numerics change, so it cannot be gated by parity - use ppl_gate.py.
@@ -924,12 +924,13 @@ class FFNBlock:
         if hasattr(self, 'ffn_gate_inp_shexp'): shexp = shexp * (x * self.ffn_gate_inp_shexp["weight"]).sum(axis=-1, keepdim=True).sigmoid()
         out = out + shexp
       return out
-    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None and not getattr(self, 'ffn_norm_fused', False):
+    if hasattr(self, 'ffn_gateup') and FFN_TAIL_ACTIVATION is not None:
       # Take the gated activation straight from the gate/up INT8 planes instead of the fp32 halves
       # (`128 x 24576` fp32 per block). A tuple is `(token, pack)`: the down projection fills its
       # own payload from those planes (`ffn_pack_native`), and the token is only its geometry. None
       # means the geometry is not claimed.
-      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width, FFN_LAYER[0])
+      _ffn_norm = (self._ffn_norm_w16, self.ffn_norm.eps) if getattr(self, 'ffn_norm_fused', False) else None
+      tail = FFN_TAIL_ACTIVATION(self.ffn_gateup, x, self._gateup_width, FFN_LAYER[0], self.config, _ffn_norm)
       if tail is not None:
         if isinstance(tail, tuple):
           assert getattr(self.ffn_down, "accepts_pack", False), \
@@ -1101,20 +1102,37 @@ class TransformerBlock(FFNBlock):
     if self.config.qk_norm and self.config.qk_norm != self.config.head_dim: q, k = self.attn_q_norm(q), self.attn_k_norm(k)
 
     B, T, _ = x.shape
-    if self.config.attn_output_gate:
-      qg = q.reshape(B, T, self.config.n_heads, 2, self.config.head_dim)
-      q, gate = qg[:, :, :, 0, :], qg[:, :, :, 1, :].reshape(B, T, self.config.n_heads * self.config.head_dim)
-    q = q.reshape(B, T, self.config.n_heads,    self.config.head_dim).transpose(1, 2)  # (B,H,T,Hd)
-    k = k.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
-    v = v.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
-    if self.config.qk_norm == self.config.head_dim: q, k = _rms_apply(self.attn_q_norm, q), _rms_apply(self.attn_k_norm, k)
+    _fused_qkv_rope = None
+    if (KV_ROPE_FUSED and hasattr(self, 'attn_qkv') and not hasattr(self, 'attn_qkv_gate')
+        and not self.config.qk_norm and not self.config.attn_output_gate and not self.config.rope_interleave
+        and len(start_pos) == 1 and B == 1):
+      try:
+        from extra.rockchip.kernels.cpu.kv_rope_native import qkv_rope_cache as _qkv_rope
+      except ImportError:
+        try:
+          from kernels.cpu.kv_rope_native import qkv_rope_cache as _qkv_rope
+        except ImportError:
+          _qkv_rope = None
+      if _qkv_rope is not None:
+        _fused_qkv_rope = _qkv_rope(self.cache_kv, qkv, self.freqs_cis, start_pos[0],
+                                    self.config.n_heads, self.config.n_kv_heads, self.config.head_dim)
+    if _fused_qkv_rope is not None:
+      q, assigned_kv = _fused_qkv_rope
+    else:
+      if self.config.attn_output_gate:
+        qg = q.reshape(B, T, self.config.n_heads, 2, self.config.head_dim)
+        q, gate = qg[:, :, :, 0, :], qg[:, :, :, 1, :].reshape(B, T, self.config.n_heads * self.config.head_dim)
+      q = q.reshape(B, T, self.config.n_heads,    self.config.head_dim).transpose(1, 2)  # (B,H,T,Hd)
+      k = k.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
+      v = v.reshape(B, T, self.config.n_kv_heads, self.config.head_dim).transpose(1, 2)  # (B,KvH,T,Hd)
+      if self.config.qk_norm == self.config.head_dim: q, k = _rms_apply(self.attn_q_norm, q), _rms_apply(self.attn_k_norm, k)
 
-    freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos))
-    q = apply_rope(q[..., :self.config.rope_dim], freqs, self.config.rope_interleave).cat(q[..., self.config.rope_dim:], dim=-1)
-    k = apply_rope(k[..., :self.config.rope_dim], freqs, self.config.rope_interleave).cat(k[..., self.config.rope_dim:], dim=-1)
+      freqs = Tensor.stack(*(self.freqs_cis[p:p+T] for p in start_pos))
+      q = apply_rope(q[..., :self.config.rope_dim], freqs, self.config.rope_interleave).cat(q[..., self.config.rope_dim:], dim=-1)
+      k = apply_rope(k[..., :self.config.rope_dim], freqs, self.config.rope_interleave).cat(k[..., self.config.rope_dim:], dim=-1)
 
-    # NOTE: we don't want to change self.cache_kv, the function API doesn't support this well
-    assigned_kv = _update_cache(self.cache_kv.transpose(0, 1), Tensor.stack(k, v).transpose(0, 1), start_pos, 3)
+      # NOTE: we don't want to change self.cache_kv, the function API doesn't support this well
+      assigned_kv = _update_cache(self.cache_kv.transpose(0, 1), Tensor.stack(k, v).transpose(0, 1), start_pos, 3)
     # optional custom flash attention speedup on the KV cache
     if idx_mask is None and not self.config.sliding_window and not hasattr(self, 'attn_sinks') and len(start_pos) == 1 \
         and (target := _amd_target(x.device)) is not None:

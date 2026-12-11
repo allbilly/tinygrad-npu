@@ -43,12 +43,26 @@ from kernels.cpu.ffn_tail_native import _ACT, _TYPES, _DEQ, _renderer  # noqa: E
 #: 15.5 ns/element with a scalar `ft_act4`; the reference's pack runs at 0.91 ns/element and this is
 #: the arithmetic difference, not its read order.
 _EXP2_BATCH4 = r"""
+/* `fcvtns` is round-to-nearest-ties-to-even, which is what `__builtin_nearbyintf` compiles to; a
+   plain `__builtin_convertvector` is `fptosi`, i.e. truncation, and measured 244604/524288 codes
+   different. */
+static inline I4 rk_cvtns(F4 x) {
+#if defined(__aarch64__)
+  I4 q;
+  __asm__("fcvtns %0.4s, %1.4s" : "=w"(q) : "w"(x));
+  return q;
+#else
+  I4 q;
+  for (int j = 0; j < 4; j++) q[j] = (int)__builtin_nearbyintf(x[j]);
+  return q;
+#endif
+}
 static inline F4 rk_exp2_unchecked(F4 x) {
-  I4 q = __builtin_convertvector(x + (x < (F4)0 ? (F4)-.5f : (F4).5f), I4);
+  I4 q = rk_cvtns(x);
   F4 s = x - __builtin_convertvector(q, F4);
   F4 y = ((((((0.00015359208919107914f*s+0.0013392627006396651f)*s+0.009618384763598442f)*s
             +0.055503472685813904f)*s+0.24022644758224487f)*s+0.6931471824645996f)*s+1.0f);
-  return __builtin_bit_cast(F4, __builtin_bit_cast(I4, y) + q * (I4)0x800000);
+  return __builtin_bit_cast(F4, __builtin_bit_cast(I4, y) + (q << 23));
 }
 /* The slow form is not "the same polynomial with a clamp": `rk_exp2_unchecked` applies the power of
    two as one integer add, which is only valid while the exponent field stays non-negative. For
@@ -74,21 +88,13 @@ static inline F4 rk_exp2_checked(F4 x) { return ft_exp2(x); }
 /* One guard for four rows: the polynomial and the exponent add are exact while the result stays
    normal, and the GELU argument is far inside that range for any activation that passed the
    quantiser. */
-/* `fcvtns` is round-to-nearest-ties-to-even, which is what `__builtin_nearbyintf` compiles to; a
-   plain `__builtin_convertvector` is `fptosi`, i.e. truncation, and measured 244604/524288 codes
-   different. */
-static inline I4 rk_cvtns(F4 x) {
 #if defined(__aarch64__)
-  I4 q;
-  __asm__("fcvtns %0.4s, %1.4s" : "=w"(q) : "w"(x));
-  return q;
-#else
-  I4 q;
-  for (int j = 0; j < 4; j++) q[j] = (int)__builtin_nearbyintf(x[j]);
-  return q;
-#endif
+static inline F4 rk_rcp4(F4 d) {
+  F4 r;
+  __asm__("frecpe %0.4s, %1.4s" : "=w"(r) : "w"(d));
+  /* One Newton-Raphson step (~15-bit precision, ~3e-5 rel err vs 7.8e-3 INT8 step), fully pipelined. */
+  return r * ((F4)2.0f - d * r);
 }
-#if defined(__aarch64__)
 typedef signed char S16 __attribute__((ext_vector_type(16)));
 static inline S16 rk_pack16(F4 a, F4 b, F4 c, F4 d) {
   I4 qa = rk_cvtns(a), qb = rk_cvtns(b), qc = rk_cvtns(c), qd = rk_cvtns(d);
@@ -130,6 +136,33 @@ static inline void ft_act4_batch(F4 g0, F4 u0, F4 g1, F4 u1, F4 g2, F4 u2, F4 g3
   rk_exp2_batch4(x0, x1, x2, x3, &e0, &e1, &e2, &e3);
   *v0 = u0 * (g0 / ((F4)1.0f + e0)); *v1 = u1 * (g1 / ((F4)1.0f + e1));
   *v2 = u2 * (g2 / ((F4)1.0f + e2)); *v3 = u3 * (g3 / ((F4)1.0f + e3));
+}
+
+static inline F4 ft_silu4(F4 g, F4 u) {
+  return (g / ((F4)1.0f + ft_exp2(g * (F4)-1.4426950408889634f))) * u;
+}
+
+static inline void ft_silu4_batch(F4 g0, F4 u0, F4 g1, F4 u1, F4 g2, F4 u2, F4 g3, F4 u3,
+                                  F4 *v0, F4 *v1, F4 *v2, F4 *v3) {
+  const F4 b = (F4)-1.4426950408889634f;
+  const F4 x0 = g0 * b, x1 = g1 * b, x2 = g2 * b, x3 = g3 * b;
+  I4 m0 = __builtin_bit_cast(I4, x0) & (I4)0x7fffffff, m1 = __builtin_bit_cast(I4, x1) & (I4)0x7fffffff;
+  I4 m2 = __builtin_bit_cast(I4, x2) & (I4)0x7fffffff, m3 = __builtin_bit_cast(I4, x3) & (I4)0x7fffffff;
+  I4 a = m0 > m1 ? m0 : m1, c = m2 > m3 ? m2 : m3, mag = a > c ? a : c;
+  if (__builtin_expect(__builtin_reduce_max(mag) < 0x42fa0000, 1)) {
+    F4 d0 = (F4)1.0f + rk_exp2_unchecked(x0), d1 = (F4)1.0f + rk_exp2_unchecked(x1);
+    F4 d2 = (F4)1.0f + rk_exp2_unchecked(x2), d3 = (F4)1.0f + rk_exp2_unchecked(x3);
+#if defined(__aarch64__)
+    *v0 = (g0 * rk_rcp4(d0)) * u0; *v1 = (g1 * rk_rcp4(d1)) * u1;
+    *v2 = (g2 * rk_rcp4(d2)) * u2; *v3 = (g3 * rk_rcp4(d3)) * u3;
+#else
+    *v0 = (g0 / d0) * u0; *v1 = (g1 / d1) * u1;
+    *v2 = (g2 / d2) * u2; *v3 = (g3 / d3) * u3;
+#endif
+  } else {
+    *v0 = (g0 / ((F4)1.0f + ft_exp2(x0))) * u0; *v1 = (g1 / ((F4)1.0f + ft_exp2(x1))) * u1;
+    *v2 = (g2 / ((F4)1.0f + ft_exp2(x2))) * u2; *v3 = (g3 / ((F4)1.0f + ft_exp2(x3))) * u3;
+  }
 }
 """
 
@@ -188,9 +221,16 @@ def plane_helpers(rows: int, pw: int, blocked: bool, separate: bool, half: int) 
   # (`out_dma + offset*m*4`) for a (n/4, m, 4) part of `width*m` int32, which is `offset*m` int32 -
   # `check_sdk_body.py` reads it exactly that way. A `*4` here (and in the dequantise, M522) makes
   # every column past the first part read past the plane buffer.
+  total_w = half if separate else 2 * half
   if blocked and separate and pw % 4 == 0:
     # Each SDK part starts on a four-column boundary, so blocked column groups are contiguous.
     offset = f"(long)(col / 4) * {rows} * 4 + (long)row * 4 + (col % 4)"
+  elif not blocked and total_w % pw != 0:
+    # Non-uniform last 3-core part (e.g. 8960 -> 3008, 3008, 2944): last part has row stride `last_w`.
+    last_p = (total_w - 1) // pw
+    last_w = total_w - last_p * pw
+    offset = (f"(long)(col / {pw}) * {pw} * {rows} + "
+              f"(long)row * ((col / {pw}) == {last_p} ? {last_w} : {pw}) + (col % {pw})")
   else:
     inner = (f"(long)(col % {pw}) / 4 * {rows} * 4 + (long)row * 4 + (col % 4)"
              if blocked else f"(long)row * {pw} + (col % {pw})")
@@ -267,7 +307,7 @@ def loop_batch4(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool,
                 lo: str = "0", hi: str | None = None, dump: bool = False,
                 write_from: int = 0, scan_depth: int | None = None,
                 codes_stride: int | None = None, codes_at: int = 0,
-                tile_rows: int = 0, group_index: int = 0) -> str:
+                tile_rows: int = 0, group_index: int = 0, act: str = "gelu_tanh") -> str:
   """`max_depth` is the reference's wide-tile form (`ONPU_FFN_PACKED_UPLOAD`): the row max is taken
   over the whole activation row, not over this K group, so the scale is shared by every group and one
   payload can be uploaded once. The write still covers `[k0, k0+dep)`."""
@@ -380,7 +420,7 @@ def loop_batch4(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool,
            where the function call does not (or the reverse). One function means one code shape. */
         (void)av; (void)bv; (void)one;
         F4 v0, v1, v2, v3;
-        ft_act4_batch(g0, u0, g1, u1, g2, u2, g3, u3, &v0, &v1, &v2, &v3);
+        {"ft_silu4_batch" if act == "silu" else "ft_act4_batch"}(g0, u0, g1, u1, g2, u2, g3, u3, &v0, &v1, &v2, &v3);
         *(F4 *)(vals + 0 * {scan} + c) = v0; *(F4 *)(vals + 1 * {scan} + c) = v1;
         *(F4 *)(vals + 2 * {scan} + c) = v2; *(F4 *)(vals + 3 * {scan} + c) = v3;
         {update_max}
@@ -402,7 +442,7 @@ def loop_batch4(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool,
       const float ga = gs[row], ua = us[row];
       float mxr = 0.0f;
       for (int c = 0; c < {dep}; c += 4) {{
-        F4 v = ft_act4(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
+        F4 v = {"ft_silu4" if act == "silu" else "ft_act4"}(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
                        pk_dq4(pk_plane(up, row, {k0} + c + {ucol}), ua, uw + {k0} + c + {ucol}));
         for (int j = 0; j < 4; j++) {{ float q = v[j] < 0 ? -v[j] : v[j]; if (q > mxr) mxr = q; }}
       }}
@@ -411,7 +451,7 @@ def loop_batch4(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool,
       const float inv = 1.0f / sc;
       signed char *dst = codes + (long)row * {dep};
       for (int c = 0; c < {dep}; c += 4) {{
-        F4 a4 = ft_act4(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
+        F4 a4 = {"ft_silu4" if act == "silu" else "ft_act4"}(pk_dq4(pk_plane(gate, row, {k0} + c), ga, gw + {k0} + c),
                         pk_dq4(pk_plane(up, row, {k0} + c + {ucol}), ua, uw + {k0} + c + {ucol}));
         F4 v = a4 * (F4)inv;
         I4 q = rk_cvtns(v);
@@ -593,7 +633,7 @@ class Pack:
   def __init__(self, gate_raw: Tensor, up_raw: Tensor, a_gate: int, a_up: int,
                gate_w: Tensor, up_w: Tensor, rows: int, half: int, pw: int, blocked: bool,
                separate: bool, token_addr: int, device: str = "ROCKCHIP",
-               gate_plane_addr: int = 0, up_plane_addr: int = 0):
+               gate_plane_addr: int = 0, up_plane_addr: int = 0, act: str = "gelu_tanh"):
     self.gate_raw, self.up_raw = gate_raw, up_raw
     #: CPU addresses of the two int32 plane buffers, for the in-C pack (`params[13]`/`[14]`).
     self.gate_plane_addr, self.up_plane_addr = gate_plane_addr, up_plane_addr
@@ -602,6 +642,7 @@ class Pack:
     self.gate_w, self.up_w = gate_w, up_w
     self.rows, self.half, self.pw = rows, half, pw
     self.blocked, self.separate = blocked, separate
+    self.act = act
     self._token_addr = token_addr
     #: the device the down projection's output must land on. The token is a CPU view (it is only a
     #: shape and an ordering edge), so `dense.device` would put the down's fp32 output on the host
@@ -646,6 +687,140 @@ class Pack:
     # whole dependency: no extra AFTER (a second one over the same buffer is dropped, and with it
     # the kernel), and no token buffer the kernel never touches.
     return packed
+
+
+def loop_ktiles_batch4(rows: int, ktiles: tuple[tuple[int, int, int], ...],
+                       a_offs: tuple[int, ...], half: int, pw: int, blocked: bool,
+                       separate: bool, act: str = "silu", lo: str = "0",
+                       hi: str | None = None, split_ktiles: bool = False) -> str:
+  """One L1-resident pass from gate/up int32 planes into a multi-K-tile down payload.
+
+  Processes 1 row at a time (16 KB `vals` buffer fits cleanly in L1D) in contiguous part slices
+  with zero inner-loop division/modulo, evaluating 16 columns per iteration via 4-wide `rk_exp2_batch4`
+  and packing 16 int8s at a time via `rk_pack16`.
+  """
+  hi = hi if hi is not None else str(rows)
+  ucol = 0 if separate else half
+  act_batch = "ft_silu4_batch" if act == "silu" else "ft_act4_batch"
+  act_one = "ft_silu4" if act == "silu" else "ft_act4"
+  max_kl = max(kl for _ko, kl, _kp in ktiles)
+  total_w = half if separate else 2 * half
+  last_p = (total_w - 1) // pw
+  last_w = total_w - last_p * pw
+
+  def _part_slices(col_start: int, col_end: int) -> list[tuple[int, int, int, int]]:
+    """Split `[col_start, col_end)` along `pw` part boundaries: `(c_start, c_end, p_idx, p_stride)`."""
+    res = []
+    c = col_start
+    while c < col_end:
+      p = c // pw
+      p_end = min(col_end, (p + 1) * pw)
+      p_stride = last_w if p == last_p else pw
+      res.append((c, p_end, p, p_stride))
+      c = p_end
+    return res
+
+  def _slice_body(ko: int, kl: int, kp: int, ao: int, ti: int) -> str:
+    # Intersect gate part boundaries and up part boundaries so both pointers stay purely contiguous.
+    cuts = {ko, ko + kl}
+    for c0, c1, _p, _s in _part_slices(ko, ko + kl):
+      cuts.add(c0)
+      cuts.add(c1)
+    for c0, c1, _p, _s in _part_slices(ko + ucol, ko + kl + ucol):
+      cuts.add(c0 - ucol)
+      cuts.add(c1 - ucol)
+    pts = sorted(cuts)
+    seg_code = []
+    for a, b in zip(pts, pts[1:]):
+      length = b - a
+      gp = a // pw
+      g_stride = last_w if gp == last_p else pw
+      g_base = gp * pw * rows + (a - gp * pw)
+      up_a = a + ucol
+      up_p = up_a // pw
+      u_stride = last_w if up_p == last_p else pw
+      u_base = up_p * pw * rows + (up_a - up_p * pw)
+      n16 = (length // 16) * 16
+      c_off = a - ko
+      seg_code.append(f"""        {{
+          const int *pg = gate + {g_base}L + (long)row * {g_stride};
+          const int *pu = up + {u_base}L + (long)row * {u_stride};
+          const float *pwg = gw + {a}, *pwu = uw + {up_a};
+          float *vd = vals + {c_off};
+          for (int c = 0; c < {n16}; c += 16) {{
+            __builtin_prefetch(pg + c + 64, 0, 0);
+            __builtin_prefetch(pu + c + 64, 0, 0);
+            F4 g0 = pk_dq4(pg + c +  0, ga, pwg + c +  0), u0 = pk_dq4(pu + c +  0, ua, pwu + c +  0);
+            F4 g1 = pk_dq4(pg + c +  4, ga, pwg + c +  4), u1 = pk_dq4(pu + c +  4, ua, pwu + c +  4);
+            F4 g2 = pk_dq4(pg + c +  8, ga, pwg + c +  8), u2 = pk_dq4(pu + c +  8, ua, pwu + c +  8);
+            F4 g3 = pk_dq4(pg + c + 12, ga, pwg + c + 12), u3 = pk_dq4(pu + c + 12, ua, pwu + c + 12);
+            F4 v0, v1, v2, v3;
+            {act_batch}(g0, u0, g1, u1, g2, u2, g3, u3, &v0, &v1, &v2, &v3);
+            *(F4 *)(vd + c +  0) = v0; *(F4 *)(vd + c +  4) = v1;
+            *(F4 *)(vd + c +  8) = v2; *(F4 *)(vd + c + 12) = v3;
+            F4 m01 = __builtin_elementwise_max(__builtin_elementwise_abs(v0), __builtin_elementwise_abs(v1));
+            F4 m23 = __builtin_elementwise_max(__builtin_elementwise_abs(v2), __builtin_elementwise_abs(v3));
+            mx = __builtin_elementwise_max(mx, __builtin_elementwise_max(m01, m23));
+          }}
+          for (int c = {n16}; c < {length}; c += 4) {{
+            F4 v = {act_one}(pk_dq4(pg + c, ga, pwg + c), pk_dq4(pu + c, ua, pwu + c));
+            *(F4 *)(vd + c) = v;
+            mx = __builtin_elementwise_max(mx, __builtin_elementwise_abs(v));
+          }}
+        }}""")
+    pad_tail = (f"__builtin_memset(dst + {kl}, 0, {kp - kl});" if kp > kl else "")
+    q16_end = (kl // 16) * 16
+    return f"""      {{
+        F4 mx = zero;
+{chr(10).join(seg_code)}
+        float m = mx[0];
+        if (mx[1] > m) m = mx[1];
+        if (mx[2] > m) m = mx[2];
+        if (mx[3] > m) m = mx[3];
+        float sc = m / 127.0f; if (sc < 1e-8f) sc = 1e-8f;
+        hdr[{ti * rows} + row] = sc;
+        const F4 inv = (F4)(1.0f / sc);
+        signed char *dst = codes + {ao} + (long)row * {kp};
+        const F4 *src = (const F4 *)vals;
+#if defined(__aarch64__)
+        for (int c = 0; c < {q16_end}; c += 16) {{
+          const F4 *v = src + c / 4;
+          const S16 packed = rk_pack16(v[0] * inv, v[1] * inv, v[2] * inv, v[3] * inv);
+          __builtin_memcpy(dst + c, &packed, sizeof(packed));
+        }}
+        for (int c = {q16_end}; c < {kl}; c += 4) {{
+          I4 q = rk_cvtns(src[c / 4] * inv);
+          q = q > (I4)127 ? (I4)127 : q; q = q < (I4)-127 ? (I4)-127 : q;
+          const U4V packed = __builtin_convertvector(q, U4V);
+          *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+        }}
+#else
+        for (int c = 0; c < {kl}; c += 4) {{
+          I4 q = rk_cvtns(src[c / 4] * inv);
+          q = q > (I4)127 ? (I4)127 : q; q = q < (I4)-127 ? (I4)-127 : q;
+          const U4V packed = __builtin_convertvector(q, U4V);
+          *(unsigned *)(dst + c) = *(const unsigned *)&packed;
+        }}
+#endif
+        {pad_tail}
+      }}"""
+
+  n_kt_threads = min(len(ktiles), 4)
+  tile_blocks = []
+  for ti, ((ko, kl, kp), ao) in enumerate(zip(ktiles, a_offs)):
+    blk = _slice_body(ko, kl, kp, ao, ti)
+    if split_ktiles:
+      blk = f"      if (group == {ti % n_kt_threads})\n{blk}"
+    tile_blocks.append(blk)
+  return f"""{{
+    typedef unsigned char U4V __attribute__((aligned(1), ext_vector_type(4)));
+    const F4 zero = (F4)0;
+    float vals[{max_kl}] __attribute__((aligned(16)));
+    for (int row = ({lo}); row < ({hi}); row++) {{
+      const float ga = gs[row], ua = us[row];
+{chr(10).join(tile_blocks)}
+    }}
+  }}"""
 
 
 def _loop_wide(rows: int, dep: int, k0: int, half: int, pw: int, blocked: bool, separate: bool,

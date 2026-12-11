@@ -23,6 +23,12 @@
  * Entry follows the CPU ABI: one packed argument buffer, entry the only non-static function.
  */
 #include <stddef.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static inline float rk_hsum_f16x8(float16x8_t v) {
+  return vaddvq_f32(vaddq_f32(vcvt_f32_f16(vget_low_f16(v)), vcvt_f32_f16(vget_high_f16(v))));
+}
+#endif
 
 typedef float F4 __attribute__((vector_size(16), aligned(1)));
 typedef int   I4 __attribute__((vector_size(16), aligned(1)));
@@ -475,6 +481,9 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
 #endif
   const float inv = 1.0f / 16.0f;
   const int lastmax = pos + i + 7;
+#if RK_PV16 && defined(__aarch64__)
+  float16_t sc16[MAXG][CAP][8];
+#endif
 #if RK_PVFLASH
   /* Online-softmax (flash) form: one pass over the keys, no score row. Numerics-changing (the
      running rescale changes the summation order), so the gate is relative-RMS logits <= 0.01, never
@@ -620,6 +629,65 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
       }
     }
   }
+#elif RK_QK16F && defined(__aarch64__)
+  /* Pre-scaled fp16 NEON QK (2 keys per pass, 16 fmla.8h accumulators, 19 live SIMD regs). */
+  {
+    float16_t qh[MAXG][8][D_];
+    const float32x4_t vinv_q = vdupq_n_f32(inv);
+    for (int t = 0; t < nh; t++)
+      for (int qi = 0; qi < 8; qi++) {
+        const float *qs = q + ((size_t)(h0 + t) * TOK + (i + qi)) * D_;
+        for (int d = 0; d < D_; d += 4)
+          vst1_f16(qh[t][qi] + d, vcvt_f16_f32(vmulq_f32(vld1q_f32(qs + d), vinv_q)));
+      }
+    for (int j = 0; j <= lastmax; j += 2) {
+      const int two = (j + 1 <= lastmax);
+      const float16_t *kj0 = (const float16_t *)(k + ((size_t)bh_kv * CAP + j) * D_);
+      const float16_t *kj1 = (const float16_t *)(k + ((size_t)bh_kv * CAP + (j + 1)) * D_);
+      for (int t = 0; t < nh; t++) {
+        const float16_t *q0 = qh[t][0], *q1 = qh[t][1], *q2 = qh[t][2], *q3 = qh[t][3];
+        const float16_t *q4 = qh[t][4], *q5 = qh[t][5], *q6 = qh[t][6], *q7 = qh[t][7];
+        float16x8_t a0 = vdupq_n_f16(0), a1 = vdupq_n_f16(0), a2 = vdupq_n_f16(0), a3 = vdupq_n_f16(0);
+        float16x8_t a4 = vdupq_n_f16(0), a5 = vdupq_n_f16(0), a6 = vdupq_n_f16(0), a7 = vdupq_n_f16(0);
+        if (two) {
+          float16x8_t b0 = vdupq_n_f16(0), b1 = vdupq_n_f16(0), b2 = vdupq_n_f16(0), b3 = vdupq_n_f16(0);
+          float16x8_t b4 = vdupq_n_f16(0), b5 = vdupq_n_f16(0), b6 = vdupq_n_f16(0), b7 = vdupq_n_f16(0);
+          for (int d = 0; d < D_; d += 8) {
+            const float16x8_t kv0 = vld1q_f16(kj0 + d), kv1 = vld1q_f16(kj1 + d);
+            float16x8_t qv;
+            qv = vld1q_f16(q0 + d); a0 = vfmaq_f16(a0, qv, kv0); b0 = vfmaq_f16(b0, qv, kv1);
+            qv = vld1q_f16(q1 + d); a1 = vfmaq_f16(a1, qv, kv0); b1 = vfmaq_f16(b1, qv, kv1);
+            qv = vld1q_f16(q2 + d); a2 = vfmaq_f16(a2, qv, kv0); b2 = vfmaq_f16(b2, qv, kv1);
+            qv = vld1q_f16(q3 + d); a3 = vfmaq_f16(a3, qv, kv0); b3 = vfmaq_f16(b3, qv, kv1);
+            qv = vld1q_f16(q4 + d); a4 = vfmaq_f16(a4, qv, kv0); b4 = vfmaq_f16(b4, qv, kv1);
+            qv = vld1q_f16(q5 + d); a5 = vfmaq_f16(a5, qv, kv0); b5 = vfmaq_f16(b5, qv, kv1);
+            qv = vld1q_f16(q6 + d); a6 = vfmaq_f16(a6, qv, kv0); b6 = vfmaq_f16(b6, qv, kv1);
+            qv = vld1q_f16(q7 + d); a7 = vfmaq_f16(a7, qv, kv0); b7 = vfmaq_f16(b7, qv, kv1);
+          }
+          sc[t][0][j] = rk_hsum_f16x8(a0); sc[t][1][j] = rk_hsum_f16x8(a1);
+          sc[t][2][j] = rk_hsum_f16x8(a2); sc[t][3][j] = rk_hsum_f16x8(a3);
+          sc[t][4][j] = rk_hsum_f16x8(a4); sc[t][5][j] = rk_hsum_f16x8(a5);
+          sc[t][6][j] = rk_hsum_f16x8(a6); sc[t][7][j] = rk_hsum_f16x8(a7);
+          sc[t][0][j+1] = rk_hsum_f16x8(b0); sc[t][1][j+1] = rk_hsum_f16x8(b1);
+          sc[t][2][j+1] = rk_hsum_f16x8(b2); sc[t][3][j+1] = rk_hsum_f16x8(b3);
+          sc[t][4][j+1] = rk_hsum_f16x8(b4); sc[t][5][j+1] = rk_hsum_f16x8(b5);
+          sc[t][6][j+1] = rk_hsum_f16x8(b6); sc[t][7][j+1] = rk_hsum_f16x8(b7);
+        } else {
+          for (int d = 0; d < D_; d += 8) {
+            const float16x8_t kv0 = vld1q_f16(kj0 + d);
+            a0 = vfmaq_f16(a0, vld1q_f16(q0 + d), kv0); a1 = vfmaq_f16(a1, vld1q_f16(q1 + d), kv0);
+            a2 = vfmaq_f16(a2, vld1q_f16(q2 + d), kv0); a3 = vfmaq_f16(a3, vld1q_f16(q3 + d), kv0);
+            a4 = vfmaq_f16(a4, vld1q_f16(q4 + d), kv0); a5 = vfmaq_f16(a5, vld1q_f16(q5 + d), kv0);
+            a6 = vfmaq_f16(a6, vld1q_f16(q6 + d), kv0); a7 = vfmaq_f16(a7, vld1q_f16(q7 + d), kv0);
+          }
+          sc[t][0][j] = rk_hsum_f16x8(a0); sc[t][1][j] = rk_hsum_f16x8(a1);
+          sc[t][2][j] = rk_hsum_f16x8(a2); sc[t][3][j] = rk_hsum_f16x8(a3);
+          sc[t][4][j] = rk_hsum_f16x8(a4); sc[t][5][j] = rk_hsum_f16x8(a5);
+          sc[t][6][j] = rk_hsum_f16x8(a6); sc[t][7][j] = rk_hsum_f16x8(a7);
+        }
+      }
+    }
+  }
 #elif RK_QK2
   /* Two keys per iteration: every q vector is loaded once for two keys instead of once per key.
      Each accumulator still sums over d ascending with the same four lane partials, so the result
@@ -741,7 +809,13 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
       for (int j = 0; j <= last; j++) { s[j] = exp2_scalar((s[j] - mx) * log2e); sum += s[j]; }
 #endif
       const float inv_sum = 1.0f / sum;
-#if RK_SM8VEC
+#if RK_PV16 && defined(__aarch64__)
+      {
+        int j = 0;
+        for (; j <= last; j++) sc16[t][j][qi] = (float16_t)(s[j] * inv_sum);
+        for (; j <= lastmax; j++) sc16[t][j][qi] = (float16_t)0;
+      }
+#elif RK_SM8VEC
       {
         const F4 vinv = (F4){inv_sum, inv_sum, inv_sum, inv_sum};
         int j = 0;
@@ -783,7 +857,40 @@ static void attn_headgroup8(float *out, const float *q, const __fp16 *k, const _
   /* PV hoisted across the eight queries: one V load and one widen per key per lane block instead of
      eight. Each query keeps its own accumulator and still sums j ascending, so the result is bitwise.
      Measured: PV was 46.2 ms of this kernel's 69.5 ms exposed (M419). */
-#if RK_PVH8D8
+#if RK_PV16 && defined(__aarch64__)
+  /* Sixteen d-lanes per pass via vfmaq_laneq_f16: 1 load gets all 8 query probs, 2 loads get 16 V
+     lanes, 16 fmla.8h (19 live SIMD regs, zero spills, zero branches). */
+  for (int t = 0; t < nh; t++) {
+    for (int d0 = 0; d0 < D_; d0 += 16) {
+      float16x8_t a0 = vdupq_n_f16(0), a1 = vdupq_n_f16(0), a2 = vdupq_n_f16(0), a3 = vdupq_n_f16(0);
+      float16x8_t a4 = vdupq_n_f16(0), a5 = vdupq_n_f16(0), a6 = vdupq_n_f16(0), a7 = vdupq_n_f16(0);
+      float16x8_t b0 = vdupq_n_f16(0), b1 = vdupq_n_f16(0), b2 = vdupq_n_f16(0), b3 = vdupq_n_f16(0);
+      float16x8_t b4 = vdupq_n_f16(0), b5 = vdupq_n_f16(0), b6 = vdupq_n_f16(0), b7 = vdupq_n_f16(0);
+      for (int j = 0; j <= lastmax; j++) {
+        const float16_t *vj = (const float16_t *)(v + ((size_t)bh_kv * CAP + j) * D_ + d0);
+        const float16x8_t vp = vld1q_f16(sc16[t][j]);
+        const float16x8_t vv0 = vld1q_f16(vj), vv1 = vld1q_f16(vj + 8);
+        a0 = vfmaq_laneq_f16(a0, vv0, vp, 0); b0 = vfmaq_laneq_f16(b0, vv1, vp, 0);
+        a1 = vfmaq_laneq_f16(a1, vv0, vp, 1); b1 = vfmaq_laneq_f16(b1, vv1, vp, 1);
+        a2 = vfmaq_laneq_f16(a2, vv0, vp, 2); b2 = vfmaq_laneq_f16(b2, vv1, vp, 2);
+        a3 = vfmaq_laneq_f16(a3, vv0, vp, 3); b3 = vfmaq_laneq_f16(b3, vv1, vp, 3);
+        a4 = vfmaq_laneq_f16(a4, vv0, vp, 4); b4 = vfmaq_laneq_f16(b4, vv1, vp, 4);
+        a5 = vfmaq_laneq_f16(a5, vv0, vp, 5); b5 = vfmaq_laneq_f16(b5, vv1, vp, 5);
+        a6 = vfmaq_laneq_f16(a6, vv0, vp, 6); b6 = vfmaq_laneq_f16(b6, vv1, vp, 6);
+        a7 = vfmaq_laneq_f16(a7, vv0, vp, 7); b7 = vfmaq_laneq_f16(b7, vv1, vp, 7);
+      }
+      const float16x8_t as[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
+      const float16x8_t bs[8] = {b0, b1, b2, b3, b4, b5, b6, b7};
+      for (int qi = 0; qi < 8; qi++) {
+        float *oi = out + ((size_t)(i + qi) * H_ + (h0 + t)) * D_ + d0;
+        vst1q_f32(oi +  0, vcvt_f32_f16(vget_low_f16(as[qi])));
+        vst1q_f32(oi +  4, vcvt_f32_f16(vget_high_f16(as[qi])));
+        vst1q_f32(oi +  8, vcvt_f32_f16(vget_low_f16(bs[qi])));
+        vst1q_f32(oi + 12, vcvt_f32_f16(vget_high_f16(bs[qi])));
+      }
+    }
+  }
+#elif RK_PVH8D8
   /* Eight d-lanes per pass: half the passes over the score array and V, 16 accumulators (fits the 32
      SIMD registers). Every lane still sums j ascending with the same p*vv product, so bitwise. */
   for (int t = 0; t < nh; t++) {

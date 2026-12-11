@@ -67,6 +67,7 @@ def _renderer() -> ClangRenderer:
 
 
 def _source(kvh: int, tok: int, dim: int, cap: int, rope: int) -> str:
+  import thread_split
   body = (_SRC.replace("KVH_", str(kvh)).replace("TOK_", str(tok)).replace("D_", str(dim))
           .replace("CAP_", str(cap)).replace("ROPE_", str(rope)).replace("THREADS", str(THREADS)))
   return thread_split.POOL_PRELUDE + body
@@ -119,17 +120,138 @@ def store(cache: Tensor, k: Tensor, v: Tensor, freqs: Tensor, pos) -> Tensor | N
   kvh, tok, dim, cap = cache.shape[2], k.shape[2], cache.shape[4], cache.shape[3]
   assert cache.shape[1] == 1
   prog = _program(kvh, tok, dim, cap, rope)
-  posb = (Tensor([float(pos)], dtype=dtypes.float) if isinstance(pos, int)
-          else Tensor.stack(Tensor(pos)).cast(dtypes.float))
-  call = prog.call(cache.reshape(-1).uop, k.reshape(-1).uop, v.reshape(-1).uop,
-                   freqs.reshape(-1).uop, posb.uop)
+  posb = (Tensor([float(pos)], dtype=dtypes.float, device=cache.device) if isinstance(pos, int)
+          else Tensor.stack(Tensor(pos, device=cache.device)).cast(dtypes.float))
+  call = prog.call(cache.reshape(-1).uop, k.contiguous().reshape(-1).uop, v.contiguous().reshape(-1).uop,
+                   freqs.contiguous().reshape(-1).uop, posb.uop)
   return Tensor(cache.uop.after(call))
+
+
+_QKV_SRC = r"""
+typedef float F4 __attribute__((vector_size(16), aligned(1)));
+typedef __fp16 H4 __attribute__((vector_size(8), aligned(1)));
+static void qkv_rope_part(void **ctx, int unused, int group) {
+  (void)unused;
+  float *q_out = (float *)ctx[0];
+  KV_T_ *kv = (KV_T_ *)ctx[1];
+  const float *qkv = (const float *)ctx[2];
+  const float *freqs = (const float *)ctx[3];
+  const int pos = (int)(*(const float *)ctx[4]);
+  const int lo = TOK_ * group / NTHR_, hi = TOK_ * (group + 1) / NTHR_;
+  const int half = ROPE_ / 2;
+  const long stride = (long)(H_ + 2 * KVH_) * D_;
+  for (int t = lo; t < hi; t++) {
+    const float *row = qkv + (long)t * stride;
+    const float *fq = freqs + (long)(pos + t) * ROPE_;
+    for (int h = 0; h < H_; h++) {
+      const float *src = row + (long)h * D_;
+      float *dst = q_out + ((long)h * TOK_ + t) * D_;
+      for (int i = 0; i < half; i += 4) {
+        const F4 c = *(const F4 *)(fq + i), s = *(const F4 *)(fq + half + i);
+        const F4 a = *(const F4 *)(src + i), b = *(const F4 *)(src + half + i);
+        *(F4 *)(dst + i)        = a * c - b * s;
+        *(F4 *)(dst + half + i) = b * c + a * s;
+      }
+      for (int i = ROPE_; i < D_; i += 4) *(F4 *)(dst + i) = *(const F4 *)(src + i);
+    }
+    for (int kh = 0; kh < KVH_; kh++) {
+      const float *ks = row + (long)(H_ + kh) * D_;
+      const float *vs = row + (long)(H_ + KVH_ + kh) * D_;
+      const long crow = (long)kh * CAP_ + (pos + t);
+      KV_T_ *kd = kv + crow * D_;
+      KV_T_ *vd = kv + (long)KVH_ * CAP_ * D_ + crow * D_;
+      for (int i = 0; i < half; i += 4) {
+        const F4 c = *(const F4 *)(fq + i), s = *(const F4 *)(fq + half + i);
+        const F4 a = *(const F4 *)(ks + i), b = *(const F4 *)(ks + half + i);
+        const F4 r0 = a * c - b * s, r1 = b * c + a * s;
+        KV_STORE_(kd + i, r0);
+        KV_STORE_(kd + half + i, r1);
+      }
+      for (int i = ROPE_; i < D_; i += 4) KV_STORE_(kd + i, *(const F4 *)(ks + i));
+      for (int i = 0; i < D_; i += 4) KV_STORE_(vd + i, *(const F4 *)(vs + i));
+    }
+  }
+}
+void qkv_rope_cache(void *args) {
+  void *ctx[5];
+  for (int i = 0; i < 5; i++) ctx[i] = *((void **)args + i);
+  if (NTHR_ > 1) {
+    if (RK_DISPATCH(qkv_rope_part, ctx, NTHR_) != 0)
+      for (int g = 0; g < NTHR_; g++) qkv_rope_part(ctx, 0, g);
+  } else {
+    qkv_rope_part(ctx, 0, 0);
+  }
+}
+"""
+
+_QKV_PROGRAM: dict[tuple, UOp] = {}
+
+
+def _qkv_program(h: int, kvh: int, tok: int, dim: int, cap: int, rope: int, f_cap: int, fp32_kv: bool) -> UOp:
+  key = (h, kvh, tok, dim, cap, rope, f_cap, fp32_kv)
+  if (prog := _QKV_PROGRAM.get(key)) is not None:
+    return prog
+  import thread_split
+  nthr = THREADS if tok >= 8 else 1
+  kv_t = "float" if fp32_kv else "__fp16"
+  kv_store = "*(F4 *)({p}) = ({v})" if fp32_kv else "*(H4 *)({p}) = __builtin_convertvector(({v}), H4)"
+  body = (_QKV_SRC.replace("KV_STORE_(kd + i, r0)", kv_store.format(p="kd + i", v="r0"))
+          .replace("KV_STORE_(kd + half + i, r1)", kv_store.format(p="kd + half + i", v="r1"))
+          .replace("KV_STORE_(kd + i, *(const F4 *)(ks + i))", kv_store.format(p="kd + i", v="*(const F4 *)(ks + i)"))
+          .replace("KV_STORE_(vd + i, *(const F4 *)(vs + i))", kv_store.format(p="vd + i", v="*(const F4 *)(vs + i)"))
+          .replace("KV_T_", kv_t).replace("KVH_", str(kvh)).replace("H_", str(h))
+          .replace("TOK_", str(tok)).replace("D_", str(dim)).replace("CAP_", str(cap))
+          .replace("ROPE_", str(rope)).replace("NTHR_", str(nthr)))
+  src = thread_split.POOL_PRELUDE + body
+  kv_dtype = dtypes.float if fp32_kv else dtypes.half
+  q_out = UOp.placeholder(((h * tok * dim),), dtypes.float, 0)
+  kv = UOp.placeholder(((2 * kvh * cap * dim),), kv_dtype, 1)
+  qkv = UOp.placeholder(((tok * (h + 2 * kvh) * dim),), dtypes.float, 2)
+  freqs = UOp.placeholder(((f_cap * rope),), dtypes.float, 3)
+  pos = UOp.placeholder((1,), dtypes.float, 4)
+  renderer = _renderer()
+  sink = UOp.sink(q_out, kv, qkv, freqs, pos,
+                  arg=KernelInfo(f"qkv_rope_{h}_{kvh}_{tok}_{dim}_{cap}_{rope}{'_f32' if fp32_kv else ''}"))
+  info = replace(ProgramInfo.from_sink(sink, renderer.target), outs=(0, 1), ins=(2, 3, 4),
+                 data_links=thread_split.DATA_LINKS)
+  prog = UOp(Ops.PROGRAM, arg=info,
+             src=(sink, UOp(Ops.LINEAR, src=(q_out, kv, qkv, freqs, pos)),
+                  UOp(Ops.SOURCE, arg=src),
+                  UOp(Ops.BINARY, arg=renderer.compiler.compile_cached(src))))
+  _QKV_PROGRAM[key] = prog
+  return prog
+
+
+def qkv_rope_cache(cache: Tensor, qkv: Tensor, freqs_cis: Tensor, pos,
+                   n_heads: int, n_kv_heads: int, head_dim: int) -> tuple[Tensor, Tensor] | None:
+  """Split fused qkv, apply RoPE to Q and K, and store K/V into cache in one kernel."""
+  if cache.device != "CPU" or qkv.device != "CPU": return None
+  if cache.ndim != 5 or qkv.ndim != 3 or freqs_cis.ndim != 2: return None
+  c, qk, fc = cache.shape, qkv.shape, freqs_cis.shape
+  if not all(isinstance(x, int) for x in (*c, *qk, *fc)): return None
+  if not (c[0] == 2 and c[1] == 1 and c[2] == n_kv_heads and c[4] == head_dim): return None
+  if qk[0] != 1 or qk[2] != (n_heads + 2 * n_kv_heads) * head_dim: return None
+  if cache.dtype not in (dtypes.half, dtypes.float) or qkv.dtype is not dtypes.float or freqs_cis.dtype is not dtypes.float:
+    return None
+  rope = fc[1]
+  if not (0 < rope <= head_dim and rope % 8 == 0 and head_dim % 4 == 0): return None
+  tok, cap, f_cap = qk[1], c[3], fc[0]
+  prog = _qkv_program(n_heads, n_kv_heads, tok, head_dim, cap, rope, f_cap, cache.dtype is dtypes.float)
+  q_buf = UOp.alloc((1, n_heads, tok, head_dim), dtypes.float, device=qkv.device)
+  posb = (Tensor([float(pos)], dtype=dtypes.float, device=qkv.device) if isinstance(pos, int)
+          else Tensor.stack(Tensor(pos, device=qkv.device)).cast(dtypes.float))
+  call = prog.call(q_buf.reshape((n_heads * tok * head_dim,)), cache.reshape(-1).uop,
+                   qkv.contiguous().reshape(-1).uop, freqs_cis.contiguous().reshape(-1).uop, posb.uop)
+  return Tensor(q_buf.after(call)), Tensor(cache.uop.after(call)).transpose(0, 1)
 
 
 if __name__ == "__main__":
   import numpy as np
   import sys
-  sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+  from pathlib import Path
+  # `extra/rockchip` holds `thread_split`; the kernel source imports it at compile time.
+  sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+  sys.path.insert(0, str(Path(__file__).resolve().parent))
   import thread_split; thread_split.install()   # the kernel dispatches through the pool
   from tinygrad.llm.model import apply_rope, _update_cache
   rng = np.random.default_rng(5)

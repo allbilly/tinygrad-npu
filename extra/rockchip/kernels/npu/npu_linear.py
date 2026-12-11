@@ -480,9 +480,18 @@ def _native_cache_addrs() -> tuple[int, int] | None:
 
 # u64 slots in the per-plan parameter block: payload, int32 planes, w_scale, status word,
 # task array, payload obj_addr, planes obj_addr, drm fd, device counter block.
-_PARAMS = 19   # 9 = skip_quantise, 10 = split task address, 11/12 = probe dumps,
+_PARAMS = 20   # 9 = skip_quantise, 10 = split task address, 11/12 = probe dumps or norm w/eps,
                # 13..18 = in-C FFN pack: gate plane, up plane, gate scales, up scales,
-               # gate weight scales, up weight scales
+               # gate weight scales, up weight scales; 19 = 1D fp32 bias pointer
+
+
+def _ktile_layout(rows_total: int, ktiles: tuple[tuple[int, int, int], ...]) -> tuple[tuple[int, ...], int]:
+    """Byte offsets of each K-tile's int8 payload block (`rows_total * k_pad`, 64-byte aligned)."""
+    offs, cur = [], 0
+    for _ko, _kl, kp in ktiles:
+        offs.append(cur)
+        cur += round_up(rows_total * kp, 64)
+    return tuple(offs), cur
 
 
 @dataclass(frozen=True)
@@ -559,6 +568,8 @@ class _FusedKey:
     # fma; they differ by up to 1 ulp. MiniCPM4 folds its block norms into the consumers and
     # requires bitwise output, so it selects `qz_row_n_exact`. False keeps the shipped source.
     norm_exact: bool = False
+    norm_f32: bool = False
+    has_bias: bool = False
     # Scale applied to the dequantised value before the fused residual add: `fma(y, res_scale,
     # residual)`, which is the graph's own `x + rs*y` (clang contracts that to fma; verified on this
     # CPU). 1.0 keeps the shipped `y + residual` text byte for byte.
@@ -568,6 +579,11 @@ class _FusedKey:
     # every block of a shape shares one source; the addresses ride in the plan's parameter block.
     pack: tuple | None = None
     gelu_up: bool = False
+    # Chained multi-K-tile plan: tuple of `(k_off, k_len, k_pad)` per K tile (`len >= 2`),
+    # running all K tiles (and row halves when `m_rows > m`) in ONE DRM submit and summing
+    # dequantised partials + optional residual in one pass.
+    ktiles: tuple[tuple[int, int, int], ...] = ()
+    w_scale_stride: int = 0
 
 
 # Vectorised INT8 row quantisation for the fused Linear. The scalar loop it replaces measured
@@ -692,6 +708,65 @@ static void qz_row_n_exact(const float *xr, int depth, int k, signed char *o, fl
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+static void qz_row_n_f32(const float *xr, int depth, int k, signed char *o, float *scale_out,
+                         const float *w, float eps) {
+#if defined(__aarch64__)
+  float32x4_t vsum0 = vdupq_n_f32(0.0f), vsum1 = vdupq_n_f32(0.0f);
+  float32x4_t vmax0 = vdupq_n_f32(0.0f), vmax1 = vdupq_n_f32(0.0f);
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  int i = 0;
+  for (; i + 8 <= depth; i += 8) {
+    float32x4_t x0 = vld1q_f32(xr + i), x1 = vld1q_f32(xr + i + 4);
+    float32x4_t w0 = vld1q_f32(w + i),  w1 = vld1q_f32(w + i + 4);
+    vsum0 = vfmaq_f32(vsum0, x0, x0);   vsum1 = vfmaq_f32(vsum1, x1, x1);
+    float32x4_t a0 = vabsq_f32(vmulq_f32(x0, w0)), a1 = vabsq_f32(vmulq_f32(x1, w1));
+    a0 = vbslq_f32(vmvnq_u32(vceqq_f32(a0, a0)), zero, a0);
+    a1 = vbslq_f32(vmvnq_u32(vceqq_f32(a1, a1)), zero, a1);
+    vmax0 = vmaxq_f32(vmax0, a0);       vmax1 = vmaxq_f32(vmax1, a1);
+  }
+  float sum = vaddvq_f32(vaddq_f32(vsum0, vsum1));
+  float largest_xw = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
+  for (; i < depth; i++) {
+    float x = xr[i]; sum += x * x;
+    float a = x * w[i]; if (a < 0.0f) a = -a; if (a > largest_xw) largest_xw = a;
+  }
+  const float inv_r = 1.0f / __builtin_sqrtf(sum / (float)depth + eps);
+  float scale = (largest_xw * inv_r) / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  const float eff = inv_r / scale;
+  const float32x4_t veff = vdupq_n_f32(eff);
+  const int32x4_t lo = vdupq_n_s32(-127), hi = vdupq_n_s32(127);
+  i = 0;
+  for (; i + 16 <= depth; i += 16) {
+    int32x4_t q0 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  0), vld1q_f32(w + i +  0)), veff)), lo), hi);
+    int32x4_t q1 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  4), vld1q_f32(w + i +  4)), veff)), lo), hi);
+    int32x4_t q2 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i +  8), vld1q_f32(w + i +  8)), veff)), lo), hi);
+    int32x4_t q3 = vminq_s32(vmaxq_s32(vcvtnq_s32_f32(vmulq_f32(vmulq_f32(vld1q_f32(xr + i + 12), vld1q_f32(w + i + 12)), veff)), lo), hi);
+    vst1q_s8(o + i, vcombine_s8(vmovn_s16(vcombine_s16(vmovn_s32(q0), vmovn_s32(q1))),
+                                vmovn_s16(vcombine_s16(vmovn_s32(q2), vmovn_s32(q3)))));
+  }
+  for (; i < depth; i++) {
+    float q = __builtin_nearbyintf((xr[i] * w[i]) * eff);
+    if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+    o[i] = (signed char)q;
+  }
+#else
+  const float r = rk_rms_exact(xr, depth, eps);
+  float largest = 0.0f;
+  for (int i = 0; i < depth; i++) { float a = (xr[i] / r) * w[i]; if (a < 0.0f) a = -a; if (a > largest) largest = a; }
+  float scale = largest / 127.0f;
+  if (scale < 1e-8f) scale = 1e-8f;
+  *scale_out = scale;
+  float inv = 1.0f / scale;
+  for (int i = 0; i < depth; i++) {
+    float q = __builtin_nearbyintf(((xr[i] / r) * w[i]) * inv);
+    if (q > 127.0f) q = 127.0f; if (q < -127.0f) q = -127.0f;
+    o[i] = (signed char)q;
+  }
+#endif
+  for (int j = depth; j < k; j++) o[j] = 0;
+}
 static void qz_row_pack(const float *xr, int depth, int k, signed char *o, float *scale_out,
                         int r, int rows) {
   float largest = 0.0f;
@@ -836,13 +911,16 @@ OUT_HALF = False
 #: unaligned or >16 MiB range and `clean_to` runs in userspace for any length, so a larger view keeps
 #: the ioctl. The whole sync class measures 20.56 ms per prefill (`prefill_split.py`), and the
 #: reference engine already runs this way (`rockchip_replay.NativeReplay.cleaner/invalidator`).
-SYNC_NATIVE = False
+# Fixed: previously passed params[5]/params[6] (kernel obj_addr) instead of params[0]/params[1]
+# (CPU VA), and worker_invalidate passed `dout` instead of `draw`. Using CPU VA + 4-thread
+# parallel `dc civac` over `params[1]` is bitwise identical to `RKNPU_MEM_SYNC`.
+SYNC_NATIVE = True
 #: Replace **only** the FROM_DEVICE cache-maintenance ioctl with the probed EL0 invalidator, keeping
 #: every TO_DEVICE ioctl. This is the reference's `NativeReplay.invalidator` shape: the invalidate is
 #: legal only for the exact view the blocking submit just wrote, 64 B aligned, at most 16 MB, with no
 #: CPU kernel in between, which is exactly the dequantise's first read of `out`. The general form
 #: (`SYNC_NATIVE`, both directions) wedged the NPU (M561); this one leaves the upload path alone.
-SYNC_FROM_NATIVE = False
+SYNC_FROM_NATIVE = True
 # Ablation only: do not submit to the NPU. The planes hold stale data, so results are garbage;
 # this isolates how much of the host half is device contention rather than the loop.
 SKIP_SUBMIT = False
@@ -935,14 +1013,15 @@ def _pool_ready():
 
 
 
-def _dq_value(expr: str, key, ptr: str, idx: str) -> str:
-  """The dequantised value, optionally with the graph's scaled residual add.
+def _dq_value(expr: str, key, ptr: str, idx: str, bias_expr: str = "") -> str:
+  """The dequantised value, optionally with 1D bias and the graph's scaled residual add.
 
   With `res_scale == 1.0` this is the shipped `expr + residual[i]` text, unchanged. A block whose
   config scales its residual stream (`residual_scale != 1`) computes `x + rs*y` in the graph, and
   clang contracts that to one fma (verified on this CPU: fma matches, two-step does not). Emitting
   the same fma here keeps the fused dequantise bitwise with the graph.
   """
+  if key.has_bias and bias_expr: expr = f"({expr} + {bias_expr})"
   if not key.residual: return expr
   if key.res_scale == 1.0: return f"{expr} + {ptr}[{idx}]"
   return f"__builtin_fmaf({expr}, {key.res_scale!r}f, {ptr}[{idx}])"
@@ -1042,8 +1121,10 @@ def _fused_source(key: _FusedKey) -> str:
     xtype = "__fp16" if key.in_half else "float"
     qzfn = "qz_row_h" if key.in_half else "qz_row"
     if key.norm:
-      qzfn = "qz_row_n_exact" if key.norm_exact else "qz_row_n"
-    qz_args = ", (const __fp16*)params[11], *(const float*)&params[12]" if key.norm else ""
+      qzfn = "qz_row_n_f32" if key.norm_f32 else ("qz_row_n_exact" if key.norm_exact else "qz_row_n")
+    norm_wtype = "const float*" if key.norm_f32 else "const __fp16*"
+    qz_args = f", ({norm_wtype})params[11], *(const float*)&params[12]" if key.norm else ""
+    qz_args_q = f", ({norm_wtype})qp[11], *(const float*)&qp[12]" if key.norm else ""
     row_index = f"(long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset}"
     act_scratch = f"\n  float act[{key.depth_in}];" if key.gelu_up else ""
     up_decl = f"const float *up = *((const float **)args + {3 + int(key.residual)});" if key.gelu_up else ""
@@ -1071,22 +1152,33 @@ def _fused_source(key: _FusedKey) -> str:
     signed char *o = codes + (long)row*{key.payload_stride or key.k};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, o, scales + row{qz_args});{dump_x}
   }}"""
-    if key.k2:
+    qrows = key.m_rows or key.m
+    kt_a_offs, kt_a_total = _ktile_layout(qrows, key.ktiles) if key.ktiles else ((), 0)
+    if key.ktiles:
+      kt_calls = "\n    ".join(
+          f"{qzfn}(xr + {ko}, {kl}, {kp}, codes + {ao} + (long)row*{kp}, scales + {t * qrows} + row);"
+          for t, ((ko, kl, kp), ao) in enumerate(zip(key.ktiles, kt_a_offs)))
+      quantize = f"""
+  for (int row = 0; row < {qrows}; row++) {{
+    const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
+    {kt_calls}
+  }}"""
+    elif key.k2:
       # window 1 is k2 wide: qz_row's k is the WRITE length (it zero-fills [depth,k)), so passing the
       # row stride here overran the payload by 832 bytes - 'str q0, [x9, #9024]' in gdb.
       quantize = f"""
-  for (int row = 0; row < {key.m_rows or key.m}; row++) {{
+  for (int row = 0; row < {qrows}; row++) {{
     const {xtype} *xr = x + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};
     signed char *o = codes + (long)row*{key.payload_stride};
     {qzfn}(xr, {key.depth_in}, {key.payload_stride}, o, scales + row);
     {qzfn}(xr + {key.depth_in}, {key.k2}, {key.k2}, o + {key.depth_in},
-           scales + {key.m_rows or key.m} + row);
+           scales + {qrows} + row);
   }}"""
-    qrows = key.m_rows or key.m
     # A norm plan runs serial: the pooled group would need params[11]/[12] through ctx[4] and its
     # own copy of the qz_row_n call, and the fused row is one row at m=1 anyway.
-    qpool = (_pool_ready() if (not SKIP_DQ and PARALLEL_QUANT and not key.norm
-                              and qrows * key.depth_in >= QZ_MIN_ELEMS) else None)
+    q_elems = qrows * (sum(kl for _ko, kl, _kp in key.ktiles) if key.ktiles else key.depth_in)
+    qpool = (_pool_ready() if (not SKIP_DQ and PARALLEL_QUANT
+                              and q_elems >= QZ_MIN_ELEMS) else None)
     if qpool is None:
       qz_prelude = qz_group = ""
       qz_body = quantize if not SKIP_QZ else ""
@@ -1101,6 +1193,22 @@ static void rockchip_linear_qz(void **ctx,int unused,int group);"""
     qctx[3] = (void *)params;{" qctx[4] = (void *)up;" if key.gelu_up else ""}
     if (RK_DISPATCH(rockchip_linear_qz,qctx,{nq}) != 0) {{{quantize}}} else stats[3] += 1;
   }}"""
+      if key.ktiles:
+        kt_qcalls = "\n    ".join(
+            f"{qzfn}(xr + {ko}, {kl}, {kp}, qc + {ao} + (long)row*{kp}, qs + {t * qrows} + row);"
+            for t, ((ko, kl, kp), ao) in enumerate(zip(key.ktiles, kt_a_offs)))
+        qz_row_body = f"const {xtype} *xr = qx + (long)({key.row_offset}+row)*{key.row_stride} + {key.k_offset};\n    {kt_qcalls}"
+      else:
+        _q_dump = ("" if key.norm else
+                   f"\n    if (qp[12]) {{ float *d = (float*)qp[12];\n"
+                   f"      for (int i = 0; i < {key.depth_in}; i++) "
+                   f"d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}")
+        qz_row_body = (
+            f"{qz_input('qx', 'qu')}\n    "
+            + (f"qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, qc, qs + row, row, {key.m});"
+               if key.sdk else
+               f"{qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row{qz_args_q});")
+            + _q_dump)
       qz_group = f"""
 static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   (void)unused;
@@ -1110,10 +1218,7 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
   const U64 *qp = (const U64 *)ctx[3];{(" const float *qu = (const float *)ctx[4];" + act_scratch) if key.gelu_up else ""}
   int lo = {qrows}*group/{nq}, hi = {qrows}*(group+1)/{nq};
   for (int row = lo; row < hi; row++) {{
-    {qz_input("qx", "qu")}
-    {f"qz_row_pack(xr, {key.depth_in}, {key.payload_stride or key.k}, qc, qs + row, row, {key.m});" if key.sdk else f"{qzfn}(xr, {key.depth_in}, {key.payload_stride or key.k}, qc + (long)row*{key.payload_stride or key.k}, qs + row);"}
-    if (qp[12]) {{ float *d = (float*)qp[12];
-      for (int i = 0; i < {key.depth_in}; i++) d[(long)row*{key.payload_stride or key.k} + i] = (float)xr[i]; }}
+    {qz_row_body}
   }}
 }}"""
     regions = 2 if key.m_rows else 1
@@ -1121,7 +1226,44 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     res_decl = "const float *r = *((const float **)args + 3);" if key.residual else ""
     # the pooled group cannot see `r` (its own function), so the pointer rides in ctx[4]
     dctx4 = "(void *)r" if key.residual else "0"
-    if key.k2:
+    if key.ktiles:
+      n_kt = len(key.ktiles)
+      ws_stride = key.w_scale_stride or key.n
+      def _kt_part_body(raw_v: str, out_v: str, sc_v: str, w_v: str, r_v: str, g_v: str, row_v: str, t_v: str) -> str:
+        chunks = []
+        for offset, width in key.parts:
+          ptrs = "".join(
+              f"    const int *s{ti} = {raw_v} + ({g_v}*{n_kt} + {ti})*{key.m * key.n} + {offset * key.m} + (long){row_v}*{width};\n"
+              f"    const float *w{ti} = {w_v} + {ti * ws_stride + key.column_offset + offset};\n"
+              f"    F4 a{ti} = (F4){sc_v}[{ti * qrows} + {t_v}];\n"
+              for ti in range(n_kt))
+          acc_init = "(__builtin_convertvector(*(const I4 *)(s0 + j), F4) * a0) * *(const F4 *)(w0 + j)"
+          acc_adds = "".join(
+              f"      acc = acc + (__builtin_convertvector(*(const I4 *)(s{ti} + j), F4) * a{ti}) * *(const F4 *)(w{ti} + j);\n"
+              for ti in range(1, n_kt))
+          if key.residual:
+            r_expr = f"*(const F4 *)({r_v} + (long)({t_v})*{key.n} + {offset} + j)"
+            if key.res_scale != 1.0:
+              acc_res = f"      acc = {r_expr} + (F4){key.res_scale!r}f * acc;\n"
+            else:
+              acc_res = f"      acc = acc + {r_expr};\n"
+          else:
+            acc_res = ""
+          chunks.append(f"""    {{
+{ptrs}    float *dst = {out_v} + (long)({t_v})*{key.n} + {offset};
+    for (int j = 0; j < {width}; j += 4) {{
+      F4 acc = {acc_init};
+{acc_adds}{acc_res}      *(F4 *)(dst + j) = acc;
+    }}
+    }}""")
+        return "\n".join(chunks)
+      planes_serial = f"""
+  for (int g = 0; g < {regions}; g++) {{
+  for (int row = 0; row < {key.m}; row++) {{
+    int t = g*{key.m} + row;
+{_kt_part_body("raw", "out", "scales", "w_scale", "r", "g", "row", "t")}
+  }}}}"""
+    elif key.k2:
       planes_serial = "".join(f"""
   for (int row = 0; row < {key.m}; row++) {{
     const int *s0 = raw + {offset * key.m} + (long)row*{width};
@@ -1198,7 +1340,8 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
           for offset, width in parts:
             _src_i = ("(((j>>2)*%d + row)*4 + (j&3))" % key.m) if key.sdk else "j"
             _value = _dq_value(f"(float)src[{_src_i}] * a * w_scale[{wcol + offset} + j]", key, "r",
-                               f"(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j")
+                               f"(long)(g*{key.m}+row)*{key.n} + {dst_col + offset} + j",
+                               f"bias[{wcol + offset} + j]")
             _serial.append(f"""
   for (int g = 0; g < {regions}; g++) {{
   for (int row = 0; row < {key.m}; row++) {{
@@ -1214,26 +1357,45 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
     # or >16 MiB ranges, and `clean_to` is bounded to 1 MiB like the reference's cleaner, so a larger
     # view keeps the ioctl. Cache maintenance changes visibility, not values, so the gate is bitwise.
     cache_addrs = _native_cache_addrs() if (SYNC_NATIVE or SYNC_FROM_NATIVE) else None
-    native_to = (SYNC_NATIVE and cache_addrs is not None and 0 < key.payload_size <= 1 << 20
-                 and not (key.payload_size & 63))
+    to_bytes = min(key.payload_size, round_up(key.header + (kt_a_total if key.ktiles else qrows * (key.payload_stride or key.k)), 64))
+    from_bytes = min(key.out_size, round_up(regions * key.m * key.n * 4 * key.plane_slots, 64))
+    native_to = (SYNC_NATIVE and cache_addrs is not None and 0 < to_bytes <= 16 << 20
+                 and not (to_bytes & 63))
     # The invalidate is only legal for the reader's own slice: a master-thread invalidate over the
     # whole view does not clear the pool workers' lines, and both attempts at it wedged the device
     # (M561, M565). With a pool, each worker invalidates `[lo, hi)` of the out view just before it
     # reads it; the master then emits no FROM sync at all for this plan.
-    pooled_rows_ok = not (key.n & 15)          # n*4 bytes is a multiple of 64
-    native_from = (SYNC_FROM_NATIVE and cache_addrs is not None and 0 < key.out_size <= 16 << 20
-                   and not (key.out_size & 63) and not (key.out_size % 4096))
-    worker_from = False   # set below, once `dpool` decides whether a worker will run at all
-    sync_to_call = (f"((void(*)(void*,unsigned long)){cache_addrs[0]}ULL)((void*)params[5],"
-                    f"{key.payload_size}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
-    sync_from_call = (f"if (((int(*)(void*,unsigned long)){cache_addrs[1]}ULL)((void*)params[6],"
-                      f"{key.out_size}ULL) != 0) err = 2100;") if native_from else f"err = sync_mem(fd,2,params[6],{key.out_size}ULL);"
+    # Fix: pass CPU VA (`params[0]` / `params[1]`), NOT kernel obj_addr (`params[5]` / `params[6]`),
+    # and run 4-thread parallel `dc civac` over `params[1]` (`raw`) when >= 256 KiB.
+    native_from = (SYNC_FROM_NATIVE and cache_addrs is not None and 0 < from_bytes <= 16 << 20
+                   and not (from_bytes & 63))
+    worker_from = False
+    inv_prelude = inv_group = ""
+    sync_to_call = (f"((void(*)(void*,unsigned long)){cache_addrs[0]}ULL)((void*)params[0],"
+                    f"{to_bytes}ULL);") if native_to else f"err = sync_mem(fd,1,params[5],{key.payload_size}ULL);"
+    if native_from and from_bytes >= 262144 and _pool_ready() is not None:
+      inv_lines = from_bytes // 64
+      inv_prelude = "\nstatic void rockchip_linear_inv(void **ctx,int unused,int group);"
+      inv_group = f"""
+static void rockchip_linear_inv(void **ctx,int unused,int group) {{
+  (void)unused;
+  unsigned char *base = (unsigned char *)ctx[0];
+  unsigned long l0 = {inv_lines}UL * (unsigned long)group / {QZ_THREADS}UL;
+  unsigned long l1 = {inv_lines}UL * (unsigned long)(group + 1) / {QZ_THREADS}UL;
+  if (l1 > l0) ((int(*)(void*,unsigned long)){cache_addrs[1]}ULL)(base + l0 * 64UL, (l1 - l0) * 64UL);
+}}"""
+      sync_from_call = (f"{{ void *ictx[1] = {{ (void*)params[1] }}; "
+                        f"if (RK_DISPATCH(rockchip_linear_inv,ictx,{QZ_THREADS}) != 0) {{ "
+                        f"if (((int(*)(void*,unsigned long)){cache_addrs[1]}ULL)((void*)params[1],{from_bytes}ULL) != 0) err = 2100; }} }}")
+    elif native_from:
+      sync_from_call = f"if (((int(*)(void*,unsigned long)){cache_addrs[1]}ULL)((void*)params[1],{from_bytes}ULL) != 0) err = 2100;"
+    else:
+      sync_from_call = f"err = sync_mem(fd,2,params[6],{key.out_size}ULL);"
     dpool = _pool_ready() if (PARALLEL_DEQUANT and not key.raw_out and not key.split_k
                              and regions * key.m * key.n >= DQ_MIN_ELEMS) else None
     # Only a plan that dispatches the dequantise through the pool can invalidate per worker; if the
     # serial fallback runs, the master keeps its FROM sync. Guessing this wrong would skip cache
     # maintenance entirely, which is why it is tied to `dpool` and not to availability.
-    worker_from = native_from and pooled_rows_ok and dpool is not None
     if dpool is None:
       dq_prelude = dq_group = ""
       planes = "" if (key.raw_out or SKIP_DQ) else planes_serial
@@ -1244,7 +1406,9 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # branch over. `check_sdk_linear.py` is the gate and it fails without this.
       _tile_pool = (key.sdk and DQ_TILE and key.m % 32 == 0
                     and (regions * key.m) % (QZ_THREADS * 32) == 0)
-      if _tile_pool:
+      if key.ktiles:
+        dq_rows = _kt_part_body("draw", "dout", "dscales", "dw", "rs", "g", "row", "t")
+      elif _tile_pool:
         # Same 32x32 tile as the serial path, inside each pool thread's 32- or 64-row slice. The
         # slice is 32-aligned by the guard, and a region boundary is a multiple of 32 rows, so a
         # tile never crosses regions.
@@ -1261,13 +1425,16 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       }}
     }}
     }}""" for dst_col, wcol, parts in _tiles for offset, width in parts)
+      elif key.ktiles:
+        dq_rows = _kt_part_body("draw", "dout", "dscales", "dw", "rs", "g", "row", "t")
       else:
         _rows = []
         for dst_col, wcol, parts in _tiles:
           for offset, width in parts:
             _src_i = ("(((j>>2)*%d + row)*4 + (j&3))" % key.m) if key.sdk else "j"
             _value = _dq_value(f"(float)src[{_src_i}] * a * dw[{wcol + offset} + j]", key, "rs",
-                               f"(long)(t)*{key.n} + {dst_col + offset} + j")
+                               f"(long)(t)*{key.n} + {dst_col + offset} + j",
+                               f"db[{wcol + offset} + j]")
             _rows.append(f"""
     {{{{
     const int *src = draw + g*{key.m * key.n} + {(dst_col + offset) * key.m}{"" if key.sdk else f" + (long)row*{width}"};
@@ -1279,7 +1446,14 @@ static void rockchip_linear_qz(void **ctx,int unused,int group) {{
       # total==1, so three helpers would idle) was written and REJECTED by measurement: the loop is
       # 5.0 us per call and a pool dispatch costs ~10.5 us, so dequantise went 0.66 -> 0.77 ms and
       # the pool total 3.09 -> 3.70 ms/step. The single-core loop is the floor (0.72 ns/element).
-      if _tile_pool:
+      if key.ktiles:
+        dq_loop = f"""  int total = {regions * key.m};
+  int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
+  for (int t = lo; t < hi; t++) {{
+    int g = t / {key.m}, row = t - g*{key.m};
+{dq_rows}
+  }}"""
+      elif _tile_pool:
         dq_loop = f"""  int total = {regions * key.m};
   int lo = total*group/{QZ_THREADS}, hi = total*(group+1)/{QZ_THREADS};
   for (int t0 = lo; t0 < hi; t0 += 32) {{
@@ -1309,15 +1483,16 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
   {'__fp16' if key.out_half else 'float'} *dout = ({'__fp16' if key.out_half else 'float'} *)ctx[1];
   const float *dscales = (const float *)ctx[2];
   const float *dw = (const float *)ctx[3];
-  const float *rs = (const float *)ctx[4];{worker_invalidate}
+  const float *rs = (const float *)ctx[4];
+  const float *db = (const float *)ctx[5];{worker_invalidate}
 {dq_loop}
 }}"""
       planes = f"""
   {{
-    void *dctx[5];
+    void *dctx[6];
     dctx[0] = (void *)raw; dctx[1] = (void *)out;
     dctx[2] = (void *)scales; dctx[3] = (void *)w_scale;
-    dctx[4] = {dctx4};
+    dctx[4] = {dctx4}; dctx[5] = (void *)bias;
     if (RK_DISPATCH(rockchip_linear_dq,dctx,{QZ_THREADS}) != 0) {{{planes_serial}}} else stats[13] += 1;
   }}"""
     fp_src = ""
@@ -1329,7 +1504,7 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       # addresses in params, invisible to the scheduler, and the payload write is ordered by the same
       # function that submits the down GEMM - no token, no extra pass, no device question.
       from kernels.cpu import ffn_pack_native as _FP
-      rows_p, half_p, pw_p, blocked_p, separate_p = key.pack
+      rows_p, half_p, pw_p, blocked_p, separate_p, act_p, _n_deps_p = key.pack
       # `params[11]` is `dump_buf` and `params[12]` is `in_dump_buf` (the packing order at the
       # `struct.pack` call). Reading 12 pointed at a slot nobody fills, which is why every row of
       # the dump was inconsistent - the off-by-one was the instrument, not the kernel.
@@ -1341,12 +1516,12 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       # The tiled walk hoists the plane pointer across rows, which needs the whole K group inside
       # one part; `k_offset + k <= parts[0][1]` is gemma4's trigger (pw 24576 > every group). A shape
       # that crosses a part boundary keeps the shipped loop rather than reading the wrong plane.
-      _band = (PACK_BAND and key.k_offset + key.k <= pw_p)
+      _band = (PACK_BAND and not key.ktiles and key.k_offset + key.k <= pw_p)
       # The single-writer (one shared row scale over the whole activation) form is only valid where
       # every down group is the same width: the two-plane blocks. A narrow block's second group is a
       # 2048-wide reader against a 6144-stride payload, and that is exactly the 0.982 relative RMS
       # `abba-packwide` recorded, not a rounding difference.
-      _wide = FFN_PACK_WIDE and separate_p
+      _wide = FFN_PACK_WIDE and separate_p and not key.ktiles
       # `loop_batch4` reads every column through `pk_plane`, which resolves the part from the column
       # itself, so its group may cross a part boundary - the guard below belongs to `loop_band`,
       # which hoists one plane pointer across all rows. That guard kept gemma4's second down group
@@ -1356,18 +1531,23 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       _batch4 = PACK_BATCH4
       # The pooled variant has no `params` in scope (it reads `ctx[]`), so the dump - which is a
       # diagnostic only - forces the inline path. `dump` is False in every shipped run.
-      _pkpool = _pool_ready() if (PACK_POOL and not key.dump) else None
+      # Decode (rows_p==1) stays serial: waking 3 pool threads 28x/tok heats the SoC and adds +1.7 ms
+      # to DRM submit latency, outweighing the -0.6 ms pack saving.
+      _pk_kt_decode = False
+      _pkpool = _pool_ready() if (PACK_POOL and not key.dump and rows_p > 1) else None
       # The activation depth is `half` in BOTH shapes, measured from `check_ffn_pack_model.py`'s
       # geometry: narrow is one 12288-wide plane with gate at [0,6144) and up at [6144,12288)
       # (activation 6144, down groups 4096+2048); wide is two 12288-wide planes (activation 12288,
       # three 4096 groups). `(2 if separate else 1) * half` scanned 24576 in the wide arm, i.e. past
       # the end of both planes, which is why that arm never had a valid in-model measurement.
       _full_depth = half_p
-      _inline = (_FP.loop_batch4(rows_p, _full_depth, 0, half_p, pw_p, blocked_p, separate_p,
-                                 scan_depth=_full_depth, codes_stride=_full_depth, dump=key.dump)
+      _inline = (_FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p, act=act_p)
+                 if key.ktiles else
+                 _FP.loop_batch4(rows_p, _full_depth, 0, half_p, pw_p, blocked_p, separate_p,
+                                 scan_depth=_full_depth, codes_stride=_full_depth, dump=key.dump, act=act_p)
                  if _wide else
                  _FP.loop_batch4(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p,
-                                 dump=key.dump)
+                                 dump=key.dump, act=act_p)
                  if _batch4 else
                  _FP.loop_band(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p) if _band
                  else _FP.loop_onepass(rows_p, key.k, key.k_offset) if PACK_ONEPASS
@@ -1399,6 +1579,18 @@ static void rockchip_linear_dq(void **ctx,int unused,int group) {{
       else:
         qz_prelude = """
 static void rockchip_linear_pk(void **ctx,int unused,int group);"""
+        _pk_threads = min(len(key.ktiles), 4) if _pk_kt_decode else 4
+        _pk_body = (_FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p,
+                                           act=act_p, lo="0", hi="1", split_ktiles=True)
+                    if _pk_kt_decode else
+                    _FP.loop_ktiles_batch4(rows_p, key.ktiles, kt_a_offs, half_p, pw_p, blocked_p, separate_p,
+                                           act=act_p, lo="lo", hi="hi")
+                    if key.ktiles else
+                    _FP.loop_batch4(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi",
+                                    dump=key.dump, act=act_p)
+                    if _batch4 else
+                    _FP.loop_band(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi")
+                    if _band else _FP.loop_onepass(rows_p, key.k, key.k_offset, lo="lo", hi="hi"))
         qz_group = f"""
 static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   (void)unused;
@@ -1410,12 +1602,8 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
   const float *us = (const float *)ctx[5];
   const float *gw = (const float *)ctx[6];
   const float *uw = (const float *)ctx[7];
-  int lo = {rows_p}*group/4, hi = {rows_p}*(group+1)/4;
-  {(_FP.loop_batch4(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi",
-                    dump=key.dump)
-    if _batch4 else
-    _FP.loop_band(rows_p, key.k, key.k_offset, half_p, pw_p, blocked_p, separate_p, lo="lo", hi="hi")
-    if _band else _FP.loop_onepass(rows_p, key.k, key.k_offset, lo="lo", hi="hi"))}
+  int lo = {rows_p}*group/4, hi = {rows_p}*(group+1)/4; (void)lo; (void)hi;
+  {_pk_body}
 }}"""
         qz_body = f"""
   {{
@@ -1424,7 +1612,7 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
     pkctx[2] = (void *)params[13]; pkctx[3] = (void *)params[14];
     pkctx[4] = (void *)params[15]; pkctx[5] = (void *)params[16];
     pkctx[6] = (void *)params[17]; pkctx[7] = (void *)params[18];
-    if (RK_DISPATCH(rockchip_linear_pk,pkctx,4) != 0) {{
+    if (RK_DISPATCH(rockchip_linear_pk,pkctx,{_pk_threads}) != 0) {{
     float *hdr = scales;
     const int *gate = (const int *)params[13];
     const int *up = (const int *)params[14];
@@ -1484,13 +1672,13 @@ static void rockchip_linear_pk(void **ctx,int unused,int group) {{
     stats[2] += {key.tasks};
   }}"""
     return f"""#pragma clang fp contract(off)
-{'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if (DQ_VEC or DQ_TILE_VEC) else ''}
-{'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if (DQ_VEC or DQ_TILE_VEC) else ''}
+{'typedef float F4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles) and key.pack is None) else ''}
+{'typedef int I4 __attribute__((aligned(1), ext_vector_type(4)));' if ((DQ_VEC or DQ_TILE_VEC or key.ktiles) and key.pack is None) else ''}
 {_QZ_HELPER}{half_helper}{fp_src}{_GELU_ROW if key.gelu_up else ""}{_OUT_HALF_TYPE if key.out_half else ""}
 typedef unsigned int U32;
 typedef unsigned long long U64;
 extern int ioctl(int,unsigned long,...);
-extern int clock_gettime(int,void*);{thread_split.POOL_PRELUDE}{qz_prelude}{dq_prelude}
+extern int clock_gettime(int,void*);{thread_split.POOL_PRELUDE}{qz_prelude}{inv_prelude}{dq_prelude}
 struct Sync {{U32 flags,reserved;U64 object,offset,size;}} __attribute__((packed));
 struct Submit {{U32 flags,timeout,start,number,counter;int priority;U64 object,regcfg,base,user;
                U32 mask;int fence;U32 subcores[10];}} __attribute__((packed));
@@ -1508,6 +1696,8 @@ void rockchip_linear(void *args) {{
   const int *raw = (const int*)params[1];
   {res_decl}
   const float *w_scale = (const float*)params[2];
+  const float *bias = (const float*)params[19];
+  (void)bias;
   volatile int *status = (volatile int*)params[3];
   float *scales = (float*)payload;
   signed char *codes = (signed char*)(payload + {key.header});
@@ -1525,7 +1715,7 @@ void rockchip_linear(void *args) {{
   clock_gettime(1,d0);{planes}{dump_block}
   clock_gettime(1,d1);
   stats[6] += (U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1]);{shape_add(48,'(U64)(d1[0]-d0[0])*1000000000ULL + (U64)(d1[1]-d0[1])')} }}
-}}{qz_group}{dq_group}
+}}{qz_group}{inv_group}{dq_group}
 """
 
 
@@ -1538,9 +1728,9 @@ _FUSED_PROGRAMS: dict[_FusedKey, UOp] = {}
 def _fused_program(key: _FusedKey) -> UOp:
     if (prog := _FUSED_PROGRAMS.get(key)) is None:
         source = _fused_source(key)
-        out = UOp.placeholder((key.m * key.n,), dtypes.float, 0)
+        out = UOp.placeholder(((key.m_rows or key.m) * key.n,), dtypes.float, 0)
         # Both GELU inputs cover the merged row halves, not just one hardware task.
-        rows = (key.m_rows or key.m) if key.gelu_up else key.m
+        rows = (key.m_rows or key.m) if (key.gelu_up or key.ktiles) else key.m
         shape = (key.row_stride * (key.row_offset + rows),)
         inp = UOp.placeholder(shape, dtypes.half if key.in_half else dtypes.float, 1)
         params = UOp.placeholder((_PARAMS,), dtypes.uint64, 2)
@@ -1548,13 +1738,13 @@ def _fused_program(key: _FusedKey) -> UOp:
         if key.residual:
             # Slot 3 carries the residual: an m*n activation, added inside the dequantise. A norm plan
             # has no slot 3 - its rms multiplier is computed from `x` inside the kernel (M391).
-            args += (UOp.placeholder((key.m * key.n,), dtypes.float, 3),)
+            args += (UOp.placeholder(((key.m_rows or key.m) * key.n,), dtypes.float, 3),)
         if key.pack is not None:
             # The C pack reads planes by address. Bind each producing submit's device output so
             # the scheduler retains both producers when gate and up are in separate buffers.
             first = len(args)
             args += tuple(UOp.placeholder((1,), dtypes.float, first + i)
-                          for i in range(2 if key.pack[-1] else 1))
+                          for i in range(key.pack[6]))
         if key.gelu_up:
             args += (UOp.placeholder(shape, dtypes.float, len(args)),)
         renderer = _cpu_renderer()
@@ -1586,7 +1776,10 @@ class _FusedInt8Plan:
                  col_tiles: tuple = (), residual: bool = False, norm: bool = False,
                  k2: int = 0, col_wdma: tuple[int, ...] | None = None,
                  pack: tuple | None = None, gelu_up: bool = False, out_half: bool = False,
-                 norm_exact: bool = False, res_scale: float = 1.0):
+                 norm_exact: bool = False, norm_f32: bool = False, has_bias: bool = False,
+                 res_scale: float = 1.0,
+                 ktiles: tuple[tuple[int, int, int], ...] = (),
+                 weights_dma: tuple[int, ...] = (), w_scale_stride: int = 0):
         self.status = ctypes.c_int(0)
         self.norm = norm
         self._raw_tensor = None
@@ -1598,8 +1791,11 @@ class _FusedInt8Plan:
         self.shape = (rows_total, n_merged)
         # The dequantise's output dtype; `OUT_HALF` asks for it on the wide gate/up family only.
         self.out_dtype = dtypes.half if out_half else dtypes.float
-        header = round_up(rows_total * 4, 64)
+        header = round_up((len(ktiles) if ktiles else 1) * rows_total * 4, 64)
         stride = payload_stride or k
+        kt_a_offs, kt_a_total = _ktile_layout(rows_total, ktiles) if ktiles else ((), 0)
+        if ktiles:
+            plane_slots = len(ktiles)
         # A shared stride (`stride > k`) is the FFN pack's one-payload-for-three-groups form. The
         # row-half chains below must then address the second half at `m*stride`, not `m*k`; both
         # sites do, so the only remaining requirement is that the pack wrote `rows*stride` codes.
@@ -1608,17 +1804,29 @@ class _FusedInt8Plan:
             # next layer overwrites. That is what made the earlier 28.7 probe unreadable (M135).
             # Carved from the build-time arena, not dev.allocate: an allocation here moves every
             # later mapping and changes the model's logits (M150).
-            self.payload = _split_carve(dev, round_up(rows_total * 4, 64) + rows_total * stride)
+            self.payload = _split_carve(dev, header + (kt_a_total if ktiles else rows_total * stride))
             self.out = _split_carve(dev, rows_total * n_merged * 4 * plane_slots)
             dev.sync(self.payload, rk.RKNPU_MEM_SYNC_TO_DEVICE)
             dev.sync(self.out, rk.RKNPU_MEM_SYNC_TO_DEVICE)
         else:
-            self.payload = _payload_buffer(dev, rows_total, stride)
+            self.payload = (_payload_buffer(dev, 0, 0, min_bytes=header + kt_a_total)
+                            if ktiles else _payload_buffer(dev, rows_total, stride))
             self.out = _plane_buffer(dev, rows_total, n_merged, plane_slots, buffer_slot)
         # Set by the SDK branch below and never reset afterwards: `key.sdk` is what selects the
         # blocked dequantise index for the SDK body's (n/4, m, 4) plane.
         sdk = False
-        if col_tiles:
+        if ktiles:
+          regions = 2 if m_rows else 1
+          n_kt = len(ktiles)
+          srcs = tuple((m, n, kp, self.payload.dma + header + kt_a_offs[t] + g * m * kp,
+                        weights_dma[t] + column_offset * kp,
+                        self.out.dma + (g * n_kt + t) * m * n * 4)
+                       for g in range(regions)
+                       for t, (_ko, _kl, kp) in enumerate(ktiles))
+          cmd, task, tasks, core_mask, subcores, mparts = int8_task_plan_multi(dev, srcs)
+          parts = mparts[0]
+          col_parts = ()
+        elif col_tiles:
           # One submit for every (row half, column tile): `int8_task_plan_multi` bakes each source's
           # own lhs/rhs/dst into the register program, and its docstring states the contract this
           # uses - "callers that want one buffer must give disjoint column ranges. Parity is
@@ -1716,8 +1924,9 @@ class _FusedInt8Plan:
             payload_size=self.payload.size, out_size=self.out.size, domain=dev.domain,
             core_mask=core_mask, subcores=tuple(value for pair in subcores for value in pair), tasks=tasks,
             m_rows=m_rows, raw_out=raw_out, in_half=in_half, cols=col_parts, residual=residual,
-             norm=norm, norm_exact=norm_exact, res_scale=res_scale, sdk=sdk, pack=pack, gelu_up=gelu_up,
-             out_half=out_half)
+             norm=norm, norm_exact=norm_exact, norm_f32=norm_f32, has_bias=has_bias,
+             res_scale=res_scale, sdk=sdk, pack=pack, gelu_up=gelu_up,
+             out_half=out_half, ktiles=ktiles, w_scale_stride=w_scale_stride)
         if _SPLIT_PLAN_LOG is not None and split_k:
             _SPLIT_PLAN_LOG.add((m, n, k, depth_in, split_k, stride, plane_slots, payload_offset))
         self.program = _fused_program(self.key)
@@ -1732,7 +1941,7 @@ class _FusedInt8Plan:
             dev.fused_stats_addr, 0, task_b.meta.obj_addr if task_b is not None else 0,
             ctypes.addressof(dump_buf) if dump_buf is not None else 0,
             ctypes.addressof(in_dump_buf) if in_dump_buf is not None else 0,
-            *([0] * 6)), _PARAMS * 8)   # 13..18 are the in-C pack's six addresses
+            *([0] * 7)), _PARAMS * 8)   # 13..18 = in-C pack, 19 = 1D fp32 bias
 
     def _row_key(self, x: Tensor):
       """DISABLED by measurement: sharing saved no wall time.
@@ -1788,7 +1997,7 @@ class _FusedInt8Plan:
         # away, because the fxn ignores them and returns the memoised PROGRAM. Bind the CALL
         # directly: 0.02 ms instead of 0.28 ms, 323 times per decode token.
         if self.key.pack is not None:
-            if len(deps) != (2 if self.key.pack[-1] else 1):
+            if len(deps) != self.key.pack[6]:
                 raise ValueError("packed plan needs one dependency per gate/up submit")
             if self.key.residual and residual is None: raise ValueError("this plan fuses a residual but none was given")
             extras = (residual.uop,) if residual is not None and self.key.residual else ()
@@ -1859,11 +2068,16 @@ def _device(name: str):
     return dev
 
 
-def _payload_buffer(dev, m: int, stride: int):
+def _payload_buffer(dev, m: int, stride: int, min_bytes: int = 0):
     """fp32 per-row scales in a 64-aligned header, then the int8 codes, in one NPU mapping.
 
     `stride` is the payload row stride: `k` normally, the full depth for a shared-scale K split.
     """
+    if min_bytes:
+        key = (id(dev), -1, min_bytes)
+        if (buf := _PAYLOAD_POOL.get(key)) is None:
+            _PAYLOAD_POOL[key] = buf = dev.allocate(min_bytes)
+        return buf
     key = (id(dev), m, stride)
     if (buf := _PAYLOAD_POOL.get(key)) is None:
         _PAYLOAD_POOL[key] = buf = dev.allocate(round_up(m * 4, 64) + m * stride)
@@ -1984,32 +2198,39 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                 norm: bool = False, k2: int = 0,
                 col_wdma: tuple[int, ...] | None = None,
                 pack=None, gelu_up: bool = False, norm_exact: bool = False,
-                res_scale: float = 1.0) -> _FusedInt8Plan:
+                norm_f32: bool = False, bias: Tensor | None = None,
+                res_scale: float = 1.0, ktiles: tuple[tuple[int, int, int], ...] = (),
+                weights_k: tuple[Tensor, ...] = (), w_scale_stride: int = 0) -> _FusedInt8Plan:
     if norm_exact and not norm:
         raise ValueError("norm_exact needs the norm-fused quantise")
     # The scaled residual is emitted only by the single-row, single-column-tile, single-K-tile
     # dequantise paths (the two-source and 32x32 tile bodies keep the unscaled add). Refuse the rest
     # instead of silently dropping the scale.
-    if res_scale != 1.0 and (not residual or col_tiles or split_k or k2 or m != 1):
+    if res_scale != 1.0 and not ktiles and (not residual or col_tiles or split_k or k2 or m != 1):
         raise ValueError(f"a scaled fused residual needs residual=True, m=1 and one column/K tile; "
                          f"got residual={residual} m={m} col_tiles={bool(col_tiles)} split_k={split_k} k2={k2}")
     weight_dma = weight.uop.buffer._buf.dma
     weight_b_dma = weight_b.uop.buffer._buf.dma if weight_b is not None else 0
+    weights_dma = tuple(int(w.uop.buffer._buf.dma) for w in weights_k) if weights_k else ()
     w_scale_addr = w_scale.uop.buffer._buf
+    bias_addr = _cpu_addr(bias) if bias is not None else 0
     # Merge only when the tile really splits 3 ways: _matmul_parts collapses to a single part for
     # narrow n (e.g. ssm_beta, n=num_v_heads=32), and the two-source chain needs 3 parts per source.
     # The row-half merge is legal only if every submitted tile splits 3 ways: for a merged-column
     # plan `n` is the combined width (16384 for Phi3's gate/up), which no single call may take, so
     # the decision uses the widest individual tile (12288) instead.
     n_check = max((w for _dst, _wc, w in col_tiles), default=n) if col_tiles else n
-    m_task, m_rows = ((64, m) if (m == 128 and (k > 2048 or FORCE_MROWS64)
-                                 and len(_matmul_parts(64, n_check, k, 3, True)) == 3) else (m, 0))
-    pack_geom = None if pack is None else (pack.rows, pack.half, pack.pw, pack.blocked, pack.separate)
+    k_check = max((kp for _ko, _kl, kp in ktiles), default=k) if ktiles else k
+    m_task, m_rows = ((64, m) if (m == 128 and (k_check > 2048 or FORCE_MROWS64)
+                                 and len(_matmul_parts(64, n_check, k_check, 3, True)) == 3) else (m, 0))
+    pack_geom = None if pack is None else (pack.rows, pack.half, pack.pw, pack.blocked, pack.separate,
+                                           getattr(pack, "act", "gelu_tanh"), len(pack.deps))
     key = (id(dev), m, n, k, depth_in, cores, column_offset, row_stride, row_offset, k_offset, k2,
            weight_dma, w_scale_addr, in_half, payload_stride, payload_offset, plane_slots,
            plane_offset, split_k, weight_b_dma, private, dump_buf is not None, in_dump_buf is not None,
-           raw_out, buffer_slot, col_tiles, residual, norm, norm_exact, res_scale, pack_geom, gelu_up,
-           OUT_HALF and (m, n, depth_in) == (128, 12288, 1536))
+           raw_out, buffer_slot, col_tiles, residual, norm, norm_exact, norm_f32, bias_addr,
+           res_scale, pack_geom, gelu_up,
+           OUT_HALF and (m, n, depth_in) == (128, 12288, 1536), ktiles, weights_dma, w_scale_stride)
     if (plan := _FUSED_PLANS.get(key)) is None:
         # Building a plan allocates, so it needs the device; the first call happens inside the
         # model's @function capture, which forbids that. Once per shape, then cached.
@@ -2026,9 +2247,11 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
                                                       private=private, dump_buf=dump_buf, buffer_slot=buffer_slot,
                                                       in_dump_buf=in_dump_buf, col_tiles=col_tiles,
                                                       residual=residual, norm=norm, k2=k2,
-                                                      norm_exact=norm_exact, res_scale=res_scale,
+                                                      norm_exact=norm_exact, norm_f32=norm_f32,
+                                                      has_bias=bias is not None, res_scale=res_scale,
                                                        col_wdma=col_wdma, pack=pack_geom, gelu_up=gelu_up,
-                                                  out_half=OUT_HALF and (m, n, depth_in) == (128, 12288, 1536))
+                                                  out_half=OUT_HALF and (m, n, depth_in) == (128, 12288, 1536),
+                                                  ktiles=ktiles, weights_dma=weights_dma, w_scale_stride=w_scale_stride)
         if pack is not None:
             # Addresses the C function reads directly. The weight scales are CPU tensors (only the
             # codes are moved to the device), and the plane/payload addresses are the same pooled
@@ -2038,6 +2261,10 @@ def _fused_plan(dev, m: int, n: int, k: int, depth_in: int, cores: int, column_o
             ctypes.memmove(base + 13 * 8, struct.pack(
                 "<6Q", pack.gate_plane_addr, pack.up_plane_addr, pack.a_gate, pack.a_up,
                 _cpu_addr(pack.gate_w), _cpu_addr(pack.up_w)), 48)
+        if bias is not None:
+            buf = plan.params.buffer._buf
+            base = buf if isinstance(buf, int) else ctypes.addressof(buf)
+            ctypes.memmove(base + 19 * 8, struct.pack("<Q", bias_addr), 8)
     return plan
 
 
@@ -2281,6 +2508,25 @@ def packed_matmul_int8_fused_cols(dense: Tensor, weight: Tensor, w_scale: Tensor
     return plan(dense)
 
 
+def packed_matmul_int8_ktiles_n(dense: Tensor, entries: list, scales_all: Tensor,
+                                columns: int, device: str, m: int, depth_total: int,
+                                row_offset: int = 0, column_offset: int = 0, cores: int = 3,
+                                residual: Tensor | None = None, res_scale: float = 1.0,
+                                pack=None) -> Tensor:
+    """Arbitrary N>=2 K-tiles (and optional row halves + residual + in-C FFN pack) in ONE chained DRM submit."""
+    dev = _device(device)
+    n = round_up(columns, 32)
+    ktiles = tuple((pk, min(K_TILE, depth_total - pk), int(w.shape[1]) * 32) for _g, _c, pk, w, _sc in entries)
+    weights_k = tuple(w for _g, _c, _pk, w, _sc in entries)
+    w_scale_stride = int(entries[0][4].numel())
+    plan = _fused_plan(dev, m, n, ktiles[0][2], depth_total, cores, column_offset, dense.shape[1],
+                       row_offset, 0, weights_k[0], scales_all, dense.dtype is dtypes.half,
+                       residual=residual is not None, res_scale=res_scale,
+                       ktiles=ktiles, weights_k=weights_k, w_scale_stride=w_scale_stride, pack=pack)
+    out = plan(dense, residual=residual, deps=(pack.deps if pack is not None else ()))
+    return out[:, :columns] if columns != n else out
+
+
 def packed_matmul_int8_ktiles(dense: Tensor, weight_a: Tensor, weight_b: Tensor, scales_pair: Tensor,
                               columns: int, device: str, m: int, row_offset: int = 0,
                               k_offset: int = 0, cores: int = 3) -> Tensor:
@@ -2392,7 +2638,7 @@ class NPULinear:
         for _g, _c, _k0, _codes, _sc in self.packed:
             _grp.setdefault((_g, _c), []).append((_k0, _sc))
         self.wscale_all = {key: (Tensor.cat(*[sc.reshape(-1) for _k0, sc in sorted(v)]).contiguous().realize()
-                                 if len(v) == 2 else None)
+                                 if len(v) >= 2 else None)
                            for key, v in _grp.items()}
         # Head-chain site 2: concatenate the per-group scale vectors in COLUMN order and record each
         # group's weight base, so one chained plan can index w_scale[dst + off + j] across all groups.
@@ -2409,6 +2655,8 @@ class NPULinear:
         self.head_dma = {g: tuple(int(co.uop.buffer._buf.dma)
                                   for _c, co, _sc in sorted(v, key=lambda e: e[0]))
                          for g, v in _by_grid.items()}
+        if self.bias is not None:
+            self.bias = self.bias.float().contiguous().realize()
         self.weight = None  # packed tiles carry everything; the source is the largest live copy
 
     def _row_key(self, x: Tensor):
@@ -2521,8 +2769,8 @@ class NPULinear:
         if gelu_up is not None:
             gelu_up = gelu_up.reshape(-1, shape[-1]).contiguous()
         rows = dense.shape[0]
-        if pack is not None and (rows < 2 or split_at is not None):
-            raise ValueError("a packed payload needs the plain per-entry path at m > 1")
+        if pack is not None and (rows < 1 or split_at is not None):
+            raise ValueError("a packed payload needs the plain per-entry path")
         # Prefill uses the consumer-aligned grid; decode keeps the TILE grid, measured 1.5% faster
         # (17.593 against 17.321 tok/s on Qwen2.5). Both grids are packed.
         # The grid is the packed-entry key, so it must be one of the two the packer used -- not a
@@ -2541,14 +2789,19 @@ class NPULinear:
             if len(entry) != 1:
                 raise ValueError(f"norm fusion needs exactly one packed entry for grid {tile}, got {len(entry)}")
             _g, _c0, _k0, weight, scales = entry[0]
-            if w.dtype is not dtypes.half or w.shape[-1] != self.depth:
-                raise ValueError(f"norm weight must be fp16 of depth {self.depth}, got {w.dtype} {w.shape}")
+            if w.dtype not in (dtypes.half, dtypes.float) or w.shape[-1] != self.depth:
+                raise ValueError(f"norm weight must be fp16/fp32 of depth {self.depth}, got {w.dtype} {w.shape}")
+            is_f32 = (w.dtype is dtypes.float)
             # The GGUF keeps the rmsnorm weight f32 and the f16 copy is a lazy CAST, so the buffer
             # address below does not exist until it is realized (`w.uop.buffer` asserts otherwise).
             w = w.contiguous().realize()
-            plan = _fused_plan(_device(self.device), rows, self.columns, self.depth, self.depth, 3, 0,
-                               self.depth, 0, 0, weight, scales, norm=True, norm_exact=norm_exact)
-            # params[11] = the static fp16 weight, params[12] = eps (low 32 bits). The multiplier
+            fuse_b = (self.bias is not None and self.bias.dtype is dtypes.float and self.bias.numel() == self.columns)
+            plan = _fused_plan(_device(self.device), rows, round_up(self.columns, 32),
+                               _int8_padded_depth(self.depth), self.depth, 3, 0,
+                               self.depth, 0, 0, weight, scales, norm=True,
+                               norm_exact=norm_exact, norm_f32=is_f32,
+                               bias=(self.bias if fuse_b else None))
+            # params[11] = the static norm weight, params[12] = eps (low 32 bits). The multiplier
             # itself is computed from `x` inside the kernel, so no tensor argument is passed.
             buf = plan.params.buffer._buf
             base = buf if isinstance(buf, int) else ctypes.addressof(buf)
@@ -2562,8 +2815,9 @@ class NPULinear:
             # directly dropped the bias (Qwen2's qkv has one) - `probe_norm_quant` fed a bias-free
             # plan on both arms, so it could not see it; the in-model logits did (mistake.md M390).
             out = plan(dense)
+            if round_up(self.columns, 32) != self.columns: out = out[:, :self.columns]
             out = out.reshape(*shape[:-1], self.columns)
-            if self.bias is not None: out = out + self.bias
+            if self.bias is not None and not fuse_b: out = out + self.bias
             return out
         # `residual` is the block's stream, fused into the dequantise of the plan that produces the
         # whole output. That needs one row block, one column tile and one K tile: with two K tiles the
@@ -2646,14 +2900,33 @@ class NPULinear:
                     acc = None
                     entries = [e for e in self.packed if e[0] == tile and e[1] == c0]
                     i = 0
-                    # Mandatory 4096-depth wall: both K tiles in ONE chain (bitwise, 0 of 896 differ).
+                    # Mandatory 4096-depth wall: chain all K tiles (len >= 2) into ONE submit for
+                    # both decode (m==1) and prefill (m>1), fusing residual and in-C SwiGLU FFN pack when eligible.
                     _wp = getattr(self, "wscale_all", {}).get((tile, c0))
-                    if (part.shape[0] == 1 and len(entries) == 2 and entries[0][2] == 0
-                            and _wp is not None and not SPLIT_PROBE and not ALL_LAYER_DUMP):
-                      acc = packed_matmul_int8_ktiles(part, entries[0][3], entries[1][3], _wp, w2,
-                                                      self.device, part.shape[0], row_offset=r0,
-                                                      k_offset=0, cores=CORES_OVERRIDE.get(w2, 3))
-                      i = len(entries)
+                    _pack_kt_ok = (pack is None or getattr(pack, "act", "gelu_tanh") == "silu")
+                    _can_kt = (FUSED_CALL and len(entries) >= 2 and entries[0][2] == 0
+                               and _wp is not None and _pack_kt_ok and gelu_up is None
+                               and not K_SPLIT_4096 and not K_TILE_SKIP_SECOND
+                               and not SPLIT_PROBE and not ALL_LAYER_DUMP)
+                    if _can_kt:
+                      _kt_m = 64 if (part.shape[0] == 128 and max(int(e[3].shape[1]) * 32 for e in entries) > 2048) else part.shape[0]
+                      _kt_n = round_up(w2, 32)
+                      try:
+                        _kt_ok = (part.shape[0] * _kt_n * 4 * len(entries) <= (16 << 20)
+                                  and all(len(_matmul_parts(_kt_m, _kt_n, int(e[3].shape[1]) * 32, 3, True)) == 3
+                                          for e in entries))
+                      except ValueError:
+                        _kt_ok = False
+                      if _kt_ok:
+                        _res = (res_dense if (res_dense is not None and r0 == 0 and step >= rows
+                                              and w2 == self.columns and col == 0 and c0 == 0 and not _res_used)
+                                else None)
+                        if _res is not None: _res_used = True
+                        acc = packed_matmul_int8_ktiles_n(
+                            dense, entries, _wp, w2, self.device, part.shape[0], self.depth,
+                            row_offset=r0, column_offset=col, cores=CORES_OVERRIDE.get(w2, 3),
+                            residual=_res, res_scale=res_scale if _res is not None else 1.0, pack=pack)
+                        i = len(entries)
                     while i < len(entries):
                         _, pc, pk, weight, scales = entries[i]
                         # A shared-scale pair: same `scales` object, second k offset +2048.
@@ -2849,7 +3122,7 @@ def _cat_linears(parts: list) -> nn.Linear:
     return fused
 
 
-def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
+def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1, config=None, norm=None):
   """The FFN's gated activation, computed straight from the gate/up int32 planes, or None.
 
   Two modes, and they return different things:
@@ -2869,12 +3142,109 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
   """
   if not (FFN_TAIL_NATIVE or FFN_PACK_NATIVE) or linear.bias is not None:
     return None
+  act = "gelu_tanh"
+  if config is not None:
+    if (config.ffn_activation in ("silu", "") and config.swiglu_alpha == 1.0
+        and config.swiglu_limit is None and config.swiglu_up_bias == 0.0 and config.situ is None):
+      act = "silu"
+    elif (config.ffn_activation == "gelu_tanh" and config.situ is None
+          and not ((config.swiglu_limit or 0) > 0)):
+      act = "gelu_tanh"
+    else:
+      return None
+  if act != "silu" and norm is not None:
+    return None
   try:
     from kernels.cpu import ffn_tail_native as FT
   except ImportError:
     from extra.rockchip import ffn_tail_native as FT
   half = half or getattr(linear, "tile", 0) // 2
   if half <= 0 or half * 2 != linear.columns or half % 32 or linear.depth > K_TILE:
+    return None
+  dense = x.reshape(-1, x.shape[-1]).contiguous()
+  rows = dense.shape[0]
+  if not isinstance(rows, int) or rows < 1:
+    return None
+  if act == "silu":
+    # SwiGLU in-C pack (prefill and decode, single row-block k<=2048): eliminates gate+up fp32
+    # dequant, SwiGLU fp32 DRAM pass, down quantize read, and optional ffn_norm, and chains 2-half
+    # prefill gate+up into ONE submit.
+    if not FFN_PACK_NATIVE or linear.depth > 2048 or rows > 128 or half < 96:
+      return None
+    if rows == 1 and half <= K_TILE:
+      # Single-K-tile decode (e.g. MiniCPM4 half=4096, Qwen3.5-0.8B half=3584) hits loop_batch4's
+      # scalar tail at rows==1; keep the fast swiglu_native + single-tile ffn_down path instead.
+      return None
+    if rows * linear.columns * 4 > (16 << 20):
+      return None
+    grid = linear.tile if rows > 1 else (TILE if TILE in linear.grids else linear.tile)
+    entries = sorted((e for e in linear.packed if e[0] == grid and e[2] == 0), key=lambda e: e[1])
+    k_pad = _int8_padded_depth(linear.depth)
+    use_norm = norm is not None
+    norm_f32 = False
+    norm_w = None
+    norm_eps = 0.0
+    if use_norm:
+      norm_w, norm_eps = norm
+      if norm_w.dtype not in (dtypes.half, dtypes.float) or norm_w.shape[-1] != linear.depth:
+        return None
+      norm_f32 = (norm_w.dtype is dtypes.float)
+      norm_w = norm_w.contiguous().realize()
+    try:
+      from kernels.cpu import ffn_pack_native as FP
+    except ImportError:
+      from extra.rockchip import ffn_pack_native as FP
+    FP.Pack.ablate = PACK_ABLATE
+    def _bind_norm(plan):
+      if not use_norm: return
+      buf = plan.params.buffer._buf
+      base = buf if isinstance(buf, int) else ctypes.addressof(buf)
+      wb = norm_w.uop.buffer._buf
+      ctypes.memmove(base + 11 * 8, ctypes.byref(ctypes.c_uint64(
+          wb if isinstance(wb, int) else ctypes.addressof(wb))), 8)
+      ctypes.memmove(base + 12 * 8, ctypes.byref(ctypes.c_uint32(
+          struct.unpack("<I", struct.pack("<f", float(norm_eps)))[0])), 4)
+    if len(entries) == 2 and [e[1] for e in entries] == [0, half] and half <= PREFILL_TILE_W:
+      try:
+        if len(_matmul_parts(rows, half, k_pad, 3, True)) != 3:
+          return None
+      except ValueError:
+        return None
+      dev = _device(linear.device)
+      col_tiles = ((0, 0, half), (half, 0, half))
+      col_wdma = (int(entries[0][3].uop.buffer._buf.dma), int(entries[1][3].uop.buffer._buf.dma))
+      plan = _fused_plan(dev, rows, linear.columns, k_pad, linear.depth, 3, 0, dense.shape[1], 0, 0,
+                         entries[0][3], entries[0][4], dense.dtype is dtypes.half, raw_out=True,
+                         col_tiles=col_tiles, col_wdma=col_wdma,
+                         norm=use_norm, norm_exact=use_norm, norm_f32=norm_f32)
+      _bind_norm(plan)
+      out = plan(dense)
+      raw = out.bitcast(dtypes.int32)
+      pw = plan.key.cols[0][2][0][1]
+      pack = FP.Pack(raw, raw, plan.payload.addr, plan.payload.addr, entries[0][4], entries[1][4],
+                     rows, half, pw, False, True, token_addr=plan.out.addr, device=linear.device,
+                     gate_plane_addr=plan.out.addr, up_plane_addr=plan.out.addr + half * rows * 4, act="silu")
+      pack.deps = (plan._device_out,)
+      return x, pack
+    max_w = TILE if rows == 1 else PREFILL_TILE_W
+    if len(entries) == 1 and entries[0][1] == 0 and linear.columns <= max_w:
+      dev = _device(linear.device)
+      plan = _fused_plan(dev, rows, round_up(linear.columns, 32), k_pad, linear.depth,
+                         CORES_OVERRIDE.get(linear.columns, 3), 0, dense.shape[1], 0, 0,
+                         entries[0][3], entries[0][4], dense.dtype is dtypes.half, raw_out=True,
+                         buffer_slot=0, norm=use_norm, norm_exact=use_norm, norm_f32=norm_f32)
+      if rows != plan.key.m or plan.key.m_rows not in (0, rows):
+        return None
+      _bind_norm(plan)
+      out = plan(dense)
+      raw = out.bitcast(dtypes.int32)
+      pw = plan.key.parts[0][1] if getattr(plan.key, "parts", None) else 4096
+      blocked = getattr(plan.key, "sdk", False)
+      pack = FP.Pack(raw, raw, plan.payload.addr, plan.payload.addr, entries[0][4], entries[0][4],
+                     rows, half, pw, blocked, False, token_addr=plan.out.addr, device=linear.device,
+                     gate_plane_addr=plan.out.addr, up_plane_addr=plan.out.addr, act="silu")
+      pack.deps = (plan._device_out,)
+      return x, pack
     return None
   if FFN_PACK_NATIVE and not (linear.depth == 1536 and linear.columns in (12288, 24576)):
     # The pack is gated on gemma4-E2B's gate/up shapes (narrow: one 12288-wide plane; wide: two,
@@ -2884,11 +3254,7 @@ def ffn_gateup_activation(linear, x: Tensor, half: int = 0, layer: int = -1):
     # other model keeps the graph path until its own geometry has its own gate. Declining before the
     # plans are built leaves no dead `raw_out` plan behind.
     return None
-  dense = x.reshape(-1, x.shape[-1])
-  rows = dense.shape[0]
-  if not isinstance(rows, int) or rows < 1:
-    return None
-  entries = sorted((e for e in linear.packed if e[2] == 0), key=lambda e: e[1])
+  entries = sorted((e for e in linear.packed if e[0] == linear.tile and e[2] == 0), key=lambda e: e[1])
   if len(entries) == 1 and entries[0][1] == 0:
     separate, width = False, linear.columns
   elif len(entries) == 2 and [e[1] for e in entries] == [0, half]:
@@ -3138,6 +3504,39 @@ def materialize_norms(model) -> int:
     return count
 
 
+def install_block_norm_fusion(model) -> int:
+    """Fold RMSNorm (attn_norm -> attn_qkv, ffn_norm -> ffn_gateup) into NPU quantize."""
+    import tinygrad.llm.model as _M
+    fused = 0
+    for b in getattr(model, "blk", []):
+        if type(b) is not _M.TransformerBlock or getattr(b.config, "residual_scale", 1.0) != 1.0:
+            continue
+        an = getattr(b, "attn_norm", None)
+        qkv = getattr(b, "attn_qkv", None)
+        if (not getattr(b, "attn_norm_fused", False) and type(an) is nn.RMSNorm
+                and getattr(an, "weight", None) is not None and an.weight.dtype in (dtypes.float, dtypes.half)
+                and isinstance(qkv, NPULinear) and qkv.depth <= 2048
+                and qkv.columns <= min(qkv.tile, PREFILL_TILE_W)
+                and an.weight.shape[-1] == qkv.depth
+                and all(sum(1 for e in qkv.packed if e[0] == g and e[1] == 0) == 1 for g in qkv.grids)):
+            b._attn_norm_w16 = an.weight.float().contiguous().realize()
+            b.attn_norm_fused = True
+            fused += 1
+        fn = getattr(b, "ffn_norm", None)
+        gu = getattr(b, "ffn_gateup", None)
+        half = getattr(b, "_gateup_width", 0)
+        if (FFN_PACK_NATIVE and not getattr(b, "ffn_norm_fused", False) and type(fn) is nn.RMSNorm
+                and getattr(fn, "weight", None) is not None and fn.weight.dtype in (dtypes.float, dtypes.half)
+                and _M._swiglu_config_ok(b.config) and isinstance(gu, NPULinear) and gu.bias is None
+                and gu.depth <= 2048 and gu.columns <= TILE and half >= 96 and half * 2 == gu.columns
+                and half <= PREFILL_TILE_W and fn.weight.shape[-1] == gu.depth
+                and (half > K_TILE or sum(1 for e in gu.packed if e[0] == (TILE if TILE in gu.grids else gu.tile) and e[1] == 0) == 1)):
+            b._ffn_norm_w16 = fn.weight.float().contiguous().realize()
+            b.ffn_norm_fused = True
+            fused += 1
+    return fused
+
+
 def prepare_linears(model) -> int:
     """Pack weights for every NPULinear reachable from `model`; returns the count."""
     # `materialize_norms` is NOT called here. It exists for the norm-fused quantise, which was
@@ -3153,7 +3552,9 @@ def prepare_linears(model) -> int:
             # packing the next linear, while there is still headroom on the board.
             Device["CPU"].allocator.free_cache()
         return linear
-    return _walk(model, prepare)
+    count = _walk(model, prepare)
+    install_block_norm_fusion(model)
+    return count
 
 
 def packed_weight_bytes(model) -> int:
